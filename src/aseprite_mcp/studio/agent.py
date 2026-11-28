@@ -11,6 +11,7 @@ so the loop can be tested against a scripted client on a machine with no SDK and
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import traceback
@@ -21,10 +22,21 @@ from typing import Any
 from ..app import INSTRUCTIONS
 from . import toolbox as default_toolbox
 from .checkpoints import Checkpoints
+from .keys import redact
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# What the model picker offers. `--model` still takes any id.
+MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+_MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,60}")
+
+# What one session may spend before the studio stops asking for more, in US dollars.
+# It is a guard against a runaway turn and a leaked launch link, not a bill: the figure
+# is this module's own estimate, and it starts again when the studio does. The limit
+# that cannot be got around is the one set on the key in the Anthropic console.
+DEFAULT_SPEND_CAP = 5.0
+MAX_SPEND_CAP = 500.0
 
 # Streamed, so a large ceiling costs nothing unless it is used, and a pixel map for a
 # big sprite is a long argument.
@@ -68,6 +80,13 @@ In the studio:
   * Keep replies short: what you made, the filename, and anything you are unsure of.
 """
 
+_FIND_THE_REST = """\
+  * Only the everyday tools are loaded. Many more exist, including everything named
+    above that you cannot see: palettes, tilemaps, animation timing, imports, engine
+    exports. Look for one with the tool search tool before deciding a thing cannot be
+    done, and before doing by hand what a tool would do in one call.
+"""
+
 # The server's own instructions go in whole, so the studio and an MCP client are told
 # the same things about the tools. Joined, not interpolated: every part is a constant,
 # and the prompt has to be byte-identical on every request to stay in the cache.
@@ -107,6 +126,14 @@ class Usage:
             + self.output_tokens * per_output
         )
         return total / 1_000_000
+
+    def cost_for_the_cap(self, model: str) -> float:
+        """The estimate, or for a model with no listed price the dearest one's, so an
+        unlisted model is capped early instead of never."""
+        known = self.estimated_cost(model)
+        if known is not None:
+            return known
+        return max(self.estimated_cost(listed) or 0.0 for listed in PRICES)
 
     def as_event(self, model: str) -> dict[str, Any]:
         return {"type": "usage", **asdict(self), "estimated_cost": self.estimated_cost(model)}
@@ -154,6 +181,8 @@ class Session:
         effort: str | None = None,
         tools: Any = None,
         checkpoints: Checkpoints | None = None,
+        spend_cap: float | None = DEFAULT_SPEND_CAP,
+        tool_loading: str | None = None,
     ) -> None:
         self._client_factory = client_factory
         self._client: Any = None
@@ -168,6 +197,16 @@ class Session:
         self.events: list[dict[str, Any]] = []
         self.usage = Usage()
         self.checkpoints = checkpoints or Checkpoints()
+        self.spend_cap = spend_cap
+        # "search" sends the everyday tools and lets the model look the rest up, which
+        # is most of what a request costs; "all" sends every definition every time.
+        self.tool_loading = tool_loading or os.environ.get("ASEPRITE_STUDIO_TOOLS") or "search"
+        if self.tool_loading not in ("search", "all"):
+            raise ValueError(f"tool loading is {self.tool_loading!r}; it is search or all.")
+        self._answered = False
+        # What the person did by hand since the model last looked, told to it once at
+        # the start of its next turn so it does not build on a picture that has moved.
+        self._since: list[str] = []
         self._busy = threading.Lock()
         self._cancel = threading.Event()
 
@@ -208,16 +247,60 @@ class Session:
             if moved["restored"] or moved["removed"]:
                 # The model's history still describes the files as it left them, and it
                 # would otherwise build on work that is no longer there.
-                self.messages.append({
-                    "role": "user",
-                    "content": (
-                        "[studio] I undid your last turn. These files are back as they were "
-                        f"before it: {', '.join(moved['restored']) or 'none'}. These files it "
-                        f"created are gone: {', '.join(moved['removed']) or 'none'}."
-                    ),
-                })
-                self._record({"type": "notice", "text": "Undid the last turn."})
+                self._since.append(
+                    "I undid the last change. These files are back as they were before it: "
+                    f"{', '.join(moved['restored']) or 'none'}. These files it created are "
+                    f"gone: {', '.join(moved['removed']) or 'none'}."
+                )
+                self._record({"type": "notice", "text": "Undid the last change."})
             return moved
+        finally:
+            self._busy.release()
+
+    def configure(self, *, model: Any = None, effort: Any = None, spend_cap: Any = None) -> None:
+        """Change the model, the effort or the spending limit between turns."""
+        if model is not None and (not isinstance(model, str) or not _MODEL_ID.fullmatch(model)):
+            raise ValueError("That is not a Claude model id.")
+        if effort is not None and effort not in EFFORTS:
+            raise ValueError(f"effort is one of {', '.join(EFFORTS)}.")
+        if spend_cap is not None:
+            if isinstance(spend_cap, bool) or not isinstance(spend_cap, (int, float)):
+                raise ValueError("The spending limit has to be a number of dollars.")
+            if not 0.25 <= spend_cap <= MAX_SPEND_CAP:
+                raise ValueError(f"The spending limit runs from $0.25 to ${MAX_SPEND_CAP:.0f}.")
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            self.model = model or self.model
+            self.effort = effort or self.effort
+            if spend_cap is not None:
+                self.spend_cap = float(spend_cap)
+        finally:
+            self._busy.release()
+
+    def manual(self, name: str, arguments: dict[str, Any], note: str = "") -> Any:
+        """Run one tool for the person, not the model: a stroke, a new frame, an export.
+
+        It goes through the same toolbox, so the same validation applies, and a call
+        that writes is its own undo step. `note` is what the model is told about it.
+        """
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            if self._read_only is None:
+                self._read_only = self._tools.read_only_names()
+            writes = name not in self._read_only
+            if writes:
+                self.checkpoints.begin_turn()
+                self.checkpoints.before_write(arguments)
+            outcome = self._tools.call(name, arguments)
+            if writes and note and not outcome.is_error:
+                if note not in self._since:
+                    self._since.append(note)
+                last = self.events[-1] if self.events else None
+                if not (last and last.get("type") == "manual" and last.get("text") == note):
+                    self._record({"type": "manual", "text": note})
+            return outcome
         finally:
             self._busy.release()
 
@@ -232,12 +315,13 @@ class Session:
             self.events.append(dict(event))
 
     def _request(self) -> dict[str, Any]:
+        searching = self.tool_loading == "search"
         if self._definitions is None:
-            self._definitions = self._tools.definitions()
+            self._definitions = self._tools.definitions(search=searching)
         request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": MAX_TOKENS,
-            "system": SYSTEM,
+            "system": SYSTEM + _FIND_THE_REST if searching else SYSTEM,
             "tools": self._definitions,
             "messages": self.messages,
             # Caches up to the last block of each request, so the tool list (the bulk of
@@ -264,6 +348,9 @@ class Session:
         heard = [listener]
 
         def emit(event: dict[str, Any]) -> None:
+            # The last place text passes before it reaches the page and the transcript.
+            if isinstance(event.get("text"), str) and event["type"] != "user":
+                event = {**event, "text": redact(event["text"])}
             self._record(event)
             if heard[0] is None:
                 return
@@ -296,7 +383,11 @@ class Session:
             self._read_only = self._tools.read_only_names()
 
         self.checkpoints.begin_turn()
-        self.messages.append({"role": "user", "content": text})
+        said = text
+        if self._since:
+            said = "[studio] Since your last turn: " + " ".join(self._since) + "\n\n" + text
+            self._since.clear()
+        self.messages.append({"role": "user", "content": said})
         opened_at = len(self.messages) - 1
         json_retries = 0
 
@@ -311,6 +402,13 @@ class Session:
             if self._cancel.is_set():
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
+            if self.spend_cap is not None and self.usage.cost_for_the_cap(self.model) >= self.spend_cap:
+                emit({"type": "notice", "text": (
+                    f"This session has reached its spending limit of ${self.spend_cap:.2f}, so "
+                    "the studio did not ask Claude for more. Raise the limit from the cost "
+                    "meter at the top if you want to go on."
+                )})
+                return abandon("spend_cap")
 
             response = None
             try:
@@ -333,6 +431,12 @@ class Session:
                     return abandon("error")
                 continue
             except Exception as exc:
+                if self._falls_back_to_all_tools(exc):
+                    emit({"type": "notice", "text": (
+                        "Claude did not accept the short tool list, so the studio is sending "
+                        "every tool instead. This conversation will cost more per step."
+                    )})
+                    continue
                 described = describe_api_error(exc)
                 if described is None:
                     traceback.print_exc(file=sys.stderr)
@@ -345,6 +449,7 @@ class Session:
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
 
+            self._answered = True
             self.usage.add(response.usage)
             emit(self.usage.as_event(self.model))
 
@@ -396,6 +501,25 @@ class Session:
             f"Stopped after {MAX_STEPS} steps without finishing. Say what to do next."
         )})
         return "max_steps"
+
+    def _falls_back_to_all_tools(self, exc: BaseException) -> bool:
+        """Whether a rejected request should be sent again with every tool loaded.
+
+        Only before anything has been answered: the tool list is the front of every
+        request, and changing it later would throw away the cache and, on the models
+        that check it, the thinking already in the history.
+        """
+        if self.tool_loading != "search" or self._answered:
+            return False
+        try:
+            import anthropic
+        except ImportError:
+            return False
+        if not isinstance(exc, anthropic.BadRequestError):
+            return False
+        self.tool_loading = "all"
+        self._definitions = None
+        return True
 
     def _run_tool(self, block: Any, emit: Emit) -> dict[str, Any]:
         arguments = block.input

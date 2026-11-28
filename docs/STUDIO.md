@@ -1,9 +1,9 @@
 # Aseprite Studio (beta)
 
-Aseprite Studio is this project as a desktop app: a window with a conversation on one
-side and a live preview of the sprite on the other. It is the same 165 tools as the MCP
-server with their own front end, and it needs no MCP client. It talks to Claude
-directly, with your own Anthropic API key.
+Aseprite Studio is this project as a desktop app: a window where you draw with Claude
+and by hand on the same sprite. It is the same 165 tools as the MCP server with their
+own front end, and it needs no MCP client. It talks to Claude directly, with your own
+Anthropic API key.
 
 Which one do you want?
 
@@ -11,7 +11,7 @@ Which one do you want?
 | --- | --- | --- |
 | Runs inside | Claude Desktop, Claude Code, or another MCP client | Its own window |
 | Paid for by | Whatever plan your client is on | An Anthropic API key, per token |
-| Live preview, undo, tool log | Up to the client | Built in |
+| Live preview, hand editing, undo | Up to the client | Built in |
 
 Both drive the same Aseprite with the same tools, and installing one does not get in the
 way of the other. The studio is a beta; [What is and is not built](#what-is-and-is-not-built)
@@ -23,6 +23,10 @@ You need what the server needs (Aseprite and Python 3.10+, see the
 [README](../README.md#requirements)) and an Anthropic API key from the Anthropic console.
 A Claude subscription does not include API usage; the key is billed separately.
 
+**Make a key just for the studio, and give it a low monthly spend limit in the console.**
+That one step bounds what a leaked key can cost, whatever else goes wrong, and nothing
+the studio does can replace it. [Your API key](#your-api-key) explains why.
+
 ```bash
 git clone https://github.com/MalloyTheDev/aseprite-mcp.git
 cd aseprite-mcp
@@ -30,55 +34,92 @@ uv sync --locked --extra studio
 uv run --no-sync aseprite-studio
 ```
 
-The studio opens in its own window. The first time, it asks for your API key and keeps
-it in your operating system keychain (Windows Credential Manager, the macOS Keychain, or
-the Secret Service on Linux). It is never written to a file and never shown again.
-**Forget key**, at the top of the window, removes it.
-
-If `ANTHROPIC_API_KEY` is already set in the terminal you start the studio from, that key
-is used and the studio does not ask.
+The studio opens in its own window and asks for the key the first time. If
+`ANTHROPIC_API_KEY` is already set in the terminal you start it from, that key is used
+and the studio does not ask.
 
 `python -m aseprite_mcp.studio` is the same command, for an environment where the
 console script is not on the path.
 
 | Option | What it does | Default |
 | --- | --- | --- |
-| `--model ID` | Claude model id. Also `ASEPRITE_STUDIO_MODEL`. | `claude-opus-5-5` |
-| `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`. | `medium` |
+| `--model ID` | Claude model id. Also `ASEPRITE_STUDIO_MODEL`, and the picker in the window. | `claude-opus-5-5` |
+| `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`, and the picker. | `medium` |
+| `--max-spend DOLLARS` | The session's spending limit. Also `ASEPRITE_STUDIO_MAX_SPEND`, and the cost meter. | `5` |
 | `--browser` | Open in your default browser, not the app window. | off |
-| `--no-open` | Open nothing; print the URL and serve until Ctrl+C. | off |
-| `--port N` | Loopback port to serve on. | any free port for the window, `8765` otherwise |
+| `--no-open` | Open nothing; print the link and serve until Ctrl+C. | off |
 
-With `--browser` or `--no-open` the studio prints a URL that carries a token made for
-that run. Treat it like a password: anyone who has it, on your machine, can drive the
-studio until you stop it. The window needs a system web view (WebView2 on Windows, which
-Windows 11 includes); where there is none, the studio falls back to the browser and says
-so.
+`ASEPRITE_STUDIO_TOOLS=all` sends every tool definition with every request instead of
+loading most of them on demand; see [What it costs](#what-it-costs).
 
 The studio reads the same variables as the server
 ([Configuration](../README.md#configuration)), so `ASEPRITE_MCP_WORKSPACE` chooses the
 folder it works in and `ASEPRITE_PATH` chooses the Aseprite it drives.
 
-## What you see
+The window needs a system web view (WebView2 on Windows, which Windows 11 includes).
+Where the window library is not installed, the studio opens in the browser and says so.
 
-- **Workspace**, on the left: the sprite and image files in the workspace folder. Click
-  one to preview it.
-- **Preview**, in the middle: the selected sprite, redrawn every time a tool writes to a
-  file. Step through frames, or switch the view to colour, value and silhouette side by
-  side, which is the same sheet the model is told to check its own work with.
+## The window
+
+- **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, colour picker and
+  hand, then the drawing colour, the brush size and mirroring.
+- **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
+  a search box. **New** makes a blank sprite.
+- **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom, hold Space
+  to move it. Under it are the colours used in the frame, and the frames of the animation
+  with a play button.
 - **Conversation**, on the right: what you asked, what Claude said, and every tool call
   as it runs. A call opens to show its arguments and its result. A refused call is
   marked red and shows the refusal, which is also what Claude reads to correct itself.
   A picture in the conversation is one Claude rendered to look at.
+- **Inspect**, beside the conversation: the sprite's size, frames and layers (click a
+  layer to draw on it), export to PNG or GIF, and **Measure this frame**, which runs the
+  same assessment Claude uses on its own work.
+- **The top bar**: the model, the effort, the cost meter and its limit.
+
+### Drawing by hand
+
+Draw straight onto the stage. Each stroke is saved to the file when you lift the pointer,
+through the same `draw_pixels` tool Claude uses, so there is nothing to export and
+nothing to sync: open the file in Aseprite and it is already there.
+
+- A stroke goes on the layer selected in **Inspect**, on the frame shown.
+- **Undo** (or Ctrl+Z) takes back the last change, whether it was a stroke of yours or a
+  whole turn of Claude's.
+- Claude is told what you changed by hand at the start of its next turn, so it does not
+  draw over a picture that has moved.
+- While Claude is drawing, the stage is read-only. Stop the turn to take over.
+
+| Key | Does |
+| --- | --- |
+| B, E, G, L, R, I, H | Pencil, eraser, fill, line, rectangle, picker, hand |
+| Alt | Hold to pick a colour with any tool |
+| Space | Hold to move the view |
+| `[` and `]` | Smaller or larger brush |
+| X | Swap to the previous colour |
+| M | Mirror strokes left to right |
+| `+`, `-`, 0 | Zoom in, zoom out, fit |
+| `,` and `.` | Previous frame, next frame |
+| Enter | Play or pause the animation |
+| `#`, O, V | Pixel grid, onion skin, check views |
+| Ctrl+Z | Undo the last change |
+
+**Check views** shows the frame in colour, in value and as a silhouette side by side:
+the same sheet Claude is told to check its own work with.
+
+The editor is for touching up and for small sprites. It has no selections, no layer
+management and no palette editing; Aseprite is still the editor for that, and it opens
+the same files.
+
+### Stop, undo, new chat
 
 **Stop** ends a turn at the next safe point: a tool that has started is allowed to
 finish, and anything Claude asked for after it is not run.
 
-**Undo last turn** puts back every file the last turn changed and takes away the files it
+**Undo** puts back every file the last change touched and takes away the files it
 created. Nothing is deleted: a file that is taken away is moved to a folder kept for the
-session, and Claude is told what was undone so it does not build on work that is gone.
-Undo does not cover files written under a name the request did not spell out, which is
-how the multi-file exports name their frames. Those are always new files.
+session. Undo does not cover files written under a name the request did not spell out,
+which is how the multi-file exports name their frames. Those are always new files.
 
 **New chat** starts a fresh conversation. Files stay as they are.
 
@@ -87,30 +128,72 @@ how the multi-file exports name their frames. Those are always new files.
 You pay Anthropic for the tokens, at the API rates for the model you chose. The studio
 adds nothing and there is no other charge.
 
-Every request carries the definitions of all 165 tools, which is roughly 60 thousand
-tokens. The studio asks for that prefix to be cached, so it is paid in full on the first
-request and read back at the cache rate on the ones after it, for as long as you keep
-working (the cache lasts five minutes between requests). One instruction is usually
-several requests, because each round of tool calls is one.
+Three things keep that down:
 
-The line under the message box counts the tokens this session has used and shows an
-estimate in dollars for the models it has a price for. It is an estimate, worked out from
-a table in the code; your Anthropic console is the record.
+- **Most tools are loaded on demand.** The definitions of all 165 tools come to roughly
+  62 thousand tokens. The studio sends the 26 everyday ones, about 15 thousand tokens,
+  and lets Claude search for the rest when a request needs one. Every tool is still
+  available.
+- **What is sent is cached.** The tool list and the conversation so far are paid in full
+  once and read back at the cache rate on the requests after it, for as long as you keep
+  working (the cache lasts five minutes between requests). One instruction is usually
+  several requests, because each round of tool calls is one.
+- **A session has a spending limit.** The meter at the top shows the session's estimated
+  cost against a limit, 5 dollars unless you change it. At the limit the studio stops
+  asking Claude for more until you raise it.
 
-To spend less, start with `--model claude-sonnet-5-5`, or lower `--effort`.
+The limit is a guard in the app, worked out from a price table in the code, and it
+starts again when the studio does. Your Anthropic console is the record, and the monthly
+limit on the key is the one that cannot be bypassed.
+
+To spend less, pick `claude-sonnet-5-5` in the model picker, or lower the effort.
+
+## Your API key
+
+The studio hands your key to the operating system keychain (Windows Credential Manager,
+the macOS Keychain, or the Secret Service on Linux) and writes it to no file of its own.
+It never shows the key again, no part of the app can read it back to the screen, and
+**Forget key** removes it.
+
+What that protects, exactly:
+
+| From | Protected? |
+| --- | --- |
+| Web pages, including one open in your browser while the studio runs | Yes |
+| Other accounts on the same computer | Yes |
+| Claude itself, and anything it reads in your files | Yes: the key is never in the conversation |
+| Programs you run under your own account | **No** |
+| Someone using your unlocked computer | **No** |
+
+The last two rows are true of every app that stores a secret on your machine. A keychain
+keeps one account's secrets from another account; it does not keep one of your programs
+from asking for what another one stored. That is why the advice at the top matters more
+than anything in this section: a key made for the studio, with a low monthly limit, can
+only ever cost you that limit. If you think a key has leaked, revoke it in the console.
+
+The studio also does the following, so the key does not leak by accident:
+
+- a key pasted into the conversation is refused and not sent;
+- anything shaped like a key is removed from error messages, the conversation and the
+  logs of the Claude SDK before it is shown or printed;
+- a key with a stray space or line ending is refused when it is read, so it cannot end
+  up quoted in a network error;
+- Aseprite is started without any `ANTHROPIC_` variable in its environment;
+- the key is only ever sent to `api.anthropic.com`, whatever `ANTHROPIC_BASE_URL` says;
+- an Admin key is refused, and so is a "keychain" that is really a plain file.
 
 ## What is and is not built
 
 Built and tested:
 
 - the app window, with a browser fallback;
+- hand editing on the stage, frame by frame;
 - key entry, stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
   unknown argument or a wrong type is refused by name and never run;
-- the live preview, frame stepping and the three-view sheet;
-- undo for a turn, as described above;
-- token counting and the cost estimate.
+- undo for a turn or a stroke;
+- on-demand tool loading, caching, token counting and the spending limit.
 
 Not built yet:
 
@@ -118,16 +201,16 @@ Not built yet:
   installs it with an icon, with no Python or uv to set up, is the next step.
 - **Keeping a conversation.** It lives in memory. Closing the studio ends it, and so
   does the undo history. The sprite files are on disk and stay.
-- **Choosing which tools are offered.** Sending all 165 is simple and cached; loading
-  them on demand would cut the size of every request.
+- **A fuller editor.** Selections, layer management and palette editing.
 - **Attaching a reference image** from the window. Put it in the workspace and name it.
 - **More than one conversation at once.** One studio, one conversation, one person.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are
-covered by tests that replay scripted model responses, and the whole path was run that
-way against a real Aseprite. The window was opened on Windows 11 and what it rendered
-was read back. The request the studio sends is checked against the Claude SDK it is
-locked to. Treat its behaviour against the live API as beta, and
+covered by tests that replay scripted model responses, and the whole path, hand editing
+included, was run that way against a real Aseprite. The window was opened on Windows 11
+and what it rendered was read back. The request the studio sends is checked against the
+Claude SDK it is locked to. If Claude does not accept the short tool list, the studio
+sends the full one and says so. Treat its behaviour against the live API as beta, and
 [open an issue](https://github.com/MalloyTheDev/aseprite-mcp/issues) when it surprises
 you.
 
@@ -137,17 +220,21 @@ The studio can write files in the workspace and spend your API key. The window s
 page served from your own machine, so the same rules protect it whether it is in the
 window or a browser:
 
-- it listens on `127.0.0.1` only, and there is no option to change that;
-- it refuses a request whose `Host` header is not that address, which is what stops a
-  web page elsewhere from reaching it by pointing a hostname at your machine;
-- it refuses every request that does not carry the token made for that run;
-- it accepts a `POST` only as JSON, which a form on another site cannot send;
-- the page loads nothing from the network and builds its content as text, never as
-  markup, because what it displays is model output and file names.
+- it listens on `127.0.0.1` only, on a port picked at random for each launch and held
+  exclusively, and there is no option to change that;
+- it refuses a request whose `Host` header is not exactly that address and port, which is
+  what stops a web page elsewhere from reaching it by pointing a hostname at your machine;
+- the link that opens it works once. The page trades it for a session token it keeps in
+  memory, so a link left in browser history or a terminal opens nothing;
+- every request to the API needs that session token, and a `POST` is accepted only as
+  JSON, which a form on another site cannot send;
+- the page loads nothing from the network, builds its content as text and never as
+  markup, and is served with a Content-Security-Policy that allows only its own script;
+- the window keeps no cookies or storage after it is closed.
 
-The API key moves in one direction. The studio takes it from the key box and hands it to
-the keychain; no route returns it, it is not logged, and it is not written to disk by the
-studio. The window keeps no cookies or storage between runs.
+With `--browser` the same page runs in your everyday browser, where extensions can see
+it and the browser may offer to save the key as a password. Decline that. The app window
+has neither problem.
 
 The tools keep their own sandbox: paths are resolved inside the workspace, and creating a
 file never replaces an existing one unless the call says `overwrite`. See

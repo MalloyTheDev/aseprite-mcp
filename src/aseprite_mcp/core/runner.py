@@ -312,6 +312,10 @@ def _run_bounded(
                 # does not read stdin today, so this is latent rather than live, but a
                 # child that ever did would silently eat protocol frames.
                 stdin=subprocess.DEVNULL,
+                # Aseprite has no use for an API credential, and its extensions run in
+                # batch mode too. Whatever this process was started with, the editor is
+                # started without it.
+                env={k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")},
                 text=True,
                 encoding="utf-8",
                 errors="replace",

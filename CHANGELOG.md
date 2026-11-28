@@ -9,31 +9,45 @@ All notable changes to this project are documented here. The format is based on
 ### Added
 
 - **Aseprite Studio (beta): the tools as a desktop app.** `aseprite-studio` opens a
-  window with a conversation on one side and a live preview of the sprite on the other,
-  and talks to Claude with the caller's own Anthropic API key, so no MCP client is
-  needed. The MCP server is unchanged and stays the way to use the tools from Claude
-  Desktop, Claude Code or any other client.
+  window where you draw with Claude and by hand on the same sprite. It talks to Claude
+  with the caller's own Anthropic API key, so no MCP client is needed. The MCP server is
+  unchanged and stays the way to use the tools from Claude Desktop, Claude Code or any
+  other client.
 
   Every tool call is shown as it runs, with its arguments and its result; a refused call
-  shows the refusal, which is also what the model reads to correct itself. A turn can be
-  stopped part way, and **Undo last turn** puts back every file the turn changed and
-  moves aside every file it created, deleting nothing. The key is asked for once and
-  kept in the system keychain, never in a file; a key in `ANTHROPIC_API_KEY` is used
-  when it is set.
+  shows the refusal, which is also what the model reads to correct itself. The stage is
+  a pixel editor (pencil, eraser, fill, line, rectangle, picker, mirroring, zoom, grid,
+  onion skin, frame playback), and a stroke is saved to the file through the same
+  `draw_pixels` tool the model uses, so the file on disk is always the drawing. Undo
+  takes back a stroke or a whole turn by restoring the files it changed and moving aside
+  the ones it created, deleting nothing, and the model is told what changed by hand
+  before its next turn.
 
   The studio calls the tools through the same door an MCP client uses, so an unknown
-  argument or a wrong type is refused by name and never run. All 165 tool definitions
-  travel with every request, about 60 thousand tokens, and the request asks for that
-  prefix to be cached. The window counts the tokens a session used and estimates the
-  cost.
+  argument or a wrong type is refused by name and never run. To keep a session cheap,
+  26 everyday tools are loaded and the other 139 are found with the tool search tool,
+  which takes the definitions sent with each request from about 62 thousand tokens to
+  about 15 thousand; what is sent is prompt cached; and a session stops asking for more
+  at a spending limit, 5 dollars unless changed.
 
-  The window shows a page served on `127.0.0.1` only. The server refuses a request whose
-  `Host` is not that address and requires a token made at launch on every request.
-  The Claude SDK, the window and the keychain library are an optional extra
+  The key is asked for once and handed to the system keychain. A key pasted into the
+  conversation is refused, anything shaped like a key is removed from errors and logs
+  before they are shown, and the key is sent only to `api.anthropic.com`. The docs say
+  plainly what a keychain does not protect against (programs running as the same person)
+  and recommend a key made for the studio with a low monthly limit.
+
+  The window shows a page served on `127.0.0.1` only, on a random port held exclusively.
+  The link that opens it works once, every API request needs the session token it is
+  traded for, and the page is served with a Content-Security-Policy that allows only its
+  own script. The Claude SDK, the window and the keychain library are an optional extra
   (`uv sync --locked --extra studio`); the MCP server imports none of them. There is no
   installer yet and conversations are not saved between runs. See `docs/STUDIO.md`.
 
 ### Changed
+
+- **Aseprite is started without API credentials in its environment.** Any variable whose
+  name begins with `ANTHROPIC_` is left out of the editor's environment. Aseprite has no
+  use for one, and its extensions run in batch mode too.
 
 - **Godot SpriteFrames exports preserve tag playback** (#291). Reverse and ping-pong
   directions now determine frame order, without duplicated ping-pong endpoints. Returning

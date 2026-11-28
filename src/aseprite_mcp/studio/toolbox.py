@@ -37,8 +37,29 @@ class Outcome:
     images: list[dict[str, str]] = field(default_factory=list)
 
 
-def definitions() -> list[dict[str, Any]]:
+# The tools loaded into every request. Everything a small sprite needs from blank canvas
+# to a checked, exported file is here; the other 140 or so (tilemaps, palette surgery,
+# timing curves, engine exports) are declared too, but deferred, and the model finds
+# them with the tool search tool when a request calls for one. Estimated at four
+# characters to a token, that takes the definitions sent with each request from about
+# 62 thousand tokens to about 15 thousand.
+EVERYDAY = frozenset({
+    "create_sprite", "list_sprites", "get_sprite_info", "get_pixels", "render_preview",
+    "assess_sprite", "draw_pixel_map", "draw_pixels", "draw_rectangle", "draw_ellipse",
+    "draw_ellipse_in_box", "draw_line", "fill_area", "generate_ramp", "shade_region_by_light",
+    "specular_highlight", "outline_smart", "remove_stray_pixels", "add_layer", "add_frame",
+    "duplicate_frame", "set_frame_duration", "add_tag", "export_png", "export_gif",
+    "apply_operations",
+})
+
+SEARCH_TOOL = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
+
+
+def definitions(*, search: bool = False) -> list[dict[str, Any]]:
     """Every tool as a Messages API tool definition, in registration order.
+
+    With `search`, the list starts with the tool search tool and every tool outside
+    EVERYDAY carries `defer_loading`, so it costs nothing until it is searched for.
 
     The order is the order the modules are imported in, so it is the same on every
     launch: a tool list that reshuffled would miss the prompt cache on each request.
@@ -48,15 +69,18 @@ def definitions() -> list[dict[str, Any]]:
     safe here only because `call` hands every input to the server's own validation.
     """
     tools = asyncio.run(_server().list_tools())
-    return [
-        {
+    listed: list[dict[str, Any]] = [dict(SEARCH_TOOL)] if search else []
+    for tool in tools:
+        entry = {
             "name": tool.name,
             "description": tool.description or "",
             "input_schema": tool.input_schema,
             "eager_input_streaming": True,
         }
-        for tool in tools
-    ]
+        if search and tool.name not in EVERYDAY:
+            entry["defer_loading"] = True
+        listed.append(entry)
+    return listed
 
 
 def read_only_names() -> frozenset[str]:

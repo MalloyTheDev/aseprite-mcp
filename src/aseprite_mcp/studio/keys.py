@@ -1,10 +1,17 @@
 """Where the API key comes from, and the one place it is ever written.
 
 An app opened from an icon has no terminal to read `ANTHROPIC_API_KEY` from, so the
-studio can keep the key itself. It keeps it in the operating system keychain (Windows
-Credential Manager, the macOS Keychain, the Secret Service on Linux) and nowhere else:
-not in a config file, not in the workspace, not in a log, and no route ever sends it
-back to the page.
+studio can keep the key itself. It hands it to the operating system keychain (Windows
+Credential Manager, the macOS Keychain, the Secret Service on Linux) and writes it
+nowhere of its own: not to a config file, not to the workspace, not to a log, and no
+route ever sends it back to the page.
+
+What the keychain does and does not do is worth being exact about, because the page and
+the docs repeat it. It keeps the key from other accounts on the machine and from web
+pages. It does not keep it from programs running as the same person: any of them can
+ask the keychain for it, exactly as the studio does. Nothing an app stores locally can
+do better than that, which is why the studio also caps what a session may spend and
+tells people to use a key made for it with a low limit.
 
 A key in the environment wins over a stored one, so a terminal launch behaves as it
 always did and a stored key can be overridden for one run without being forgotten.
@@ -12,15 +19,89 @@ always did and a stored key can be overridden for one run without being forgotte
 
 from __future__ import annotations
 
+import logging
 import os
+import re
 
 SERVICE = "aseprite-studio"
 ACCOUNT = "anthropic-api-key"
 _ENVIRONMENT = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
+# Printable ASCII with no spaces. A key with a stray carriage return or a trailing space
+# is not merely wrong: the HTTP layer rejects the header it ends up in and quotes the
+# whole value in the error, which is how a key gets into a pasted log.
+_SHAPE = re.compile(r"[\x21-\x7e]{20,512}")
+_KEY_LIKE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}")
+_HIDDEN = "sk-ant-[hidden]"
+
+# Backends that are a real keychain. keyring will also happily use a plain file if one
+# is installed or configured, and "kept in your keychain" would then be false.
+_KEYCHAINS = (
+    "keyring.backends.Windows", "keyring.backends.macOS", "keyring.backends.SecretService",
+    "keyring.backends.libsecret", "keyring.backends.kwallet",
+)
+
+
+def looks_like_key(text: str) -> bool:
+    """Whether `text` contains something shaped like an Anthropic key."""
+    return bool(_KEY_LIKE.search(text))
+
+
+def redact(text: str) -> str:
+    """`text` with anything shaped like a key, and the keys in use, taken out."""
+    for name in _ENVIRONMENT:
+        value = os.environ.get(name, "").strip()
+        if len(value) >= 12:
+            text = text.replace(value, _HIDDEN)
+    return _KEY_LIKE.sub(_HIDDEN, text)
+
+
+class _Redactor(logging.Filter):
+    """Takes keys out of log records before any handler formats them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        record.msg, record.args = redact(message), None
+        if record.exc_info and record.exc_info[1] is not None:
+            # A traceback is formatted from the exception, which would bring the text
+            # back; keep the type and drop the rest.
+            record.msg += f" [{type(record.exc_info[1]).__name__}; details withheld]"
+            record.exc_info = None
+        return True
+
+
+def quiet_the_logs() -> None:
+    """Redact the SDK's and the HTTP stack's own logging, for `ANTHROPIC_LOG=debug`."""
+    redactor = _Redactor()
+    for name in ("anthropic", "httpx2", "httpcore2", "httpx", "httpcore"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(existing, _Redactor) for existing in logger.filters):
+            logger.addFilter(redactor)
+
+
+def check_shape(key: object) -> str:
+    """The key, trimmed, or a ValueError that says what is wrong without quoting it."""
+    if not isinstance(key, str):
+        raise ValueError("The key has to be text.")
+    key = key.strip()
+    if not _SHAPE.fullmatch(key):
+        raise ValueError(
+            "That does not look like an API key. Paste the whole key, with no spaces "
+            "or line breaks."
+        )
+    if key.startswith("sk-ant-admin"):
+        raise ValueError(
+            "That is an Admin key, which can manage your whole organisation. Make an "
+            "ordinary API key for the studio instead."
+        )
+    return key
+
 
 class KeyStore:
-    """The keychain, behind the three things the studio does with it."""
+    """The keychain, behind the few things the studio does with it."""
 
     def _keyring(self):
         try:
@@ -29,56 +110,77 @@ class KeyStore:
             return None
         return keyring
 
+    def _backend(self):
+        keyring = self._keyring()
+        if keyring is None:
+            return None
+        try:
+            backend = keyring.get_keyring()
+        except Exception:
+            return None
+        # A chain of backends is as trustworthy as its least trustworthy member.
+        members = getattr(backend, "backends", None) or [backend]
+        if not members or not all(type(m).__module__.startswith(_KEYCHAINS) for m in members):
+            return None
+        return backend
+
     def can_store(self) -> bool:
         """Whether there is a real keychain to write to on this machine."""
-        keyring = self._keyring()
-        if keyring is None:
-            return False
-        try:
-            # The placeholder backend a system with no keychain gets has priority 0.
-            return keyring.get_keyring().priority > 0
-        except Exception:
-            return False
+        return self._backend() is not None
 
     def stored(self) -> str | None:
-        keyring = self._keyring()
-        if keyring is None:
+        backend = self._backend()
+        if backend is None:
             return None
         try:
-            return keyring.get_password(SERVICE, ACCOUNT) or None
+            return backend.get_password(SERVICE, ACCOUNT) or None
         except Exception:
             return None
+
+    def _from_environment(self) -> str | None:
+        for name in _ENVIRONMENT:
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        return None
 
     def source(self) -> str | None:
         """`environment`, `keychain`, or None when the studio knows of no key."""
-        if any(os.environ.get(name) for name in _ENVIRONMENT):
+        if self._from_environment():
             return "environment"
         return "keychain" if self.stored() else None
 
     def for_client(self) -> str | None:
-        """The key to hand the SDK, or None to let the SDK find its own credentials."""
-        if any(os.environ.get(name) for name in _ENVIRONMENT):
+        """The API key to build the client with, checked, or None to let the SDK look.
+
+        The environment's key is read and checked here too, and passed on explicitly,
+        so a value with a stray line ending is refused with a plain message here and
+        never reaches the HTTP layer. `ANTHROPIC_AUTH_TOKEN` is a different kind of
+        credential that the SDK sends in its own way, so with only that set the answer
+        is None and the SDK is left to use it.
+        """
+        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not key and os.environ.get("ANTHROPIC_AUTH_TOKEN", "").strip():
             return None
-        return self.stored()
+        key = key or self.stored()
+        return check_shape(key) if key else None
 
     def save(self, key: object) -> None:
-        if not isinstance(key, str):
-            raise ValueError("The key has to be text.")
-        key = key.strip()
-        if len(key) < 20 or any(ch.isspace() for ch in key) or not key.isascii():
-            raise ValueError(
-                "That does not look like an API key. Paste the whole key, with no spaces "
-                "or line breaks."
-            )
-        if not self.can_store():
+        key = check_shape(key)
+        backend = self._backend()
+        if backend is None:
             raise ValueError(
                 "This machine has no keychain the studio can use. Set ANTHROPIC_API_KEY in "
                 "the terminal that starts the studio instead."
             )
-        self._keyring().set_password(SERVICE, ACCOUNT, key)
+        # On Windows the default lets the credential roam to other machines with a
+        # domain profile. A key for a desktop app has no reason to leave this one.
+        if hasattr(backend, "persist"):
+            backend.persist = "local machine"
+        backend.set_password(SERVICE, ACCOUNT, key)
 
     def forget(self) -> None:
-        keyring = self._keyring()
-        if keyring is None or not self.stored():
+        backend = self._backend()
+        if backend is None or not self.stored():
             return
-        keyring.delete_password(SERVICE, ACCOUNT)
+        backend.delete_password(SERVICE, ACCOUNT)

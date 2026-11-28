@@ -1,31 +1,35 @@
-"""Aseprite Studio: the tool bridge, the conversation loop, undo, and the local server.
+"""Aseprite Studio: the tool bridge, the conversation loop, undo, keys, and the server.
 
 None of this needs Aseprite or a network. Claude is a scripted client that replays
 canned responses, which is what lets the loop's rules be pinned exactly: what goes back
-to the model, in what shape, and what is never run.
+to the model, in what shape, and what is never run. The keychain is a dict and the app
+window is a fake, so no test reads a real credential or needs a display.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
+import logging
 import subprocess
 import sys
 import threading
 import urllib.error
 import urllib.request
-from importlib import resources
 from types import SimpleNamespace as NS
 
 import pytest
 
 from aseprite_mcp import config
-from aseprite_mcp.studio import agent, toolbox
+from aseprite_mcp.core import runner
+from aseprite_mcp.studio import agent, keys, toolbox, web
 from aseprite_mcp.studio.agent import Busy, Session, Usage
 from aseprite_mcp.studio.checkpoints import Checkpoints, named_files
 from aseprite_mcp.studio.keys import ACCOUNT, SERVICE, KeyStore
 from aseprite_mcp.studio.toolbox import Outcome
 from aseprite_mcp.studio.web import make_server, url_for
+
+_A_KEY = "sk-ant-test-0123456789abcdef"
 
 # --- a scripted Claude ----------------------------------------------------------------
 
@@ -38,9 +42,9 @@ def _use(ident, name, **arguments):
     return NS(type="tool_use", id=ident, name=name, input=arguments)
 
 
-def _reply(*blocks, stop="end_turn", **extra):
-    usage = NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=100,
-               cache_creation_input_tokens=20)
+def _reply(*blocks, stop="end_turn", usage=None, **extra):
+    usage = usage or NS(input_tokens=10, output_tokens=5, cache_read_input_tokens=100,
+                        cache_creation_input_tokens=20)
     return NS(content=list(blocks), stop_reason=stop, usage=usage, **extra)
 
 
@@ -86,9 +90,10 @@ class _Tools:
         self.calls: list[tuple[str, dict]] = []
         self._on_call = on_call
 
-    def definitions(self):
+    def definitions(self, *, search=False):
         schema = {"type": "object", "properties": {"filename": {"type": "string"}}}
-        return [{"name": name, "description": "", "input_schema": schema} for name in ("look", "paint")]
+        listed = [{"name": name, "description": "", "input_schema": schema} for name in ("look", "paint")]
+        return [dict(toolbox.SEARCH_TOOL), *listed] if search else listed
 
     def read_only_names(self):
         return frozenset({"look"})
@@ -110,9 +115,9 @@ class _Recorder(Checkpoints):
         super().before_write(arguments)
 
 
-def _session(tmp_path, *replies, tools=None):
+def _session(tmp_path, *replies, tools=None, **options):
     claude = _Claude(*replies)
-    session = Session(lambda: claude, tools=tools or _Tools(), checkpoints=_Recorder(tmp_path))
+    session = Session(lambda: claude, tools=tools or _Tools(), checkpoints=_Recorder(tmp_path), **options)
     return session, claude
 
 
@@ -129,10 +134,7 @@ def _answered(messages) -> bool:
         if message["role"] != "assistant":
             continue
         wanted = [b.id for b in message["content"] if b.type == "tool_use"]
-        if not wanted:
-            continue
-        following = messages[index + 1]["content"]
-        if [b["tool_use_id"] for b in following] != wanted:
+        if wanted and [b["tool_use_id"] for b in messages[index + 1]["content"]] != wanted:
             return False
     return True
 
@@ -150,12 +152,27 @@ def test_every_registered_tool_is_offered_once():
     for tool in offered:
         assert tool["input_schema"]["type"] == "object"
         assert tool["eager_input_streaming"] is True
+        assert "defer_loading" not in tool
 
 
 def test_the_tool_list_is_the_same_on_every_request():
-    """A list that reshuffled would miss the prompt cache, and the tool list is most of
-    what each request costs."""
+    """A list that reshuffled would miss the prompt cache."""
     assert toolbox.definitions() == toolbox.definitions()
+    assert toolbox.definitions(search=True) == toolbox.definitions(search=True)
+
+
+def test_searching_loads_the_everyday_tools_and_defers_the_rest():
+    """Every tool is still declared, so the model can reach all of them, but only the
+    everyday ones and the search tool itself cost anything up front."""
+    everything = toolbox.definitions()
+    listed = toolbox.definitions(search=True)
+
+    assert listed[0] == toolbox.SEARCH_TOOL
+    assert [t["name"] for t in listed[1:]] == [t["name"] for t in everything]
+    loaded = [t for t in listed if not t.get("defer_loading")]
+    names = {t["name"] for t in loaded[1:]}
+    assert names == toolbox.EVERYDAY, "an everyday name that is not a registered tool is a typo"
+    assert len(json.dumps(loaded)) < len(json.dumps(everything)) / 3
 
 
 def test_a_refusal_reaches_the_model_with_its_message():
@@ -229,15 +246,54 @@ def test_the_request_caches_and_asks_for_a_fallback():
     assert request["betas"] == [agent.FALLBACK_BETA] and request["fallbacks"] == "default"
 
 
+def test_the_model_is_told_to_search_only_when_tools_are_deferred():
+    searching = Session(lambda: None, tools=_Tools())._request()
+    everything = Session(lambda: None, tools=_Tools(), tool_loading="all")._request()
+
+    assert searching["tools"][0] == toolbox.SEARCH_TOOL and "tool search tool" in searching["system"]
+    assert toolbox.SEARCH_TOOL not in everything["tools"] and "tool search tool" not in everything["system"]
+
+
 def test_a_model_without_server_side_fallback_is_not_sent_the_parameter():
     request = Session(lambda: None, model="claude-haiku-5-5", tools=_Tools())._request()
 
     assert "fallbacks" not in request and "betas" not in request
 
 
-def test_an_unknown_effort_is_refused_at_start():
-    with pytest.raises(ValueError, match="it is one of low, medium"):
-        Session(lambda: None, effort="extreme", tools=_Tools())
+@pytest.mark.parametrize("options", [{"effort": "extreme"}, {"tool_loading": "some"}])
+def test_an_unknown_setting_is_refused_at_start(options):
+    with pytest.raises(ValueError, match="it is"):
+        Session(lambda: None, tools=_Tools(), **options)
+
+
+def _bad_request():
+    import anthropic
+    import httpx2
+
+    response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+    return anthropic.BadRequestError("tools.0: unknown type", response=response, body=None)
+
+
+def test_a_rejected_short_tool_list_is_sent_again_in_full(tmp_path):
+    """The first real request is the first time the short list meets the API. If it is
+    refused, the turn should still work, at the old price, and say so."""
+    session, claude = _session(tmp_path, _bad_request(), _reply(_text("Hello.")))
+
+    reason, events = _run(session)
+
+    assert reason == "end" and session.tool_loading == "all"
+    assert claude.requests[0]["tools"][0] == toolbox.SEARCH_TOOL
+    assert toolbox.SEARCH_TOOL not in claude.requests[1]["tools"]
+    assert any(e["type"] == "notice" and "every tool" in e["text"] for e in events)
+
+
+def test_the_tool_list_is_never_changed_once_a_conversation_has_an_answer(tmp_path):
+    session, claude = _session(tmp_path, _reply(_text("Hello.")), _bad_request())
+    _run(session)
+
+    reason, _ = _run(session, "again")
+
+    assert reason == "error" and session.tool_loading == "search" and len(claude.requests) == 2
 
 
 # --- the loop -------------------------------------------------------------------------
@@ -350,7 +406,7 @@ def test_an_api_failure_is_put_in_words_a_person_can_act_on():
     response = httpx2.Response(401, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
     error = anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
 
-    assert "ANTHROPIC_API_KEY" in agent.describe_api_error(error)
+    assert "did not accept the API key" in agent.describe_api_error(error)
     assert agent.describe_api_error(RuntimeError("anything else")) is None
 
 
@@ -362,7 +418,17 @@ def test_a_client_that_cannot_be_built_says_how_to_fix_it(tmp_path):
     reason, events = _run(session)
 
     assert reason == "error"
-    assert any("ANTHROPIC_API_KEY" in e["text"] for e in events if e["type"] == "error")
+    assert any("API key" in e["text"] for e in events if e["type"] == "error")
+
+
+def test_a_key_in_an_error_never_reaches_the_page_or_the_transcript(tmp_path):
+    """Whatever raised it and however it got there, text passes one gate on the way out."""
+    session, _ = _session(tmp_path, RuntimeError(f"Illegal header value b'Bearer {_A_KEY}'"))
+
+    _, events = _run(session)
+
+    assert _A_KEY not in json.dumps(events) and _A_KEY not in json.dumps(session.events)
+    assert any("sk-ant-[hidden]" in e.get("text", "") for e in events)
 
 
 def test_a_malformed_tool_call_is_asked_for_again_a_bounded_number_of_times(tmp_path):
@@ -379,12 +445,12 @@ def test_only_one_turn_runs_at_a_time(tmp_path):
     seen: list[type] = []
 
     def reenter(_name):
-        try:
-            session.run_turn("a second message")
-        except Busy as exc:
-            seen.append(type(exc))
-        with pytest.raises(Busy):
-            session.undo()
+        for attempt in (lambda: session.run_turn("a second message"), session.undo,
+                        lambda: session.manual("paint", {}), lambda: session.configure(effort="low")):
+            try:
+                attempt()
+            except Busy as exc:
+                seen.append(type(exc))
 
     session, _ = _session(
         tmp_path,
@@ -394,7 +460,7 @@ def test_only_one_turn_runs_at_a_time(tmp_path):
     )
     _run(session)
 
-    assert seen == [Busy]
+    assert seen == [Busy, Busy, Busy, Busy]
 
 
 def test_a_page_that_went_away_stops_the_turn(tmp_path):
@@ -420,6 +486,9 @@ def test_the_transcript_joins_streamed_text_into_one_entry(tmp_path):
     assert [e["text"] for e in session.events if e["type"] == "text"] == ["One. Two."]
 
 
+# --- spend ----------------------------------------------------------------------------
+
+
 def test_spend_is_counted_per_request_and_priced_by_kind():
     usage = Usage()
     usage.add(NS(input_tokens=1_000_000, output_tokens=1_000_000,
@@ -428,6 +497,59 @@ def test_spend_is_counted_per_request_and_priced_by_kind():
     assert usage.requests == 1
     assert usage.estimated_cost("claude-opus-5-5") == pytest.approx(4.0 + 20.0 + 0.20 + 5.0)
     assert usage.estimated_cost("a-model-with-no-listed-price") is None
+    assert usage.cost_for_the_cap("a-model-with-no-listed-price") >= usage.estimated_cost("claude-opus-5-5")
+
+
+def test_a_session_at_its_spending_limit_asks_for_nothing_more(tmp_path):
+    """The guard against a runaway turn: the second request is never made."""
+    dear = NS(input_tokens=0, output_tokens=300_000, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    session, claude = _session(
+        tmp_path,
+        _reply(_use("a", "paint", filename="p.aseprite"), stop="tool_use", usage=dear),
+        _reply(_text("never reached")),
+        spend_cap=5.0,
+    )
+
+    reason, events = _run(session)
+
+    assert reason == "spend_cap" and len(claude.requests) == 1
+    assert any(e["type"] == "notice" and "spending limit of $5.00" in e["text"] for e in events)
+    assert _answered(session.messages), "the turn it stopped in still has to be a valid history"
+    assert _run(session, "more")[0] == "spend_cap"
+    session.configure(spend_cap=50)
+    claude._replies[:] = [_reply(_text("Going on."))]
+    assert _run(session, "more")[0] == "end"
+
+
+@pytest.mark.parametrize("change", [{"spend_cap": 0}, {"spend_cap": 10_000}, {"spend_cap": "5"},
+                                    {"spend_cap": True}, {"effort": "extreme"}, {"model": "gpt-4"},
+                                    {"model": "claude-x; rm -rf"}])
+def test_a_setting_outside_its_range_is_refused(tmp_path, change):
+    session, _ = _session(tmp_path)
+
+    with pytest.raises(ValueError):
+        session.configure(**change)
+
+
+# --- by hand --------------------------------------------------------------------------
+
+
+def test_a_change_made_by_hand_is_an_undo_step_and_the_model_hears_of_it_once(tmp_path):
+    session, claude = _session(tmp_path, _reply(_text("I see it.")), _reply(_text("Yes.")))
+
+    for _ in range(3):
+        session.manual("paint", {"filename": "p.aseprite"}, "I drew on p.aseprite by hand (frame 1).")
+    session.manual("look", {"filename": "p.aseprite"}, "not a change")
+
+    assert len(session.checkpoints.seen) == 3, "each stroke can be taken back on its own"
+    assert [e for e in session.events if e["type"] == "manual"] == [
+        {"type": "manual", "text": "I drew on p.aseprite by hand (frame 1)."}]
+    _run(session, "what do you think?")
+    first = claude.requests[0]["messages"][0]["content"]
+    assert first.startswith("[studio] Since your last turn: I drew on p.aseprite by hand (frame 1).")
+    assert first.endswith("what do you think?") and first.count("by hand") == 1
+    _run(session, "and now?")
+    assert claude.requests[1]["messages"][-1]["content"] == "and now?"
 
 
 # --- undo -----------------------------------------------------------------------------
@@ -476,8 +598,7 @@ def test_undo_restores_what_a_turn_changed_and_takes_away_what_it_made(tmp_path)
 
 
 def test_undo_skips_a_turn_that_touched_nothing(tmp_path):
-    workspace = config.workspace()
-    target = workspace / "undo_skip.aseprite"
+    target = config.workspace() / "undo_skip.aseprite"
     target.write_bytes(b"one")
     points = Checkpoints(tmp_path / "undo")
 
@@ -492,42 +613,48 @@ def test_undo_skips_a_turn_that_touched_nothing(tmp_path):
 
 
 def test_the_model_is_told_when_its_work_was_undone(tmp_path):
-    workspace = config.workspace()
-    target = workspace / "undo_told.aseprite"
+    target = config.workspace() / "undo_told.aseprite"
     target.write_bytes(b"one")
-    session, _ = _session(tmp_path, _reply(_text("unused")))
+    session, claude = _session(tmp_path, _reply(_text("Understood.")))
     session.checkpoints.begin_turn()
     session.checkpoints.before_write({"filename": target.name})
 
     session.undo()
+    _run(session, "carry on")
 
-    assert session.messages[-1]["role"] == "user"
-    assert "undid your last turn" in session.messages[-1]["content"]
+    assert "I undid the last change" in claude.requests[0]["messages"][0]["content"]
     target.unlink()
 
 
 # --- the API key ----------------------------------------------------------------------
 
-_A_KEY = "sk-ant-test-0123456789abcdef"
+
+class _Vault:
+    """What a keychain backend looks like to KeyStore, over a dict."""
+
+    def __init__(self):
+        self.held: dict[tuple[str, str], str] = {}
+        self.persist = None
+
+    def get_password(self, service, account):
+        return self.held.get((service, account))
+
+    def set_password(self, service, account, key):
+        self.held[(service, account)] = key
+
+    def delete_password(self, service, account):
+        del self.held[(service, account)]
 
 
 class _Keys(KeyStore):
     """A KeyStore over a dict, so no test reads or writes the real keychain."""
 
     def __init__(self, *, usable=True):
-        self.vault: dict[tuple[str, str], str] = {}
+        self.vault = _Vault()
         self._usable = usable
 
-    def _keyring(self):
-        if not self._usable:
-            return None
-        vault = self.vault
-        return NS(
-            get_keyring=lambda: NS(priority=5),
-            get_password=lambda service, account: vault.get((service, account)),
-            set_password=lambda service, account, key: vault.__setitem__((service, account), key),
-            delete_password=lambda service, account: vault.pop((service, account)),
-        )
+    def _backend(self):
+        return self.vault if self._usable else None
 
 
 @pytest.fixture
@@ -537,53 +664,147 @@ def no_key_in_environment(monkeypatch):
 
 
 def test_a_saved_key_goes_to_the_keychain_and_is_handed_to_the_client(no_key_in_environment):
-    keys = _Keys()
-    assert keys.source() is None and keys.for_client() is None
+    store = _Keys()
+    assert store.source() is None and store.for_client() is None
 
-    keys.save(f"  {_A_KEY}\n")
+    store.save(f"  {_A_KEY}\n")
 
-    assert keys.vault == {(SERVICE, ACCOUNT): _A_KEY}
-    assert keys.source() == "keychain" and keys.for_client() == _A_KEY
+    assert store.vault.held == {(SERVICE, ACCOUNT): _A_KEY}
+    assert store.vault.persist == "local machine", "the credential should not roam to other machines"
+    assert store.source() == "keychain" and store.for_client() == _A_KEY
 
 
-def test_a_key_in_the_environment_wins_and_the_stored_one_is_left_alone(monkeypatch):
-    keys = _Keys()
-    keys.save(_A_KEY)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-the-terminal-000000")
+def test_a_key_in_the_environment_wins_and_the_stored_one_is_left_alone(monkeypatch, no_key_in_environment):
+    store = _Keys()
+    store.save(_A_KEY)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-the-terminal-000000  ")
 
-    assert keys.source() == "environment"
-    assert keys.for_client() is None, "the SDK reads the environment itself"
-    assert keys.stored() == _A_KEY
+    assert store.source() == "environment"
+    assert store.for_client() == "sk-ant-from-the-terminal-000000", "trimmed, and passed on explicitly"
+    assert store.stored() == _A_KEY
+
+
+def test_a_bearer_token_in_the_environment_is_left_to_the_sdk(monkeypatch, no_key_in_environment):
+    store = _Keys()
+    store.save(_A_KEY)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "a-different-kind-of-credential")
+
+    assert store.source() == "environment" and store.for_client() is None
+
+
+def test_a_damaged_key_in_the_environment_is_refused_before_it_reaches_a_header(monkeypatch,
+                                                                               no_key_in_environment):
+    """A key with a control character in it is rejected by the HTTP layer with the whole
+    value quoted in the error. It must not get that far."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0123\x07456789abcdef")
+
+    with pytest.raises(ValueError) as refusal:
+        _Keys().for_client()
+    assert "0123" not in str(refusal.value)
 
 
 def test_forgetting_removes_the_key_and_is_safe_to_repeat(no_key_in_environment):
-    keys = _Keys()
-    keys.save(_A_KEY)
+    store = _Keys()
+    store.save(_A_KEY)
 
-    keys.forget()
-    keys.forget()
+    store.forget()
+    store.forget()
 
-    assert keys.vault == {} and keys.source() is None
+    assert store.vault.held == {} and store.source() is None
 
 
-@pytest.mark.parametrize("key", ["", "short", "sk-ant has a space in it 0123456789", None, 12345])
-def test_something_that_is_not_a_key_is_refused_and_not_stored(key):
-    keys = _Keys()
+@pytest.mark.parametrize("key", ["", "short", "sk-ant has a space in it 0123456789", None, 12345,
+                                 "sk-ant-test-0123\r456789abcdef", "sk-ant-" + "x" * 600,
+                                 "sk-ant-admin01-0123456789abcdef"])
+def test_something_that_is_not_a_usable_key_is_refused_and_not_stored(key):
+    store = _Keys()
 
-    with pytest.raises(ValueError):
-        keys.save(key)
-    assert keys.vault == {}
+    with pytest.raises(ValueError) as refusal:
+        store.save(key)
+    assert store.vault.held == {}
+    assert "0123456789abcdef" not in str(refusal.value), "a refusal never quotes what it was given"
 
 
 def test_without_a_keychain_the_studio_says_to_use_the_environment(no_key_in_environment):
-    keys = _Keys(usable=False)
+    store = _Keys(usable=False)
 
-    assert not keys.can_store() and keys.source() is None
+    assert not store.can_store() and store.source() is None
     with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
-        keys.save(_A_KEY)
+        store.save(_A_KEY)
+
+
+def test_a_backend_that_is_a_file_is_not_treated_as_a_keychain(monkeypatch):
+    """keyring will use a plain-text file backend if one is installed or configured, and
+    the page would then be promising a keychain while writing the key to disk."""
+    plain = type("PlaintextKeyring", (), {"priority": 0.5, "__module__": "keyrings.alt.file"})()
+    real = type("WinVaultKeyring", (), {"priority": 5, "__module__": "keyring.backends.Windows"})()
+    chain = type("ChainerBackend", (), {"__module__": "keyring.backends.chainer",
+                                        "backends": [real, plain]})()
+    store = KeyStore()
+
+    for backend, usable in ((plain, False), (real, True), (chain, False)):
+        monkeypatch.setattr(store, "_keyring", lambda backend=backend: NS(get_keyring=lambda: backend))
+        assert store.can_store() is usable
+
+
+def test_text_shaped_like_a_key_is_recognised_and_taken_out():
+    assert keys.looks_like_key(f"here it is: {_A_KEY}") and not keys.looks_like_key("draw a skeleton key")
+    assert keys.redact(f"Bearer {_A_KEY}\r") == "Bearer sk-ant-[hidden]\r"
+
+
+def test_the_sdk_log_is_redacted_even_with_a_traceback(caplog):
+    keys.quiet_the_logs()
+    keys.quiet_the_logs()  # safe to call twice
+    logger = logging.getLogger("anthropic")
+    assert sum(isinstance(f, keys._Redactor) for f in logger.filters) == 1
+
+    with caplog.at_level(logging.DEBUG, logger="anthropic"):
+        try:
+            raise RuntimeError(f"Illegal header value b'Bearer {_A_KEY}'")
+        except RuntimeError:
+            logger.debug("Encountered Exception for %s", _A_KEY, exc_info=True)
+
+    assert _A_KEY not in caplog.text and "details withheld" in caplog.text
+
+
+def test_aseprite_is_started_without_any_api_credential(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://elsewhere.example")
+    show = ("import os; "
+            "print(sorted(k for k in os.environ if k.upper().startswith('ANTHROPIC')), 'PATH' in os.environ)")
+
+    done = runner._run_bounded([sys.executable, "-c", show], 60)
+
+    assert done.stdout.strip() == "[] True"
 
 
 # --- the local server -----------------------------------------------------------------
+
+
+def _http(server, path, *, token=None, host=None, body=None, content_type="application/json", headers=None):
+    sent = {"X-Studio-Token": getattr(server, "test_token", "") if token is None else token}
+    sent.update(headers or {})
+    if host is not None:
+        sent["Host"] = host
+    data = None
+    if body is not None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        sent["Content-Type"] = content_type
+    request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}{path}",
+                                     data=data, headers=sent)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return reply.status, reply.read(), reply.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+
+
+def _serve(session, store=None):
+    server = make_server(session, keys=store or _Keys())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    signed = _http(server, "/api/session", token="", body={"ticket": server.studio_ticket})
+    server.test_token = json.loads(signed[1])["token"]
+    return server
 
 
 @pytest.fixture
@@ -593,71 +814,92 @@ def studio(tmp_path):
         _reply(_text("Painting."), _use("a", "paint", filename="p.aseprite"), stop="tool_use"),
         _reply(_text("Done.")),
     )
-    server = make_server(session, port=0, keys=_Keys())
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server = _serve(session)
     yield session, server
     server.shutdown()
     server.server_close()
 
 
-def _http(server, path, *, token=None, host=None, body=None, content_type="application/json"):
-    headers = {"X-Studio-Token": server.studio_token if token is None else token}
-    if host:
-        headers["Host"] = host
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = content_type
-    request = urllib.request.Request(f"http://127.0.0.1:{server.server_address[1]}{path}",
-                                     data=data, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as reply:
-            return reply.status, reply.read()
-    except urllib.error.HTTPError as error:
-        return error.code, error.read()
+def test_the_server_listens_on_loopback_only_on_a_port_of_its_own(studio):
+    _, server = studio
+    other = make_server(Session(lambda: None, tools=_Tools()), keys=_Keys())
+
+    assert server.server_address[0] == other.server_address[0] == "127.0.0.1"
+    assert server.server_address[1] != other.server_address[1], "no fixed port to lie in wait on"
+    assert server.allow_reuse_address is False
+    assert url_for(server).startswith("http://127.0.0.1:")
+    other.server_close()
 
 
-def test_the_server_listens_on_loopback_only(studio):
+def test_the_launch_link_works_once(studio):
+    """What is left in a browser's history or a terminal's scrollback opens nothing."""
     _, server = studio
 
-    assert server.server_address[0] == "127.0.0.1"
-    assert url_for(server).startswith("http://127.0.0.1:")
+    again = _http(server, "/api/session", token="", body={"ticket": server.studio_ticket})
+    guess = _http(server, "/api/session", token="", body={"ticket": "a-guess"})
+
+    assert again[0] == 403 and guess[0] == 403
+    assert _http(server, "/api/state")[0] == 200, "the page that used it stays signed in"
 
 
-@pytest.mark.parametrize("path", ["/", "/api/state", "/api/sprites", "/api/transcript"])
-def test_nothing_is_served_without_the_launch_token(studio, path):
+@pytest.mark.parametrize("path", ["/api/state", "/api/sprites", "/api/transcript",
+                                  "/api/preview?file=x.aseprite"])
+def test_nothing_behind_the_api_is_served_without_the_session_token(studio, path):
     _, server = studio
 
     assert _http(server, path, token="")[0] == 403
     assert _http(server, path, token="a-guess")[0] == 403
+    assert _http(server, path, token=server.studio_ticket)[0] == 403, "the ticket is not the token"
 
 
-def test_a_request_addressed_to_another_host_is_refused(studio):
+def test_the_page_holds_no_secret_and_is_locked_to_its_own_script(studio):
+    _, server = studio
+
+    status, page, headers = _http(server, "/", token="")
+    text = page.decode()
+    policy = headers["Content-Security-Policy"]
+
+    assert status == 200 and "Aseprite Studio" in text
+    assert server.test_token not in text and server.studio_ticket not in text
+    assert "default-src 'none'" in policy and "connect-src 'self'" in policy
+    assert "unsafe" not in policy and "*" not in policy
+    assert policy == web.content_security_policy(page), "the hashes are of the page as served"
+
+
+def test_the_page_loads_nothing_from_the_network_and_writes_no_markup():
+    """It shows model output and file names, so it builds every node with textContent;
+    and a local tool that phoned a CDN would leak that it is running."""
+    page = web.page().decode()
+
+    assert page.isascii()
+    assert "/*STUDIO_" not in page, "the style and script are inlined, so one hash covers each"
+    assert "http://" not in page and "https://" not in page and 'src="//' not in page
+    assert "innerHTML" not in page and "insertAdjacentHTML" not in page and "document.write" not in page
+    assert "low monthly limit" in page and "programs you run can" in page, "the key box says what it protects"
+
+
+@pytest.mark.parametrize("host", ["attacker.example", "localhost:{port}", "127.0.0.1", ""])
+def test_a_request_addressed_to_any_other_host_is_refused(studio, host):
     """What a DNS-rebinding page would send: the right port, somebody else's name."""
     _, server = studio
 
-    assert _http(server, "/api/state", host="attacker.example")[0] == 403
+    for path in ("/", "/api/state"):
+        assert _http(server, path, host=host.format(port=server.server_address[1]))[0] == 403
 
 
-def test_a_post_has_to_be_json(studio):
+def test_a_post_has_to_be_json_of_a_sane_size(studio):
     """A cross-site form can post text/plain without a preflight; it cannot post this."""
     session, server = studio
 
     assert _http(server, "/api/chat", body={"text": "hi"}, content_type="text/plain")[0] == 415
+    assert _http(server, "/api/stop", body=b"[1, 2]")[0] == 400
     assert session.messages == []
-
-
-def test_the_token_can_ride_in_the_url_that_opens_the_page(studio):
-    _, server = studio
-
-    status, page = _http(server, f"/?t={server.studio_token}", token="")
-    assert status == 200 and b"Aseprite Studio" in page
 
 
 def test_a_chat_turn_streams_its_events_and_ends_with_done(studio):
     _, server = studio
 
-    status, raw = _http(server, "/api/chat", body={"text": "paint it"})
+    status, raw, _ = _http(server, "/api/chat", body={"text": "paint it"})
     events = [json.loads(chunk[6:]) for chunk in raw.decode().split("\n\n") if chunk.startswith("data: ")]
 
     assert status == 200
@@ -668,6 +910,16 @@ def test_a_chat_turn_streams_its_events_and_ends_with_done(studio):
     assert [e["type"] for e in transcript][-1] == "done"
     state = json.loads(_http(server, "/api/state")[1])
     assert state["busy"] is False and state["usage"]["requests"] == 2
+    assert state["spend_cap"] == agent.DEFAULT_SPEND_CAP and agent.DEFAULT_MODEL in state["models"]
+
+
+def test_a_key_pasted_into_the_conversation_is_stopped_at_the_door(studio):
+    session, server = studio
+
+    status, body, _ = _http(server, "/api/chat", body={"text": f"my key is {_A_KEY} please use it"})
+
+    assert status == 400 and "was not sent" in json.loads(body)["error"]
+    assert session.messages == [] and session.events == [] and session.usage.requests == 0
 
 
 def test_an_empty_message_is_refused_before_it_costs_anything(studio):
@@ -680,33 +932,9 @@ def test_an_empty_message_is_refused_before_it_costs_anything(studio):
 def test_a_preview_that_cannot_be_rendered_says_why(studio):
     _, server = studio
 
-    status, body = _http(server, "/api/preview?file=no_such_sprite.aseprite")
+    status, body, _ = _http(server, "/api/preview?file=no_such_sprite.aseprite")
 
     assert status == 400 and "No such sprite" in json.loads(body)["error"]
-
-
-def test_a_key_given_to_the_page_is_stored_and_never_sent_back(studio, no_key_in_environment):
-    session, server = studio
-    session._client = object()
-
-    status, body = _http(server, "/api/key", body={"key": _A_KEY})
-
-    assert status == 200 and json.loads(body) == {"source": "keychain"}
-    assert session._client is None, "the next turn has to build a client with the new key"
-    for path in ("/api/state", "/api/transcript", "/api/sprites", f"/?t={server.studio_token}"):
-        assert _A_KEY.encode() not in _http(server, path)[1], path
-    state = json.loads(_http(server, "/api/state")[1])
-    assert state["key"] == {"source": "keychain", "can_store": True}
-
-    assert json.loads(_http(server, "/api/key/forget", body={})[1]) == {"source": None}
-
-
-def test_a_bad_key_is_refused_with_a_reason(studio, no_key_in_environment):
-    _, server = studio
-
-    status, body = _http(server, "/api/key", body={"key": "nope"})
-
-    assert status == 400 and "does not look like an API key" in json.loads(body)["error"]
 
 
 def test_a_new_chat_clears_the_conversation_and_keeps_the_spend(studio):
@@ -718,23 +946,126 @@ def test_a_new_chat_clears_the_conversation_and_keeps_the_spend(studio):
     assert session.usage.requests == 2
 
 
+def test_settings_change_through_the_page_and_are_checked(studio):
+    session, server = studio
+
+    assert _http(server, "/api/settings", body={"model": "claude-sonnet-5-5", "spend_cap": 2.5})[0] == 200
+    assert (session.model, session.spend_cap) == ("claude-sonnet-5-5", 2.5)
+    status, body, _ = _http(server, "/api/settings", body={"spend_cap": 100000})
+    assert status == 400 and "$0.25 to $500" in json.loads(body)["error"]
+
+
+def test_a_stroke_drawn_by_hand_is_checked_then_run_as_one_tool_call(studio):
+    session, server = studio
+    stroke = {"file": "p.aseprite", "frame": 2, "layer": "Ink",
+              "pixels": [{"x": 1, "y": 2, "color": "#FF0000"}, {"x": 3, "y": 4, "color": "#00000000"}]}
+
+    status, _, _ = _http(server, "/api/edit", body=stroke)
+
+    assert status == 200
+    assert session._tools.calls == [("draw_pixels", {
+        "filename": "p.aseprite", "frame": 2, "layer": "Ink",
+        "pixels": [{"x": 1, "y": 2, "color": "#ff0000"}, {"x": 3, "y": 4, "color": "#00000000"}]})]
+    assert session.checkpoints.can_undo()
+
+
+@pytest.mark.parametrize("damage, why", [
+    ({"pixels": []}, "nothing to draw"),
+    ({"pixels": [{"x": 1, "y": 1, "color": "red"}]}, "#RRGGBB"),
+    ({"pixels": [{"x": 1.5, "y": 1, "color": "#ff0000"}]}, "whole number"),
+    ({"pixels": [{"x": -1, "y": 1, "color": "#ff0000"}]}, "whole number"),
+    ({"pixels": [{"x": 0, "y": 0, "color": "#ff0000"}] * (web.MAX_EDIT_PIXELS + 1)}, "the limit is"),
+    ({"frame": 0}, "frame"),
+    ({"file": ""}, "file is missing"),
+])
+def test_a_malformed_stroke_is_refused_and_draws_nothing(studio, damage, why):
+    session, server = studio
+    stroke = {"file": "p.aseprite", "frame": 1, "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}], **damage}
+
+    status, body, _ = _http(server, "/api/edit", body=stroke)
+
+    assert status == 400 and why in json.loads(body)["error"]
+    assert session._tools.calls == []
+
+
+def test_the_other_things_done_by_hand_become_the_right_tool_calls(studio):
+    session, server = studio
+
+    _http(server, "/api/sprite/new", body={"name": "hero", "width": 32, "height": 48})
+    _http(server, "/api/frame", body={"file": "hero.aseprite", "action": "duplicate", "frame": 1})
+    _, exported, _ = _http(server, "/api/export", body={"file": "hero.aseprite", "kind": "png", "frame": 1})
+    _http(server, "/api/assess", body={"file": "hero.aseprite", "frame": 1})
+
+    assert session._tools.calls == [
+        ("create_sprite", {"filename": "hero.aseprite", "width": 32, "height": 48}),
+        ("duplicate_frame", {"filename": "hero.aseprite", "frame": 1}),
+        ("export_png", {"filename": "hero.aseprite", "output": "exports/hero_frame1.png", "frame": 1}),
+        ("assess_sprite", {"filename": "hero.aseprite", "frame": 1}),
+    ]
+    assert json.loads(exported)["file"] == "exports/hero_frame1.png"
+    assert _http(server, "/api/sprite/new", body={"name": "big", "width": 5000, "height": 8})[0] == 400
+
+
+def test_an_export_never_takes_a_name_that_is_in_use():
+    taken = config.workspace() / "exports" / "busy.gif"
+    taken.parent.mkdir(exist_ok=True)
+    taken.write_bytes(b"GIF")
+
+    _, arguments, _ = web._export_call({"file": "busy.aseprite", "kind": "gif"})
+
+    assert arguments["output"] == "exports/busy_2.gif" and "overwrite" not in arguments
+    taken.unlink()
+
+
+def test_a_key_given_to_the_page_is_stored_and_never_sent_back(studio, no_key_in_environment):
+    session, server = studio
+    session._client = object()
+
+    status, body, _ = _http(server, "/api/key", body={"key": _A_KEY})
+
+    assert status == 200 and json.loads(body) == {"source": "keychain"}
+    assert session._client is None, "the next turn has to build a client with the new key"
+    for path in ("/api/state", "/api/transcript", "/api/sprites", "/"):
+        assert _A_KEY.encode() not in _http(server, path)[1], path
+    state = json.loads(_http(server, "/api/state")[1])
+    assert state["key"] == {"source": "keychain", "can_store": True}
+
+    assert json.loads(_http(server, "/api/key/forget", body={})[1]) == {"source": None}
+
+
+def test_a_bad_key_is_refused_with_a_reason(studio, no_key_in_environment):
+    _, server = studio
+
+    status, body, _ = _http(server, "/api/key", body={"key": "nope"})
+
+    assert status == 400 and "does not look like an API key" in json.loads(body)["error"]
+
+
+def test_a_keychain_that_fails_says_so_without_repeating_the_key(tmp_path, no_key_in_environment):
+    store = _Keys()
+
+    def refuse(_service, _account, key):
+        raise OSError(f"CredWrite failed for {key}")
+
+    store.vault.set_password = refuse
+    session, _ = _session(tmp_path)
+    server = _serve(session, store)
+
+    status, body, _ = _http(server, "/api/key", body={"key": _A_KEY})
+
+    assert status == 500 and _A_KEY.encode() not in body and b"was not saved" in body
+    server.shutdown()
+    server.server_close()
+
+
 # --- what ships -----------------------------------------------------------------------
-
-
-def test_the_page_loads_nothing_from_the_network_and_writes_no_markup():
-    """It shows model output and file names, so it builds every node with textContent;
-    and a local tool that phoned a CDN would leak that it is running."""
-    page = resources.files("aseprite_mcp.studio").joinpath("static", "index.html").read_text("utf-8")
-
-    assert page.isascii()
-    assert "http://" not in page and "https://" not in page and 'src="//' not in page
-    assert "innerHTML" not in page and "insertAdjacentHTML" not in page and "document.write" not in page
 
 
 def test_the_mcp_server_never_imports_the_studio_or_the_sdk():
     code = (
         "import sys, aseprite_mcp.server\n"
-        "bad = [m for m in sys.modules if m == 'anthropic' or m.startswith('aseprite_mcp.studio')]\n"
+        "extras = ('anthropic', 'webview', 'keyring')\n"
+        "bad = [m for m in sys.modules if m in extras or m.startswith('aseprite_mcp.studio')]\n"
         "sys.exit(repr(bad) if bad else 0)\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
@@ -749,7 +1080,7 @@ def test_the_studio_modules_import_without_the_sdk():
         "sys.modules['anthropic'] = None\n"
         "import aseprite_mcp.studio.agent, aseprite_mcp.studio.web, aseprite_mcp.studio.__main__ as m\n"
         "try:\n"
-        "    m.main(['--no-open', '--port', '0'])\n"
+        "    m.main(['--no-open'])\n"
         "except SystemExit as exc:\n"
         "    sys.exit(0 if '--extra studio' in str(exc) else 'wrong message: ' + str(exc))\n"
         "sys.exit('started without the SDK')\n"
@@ -757,6 +1088,19 @@ def test_the_studio_modules_import_without_the_sdk():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
 
     assert done.returncode == 0, done.stderr
+
+
+def test_the_client_is_pointed_at_anthropic_whatever_the_environment_says(monkeypatch, no_key_in_environment):
+    """A stray ANTHROPIC_BASE_URL must not send a stored key to some other server."""
+    from aseprite_mcp.studio import __main__ as app
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://elsewhere.example")
+    store = _Keys()
+    store.save(_A_KEY)
+
+    client = app._client_factory(store)()
+
+    assert str(client.base_url).rstrip("/") == "https://api.anthropic.com" and client.api_key == _A_KEY
 
 
 # --- the app window -------------------------------------------------------------------
@@ -800,13 +1144,14 @@ def test_the_app_serves_while_its_window_is_open_and_stops_when_it_closes(monkey
     monkeypatch.setattr(app.window, "available", lambda: True)
     monkeypatch.setattr(app.window, "run", window_run)
 
-    app.main([])
+    app.main(["--max-spend", "2"])
 
     assert seen["status"] == 200
     with pytest.raises(urllib.error.URLError):
         urllib.request.urlopen(seen["url"], timeout=5)
     printed = capsys.readouterr().out
-    assert "?t=" not in printed, "the token is only printed when someone has to open the URL by hand"
+    assert "?t=" not in printed, "the link is only printed when someone has to open it by hand"
+    assert "$2.00 for this session" in printed
 
 
 def test_the_app_falls_back_to_the_browser_when_there_is_no_window(monkeypatch, capsys):
@@ -817,10 +1162,10 @@ def test_the_app_falls_back_to_the_browser_when_there_is_no_window(monkeypatch, 
     monkeypatch.setattr(app.window, "available", lambda: False)
     monkeypatch.setattr(app.webbrowser, "open", opened.append)
     monkeypatch.setattr(app, "make_server", lambda *a, **k: NS(
-        server_address=("127.0.0.1", 1), studio_token="tok",
+        server_address=("127.0.0.1", 1), studio_ticket="tick",
         serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
 
     app.main([])
 
-    assert opened == ["http://127.0.0.1:1/?t=tok"]
+    assert opened == ["http://127.0.0.1:1/?t=tick"]
     assert "opening in the browser instead" in capsys.readouterr().out
