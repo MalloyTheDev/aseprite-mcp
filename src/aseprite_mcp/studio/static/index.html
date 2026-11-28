@@ -90,7 +90,7 @@
       <button id="reset" class="btn quiet" title="Start a new conversation. Files stay as they are.">New chat</button>
     </div>
     <div id="talk" class="pane">
-      <div id="log"></div>
+      <div id="log" aria-live="polite"></div>
       <div id="keybox" hidden>
         <p>Add your Anthropic API key to start. Anthropic bills you for what the studio uses.</p>
         <div class="row"><input id="key" class="field" type="password" autocomplete="off" spellcheck="false"
@@ -126,7 +126,8 @@
           <button id="keepink" class="btn" title="Add the drawing colour to the sprite's palette">Add drawing colour to palette</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
-          <button id="exportgif" class="btn">Export the animation as GIF</button></div></div>
+          <button id="exportgif" class="btn">Export the animation as GIF</button>
+          <button id="exportsheet" class="btn">Export a sprite sheet</button></div></div>
         <div><h3>Measure the drawing</h3>
           <div class="rowwrap"><button id="assess" class="btn">Measure this frame</button></div>
           <pre id="readings" hidden></pre></div>
@@ -217,6 +218,7 @@
       <dt>Enter</dt><dd>Play or pause the animation</dd>
       <dt># O V</dt><dd>Grid, onion skin, check views</dd>
       <dt>Ctrl+Z</dt><dd>Undo the last change</dd>
+      <dt>?</dt><dd>Show this list</dd>
     </dl>
     <div class="end"><button class="btn go" value="ok">Close</button></div>
   </form>

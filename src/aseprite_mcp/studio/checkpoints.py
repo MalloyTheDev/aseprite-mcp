@@ -84,6 +84,11 @@ class Checkpoints:
         self._copies += 1
         return self._root / f"{self._copies:05d}{path.suffix}"
 
+    def discard_turn(self) -> None:
+        """Forget the newest turn without restoring anything: nothing was written in it."""
+        if self._turns:
+            self._turns.pop()
+
     def before_write(self, arguments: Any) -> None:
         """Record the state of every file `arguments` names, once per turn each."""
         if not self._turns:
@@ -105,7 +110,10 @@ class Checkpoints:
             self._turns.pop()
         if not self._turns:
             return {"restored": [], "removed": []}
-        turn = self._turns.pop()
+        # The turn is only forgotten once every file is back. If a copy fails part way
+        # (a file held open by another program), the entry stays, and undoing again
+        # finishes the job: putting a file back twice is harmless.
+        turn = self._turns[-1]
         restored: list[str] = []
         removed: list[str] = []
         for path, copy in turn.items():
@@ -116,4 +124,5 @@ class Checkpoints:
             elif path.is_file():
                 shutil.move(str(path), str(self._slot(path)))
                 removed.append(str(path))
+        self._turns.pop()
         return {"restored": restored, "removed": removed}

@@ -81,8 +81,9 @@ Where the window library is not installed, the studio opens in the browser and s
   A picture in the conversation is one Claude rendered to look at.
 - **Inspect**, beside the conversation: the sprite's size and frames; its layers, which
   you can add, hide, reorder, rename, duplicate, clear and delete (click one to draw on
-  it); replacing one colour with another; export to PNG or GIF; and **Measure this
-  frame**, which runs the same assessment Claude uses on its own work.
+  it); replacing one colour with another; export to PNG, GIF or a sprite sheet, at
+  actual size or scaled up; and **Measure this frame**, which runs the same assessment
+  Claude uses on its own work.
 - **The top bar**: the model, the effort, the cost meter and its limit.
 
 ### Drawing by hand
@@ -112,8 +113,8 @@ nothing to sync: open the file in Aseprite and it is already there.
 | B, E, G, L, R, C | Pencil, eraser, fill, line, rectangle, ellipse |
 | D, S, I, H | Shade (Shift for lighter), select, picker, hand |
 | F, T, P | Filled shapes, dither, pixel-perfect pencil |
-| Ctrl+C, Ctrl+V | Copy the selection, paste it |
-| Delete, Esc | Erase the selection, let go of it |
+| Ctrl+C, Ctrl+V | Copy the selection, paste it (they copy text as usual when text is selected) |
+| Delete or Backspace, Esc | Erase the selection, let go of it |
 | Alt | Hold to pick a colour with any tool |
 | Space | Hold to move the view |
 | `[` and `]` | Smaller or larger brush |
@@ -123,7 +124,8 @@ nothing to sync: open the file in Aseprite and it is already there.
 | `,` and `.` | Previous frame, next frame |
 | Enter | Play or pause the animation |
 | `#`, O, V | Pixel grid, onion skin, check views |
-| Ctrl+Z | Undo the last change |
+| Ctrl+Z | Undo the last change (there is no redo yet) |
+| `?` | Show the shortcuts |
 
 **Check views** shows the frame in colour, in value and as a silhouette side by side:
 the same sheet Claude is told to check its own work with.
@@ -139,12 +141,17 @@ still the editor for those, and it opens the same files.
   workspace under `references/`, so it can also be imported or traced. The picture is
   decoded and written out again as a PNG before it is saved or sent, so nothing but the
   picture goes anywhere.
-- **Review passes.** After a turn that drew something, the studio shows Claude its own
-  sprite in colour, in value and as a silhouette, with its measurements, and asks it to
-  look again as a critic and fix what is wrong. The picker under the message box sets
-  how many times: once by default, up to three, or not at all. A second pass only
-  happens if the first one changed the drawing. Each pass is one more round of requests,
-  so it costs more and usually draws better.
+- **Claude knows what you are looking at.** Each message carries the file, frame and
+  layer on the stage, and the selected box if there is one, so "fix this arm" works:
+  select the arm and ask.
+- **Review passes.** After a turn that drew on a sprite, the studio shows Claude the
+  frame it last drew, in colour, in value and as a silhouette, with its measurements,
+  and asks it to look again as a critic and fix what is wrong. The picker under the
+  message box sets how many times: once by default, up to three, or not at all. A
+  further pass only happens if the last one drew again. There is no review after a turn
+  that only exported, retimed or renamed, or when Claude ended by asking you a question.
+  Each pass is a further round, which can be several requests, so it costs more and
+  usually draws better.
 - **House style.** **Style** opens notes that Claude is given at the start of every
   conversation in the workspace: palette, outline, light, mood. Four presets are there
   to start from. The notes are kept in `studio-style.txt` beside your sprites, so they
@@ -156,8 +163,8 @@ still the editor for those, and it opens the same files.
 finish, and anything Claude asked for after it is not run.
 
 **Undo** puts back every file the last change touched and takes away the files it
-created. Nothing is deleted: a file that is taken away is moved to a folder kept for the
-session. Undo does not cover files written under a name the request did not spell out,
+created. Nothing is deleted: a file that is taken away is moved to a temporary folder,
+where it stays until your system clears its temporary files. Undo does not cover files written under a name the request did not spell out,
 which is how the multi-file exports name their frames. Those are always new files.
 
 **New chat** starts a fresh conversation. Files stay as they are.
@@ -169,9 +176,10 @@ round of a turn. Open the studio again and it is where you left it, and a crash 
 most the round that was in flight.
 
 Claude picks up its side of the conversation only when the model, and the studio's own
-instructions and tool list, are exactly what they were. After you change the model or
-update the studio, the conversation is still shown, but Claude starts fresh, and the
-window says so. The file is plain text in your workspace: it holds what was said and
+instructions and tool list, are exactly what they were. After you update the studio, or
+change the model (between runs or in the middle of one), the conversation is still
+shown, but Claude starts fresh, and the window says so. A very long conversation
+eventually becomes too large to keep saving; the window says when that happens. The file is plain text in your workspace: it holds what was said and
 drawn, and never the API key. The undo history is not kept between runs.
 
 ## What it costs
@@ -190,8 +198,10 @@ Three things keep that down:
   working (the cache lasts five minutes between requests). One instruction is usually
   several requests, because each round of tool calls is one.
 - **A session has a spending limit.** The meter at the top shows the session's estimated
-  cost against a limit, 5 dollars unless you change it. At the limit the studio stops
-  asking Claude for more until you raise it.
+  cost against a limit, 5 dollars unless you change it. Each request is priced when it
+  arrives, at the model that answered it, and a request you stopped part way is counted
+  too. The limit is checked before each request, so the request that crosses it is not
+  cut short, and after it the studio stops asking Claude for more until you raise it.
 
 The limit is a guard in the app, worked out from a price table in the code, and it
 starts again when the studio does. Your Anthropic console is the record, and the monthly
@@ -227,10 +237,12 @@ The studio also does the following, so the key does not leak by accident:
 - a key pasted into the conversation is refused and not sent;
 - anything shaped like a key is removed from error messages, the conversation and the
   logs of the Claude SDK before it is shown or printed;
-- a key with a stray space or line ending is refused when it is read, so it cannot end
+- space and line endings around a key are trimmed, and a key with a space, a line
+  ending or a control character inside it is refused when it is read, so it cannot end
   up quoted in a network error;
 - Aseprite is started without any `ANTHROPIC_` variable in its environment;
-- the key is only ever sent to `api.anthropic.com`, whatever `ANTHROPIC_BASE_URL` says;
+- a key the studio holds, from the key box or `ANTHROPIC_API_KEY`, is only ever sent to
+  `api.anthropic.com`, whatever `ANTHROPIC_BASE_URL` says;
 - an Admin key is refused, and so is a "keychain" that is really a plain file.
 
 ## What is and is not built
@@ -261,8 +273,8 @@ How it was tested matters for a beta. The loop, the server, the key store and un
 covered by tests that replay scripted model responses, and the whole path, hand editing
 included, was run that way against a real Aseprite. The window was opened on Windows 11
 and what it rendered was read back. The request the studio sends is checked against the
-Claude SDK it is locked to. If Claude does not accept the short tool list, the studio
-sends the full one and says so. Treat its behaviour against the live API as beta, and
+Claude SDK it is locked to. If the first request is refused over its tool list, the
+studio sends the full list and says so. Treat its behaviour against the live API as beta, and
 [open an issue](https://github.com/MalloyTheDev/aseprite-mcp/issues) when it surprises
 you.
 
@@ -277,7 +289,8 @@ window or a browser:
 - it refuses a request whose `Host` header is not exactly that address and port, which is
   what stops a web page elsewhere from reaching it by pointing a hostname at your machine;
 - the link that opens it works once. The page trades it for a session token it keeps in
-  memory, so a link left in browser history or a terminal opens nothing;
+  memory and in that tab's own session storage, so a link left in browser history or a
+  terminal opens nothing;
 - every request to the API needs that session token, and a `POST` is accepted only as
   JSON, which a form on another site cannot send;
 - the page loads nothing from the network, builds its content as text and never as

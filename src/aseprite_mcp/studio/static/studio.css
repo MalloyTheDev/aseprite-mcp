@@ -8,7 +8,7 @@
   --ridge-2: #3a4274;
   --moon: #e9ecff;       /* text */
   --mist: #98a0cc;       /* secondary text */
-  --haze: #6a7199;       /* tertiary text */
+  --haze: #8a91bb;       /* tertiary text; 5.5:1 on the panels */
   --lantern: #ffb454;    /* the one warm light: actions, the active tool */
   --lantern-ink: #2a1a05;
   --iris: #a595ff;       /* selection and focus */
@@ -262,7 +262,7 @@ dialog p { color: var(--mist); margin: 0 0 12px; line-height: 1.55; }
 @keyframes blink { 50% { opacity: .25; } }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
-@media (max-width: 1040px) {
+@media (max-width: 940px) {
   #room { grid-template-columns: 46px minmax(0, 1fr) minmax(300px, 380px); }
   #files { display: none; }
 }

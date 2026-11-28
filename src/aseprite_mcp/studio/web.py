@@ -37,6 +37,9 @@ import os
 import re
 import secrets
 import socket
+import sys
+import threading
+import traceback
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -172,6 +175,7 @@ class _Previews:
 
     def __init__(self) -> None:
         self._kept: OrderedDict[tuple, bytes] = OrderedDict()
+        self._lock = threading.Lock()       # requests arrive on several threads
 
     def get(self, query: dict[str, list[str]]) -> bytes:
         from ..tools import inspect as inspect_tools
@@ -189,14 +193,16 @@ class _Previews:
             key = (str(path), stat.st_mtime_ns, stat.st_size, frame, scale, tuple(views))
         except OSError:
             key = None
-        if key is not None and key in self._kept:
-            self._kept.move_to_end(key)
-            return self._kept[key]
+        with self._lock:
+            if key is not None and key in self._kept:
+                self._kept.move_to_end(key)
+                return self._kept[key]
         data = inspect_tools.render_preview(filename, frame=frame, scale=scale, views=views or None).data
-        if key is not None:
-            self._kept[key] = data
-            while len(self._kept) > _PREVIEWS_KEPT:
-                self._kept.popitem(last=False)
+        with self._lock:
+            if key is not None:
+                self._kept[key] = data
+                while len(self._kept) > _PREVIEWS_KEPT:
+                    self._kept.popitem(last=False)
         return data
 
 
@@ -273,6 +279,30 @@ def _aseprite_status() -> dict[str, Any]:
 
 class Refused(ValueError):
     """A request the studio will not act on; the message is for the person."""
+
+
+def _on_screen(view: Any) -> str:
+    """One sentence for the model about what the person has open, built from checked
+    fields. Nothing the page sends is passed on as it came."""
+    if not isinstance(view, dict):
+        return ""
+    name = view.get("file")
+    if not isinstance(name, str) or not name or len(name) > 260 or "\n" in name:
+        return ""
+    said = [f"the file {name}"]
+    frame, frames = view.get("frame"), view.get("frames")
+    if isinstance(frame, int) and isinstance(frames, int) and 0 < frame <= frames <= 100_000:
+        said.append(f"frame {frame} of {frames}")
+    layer = view.get("layer")
+    if isinstance(layer, str) and layer and len(layer) <= 100 and "\n" not in layer:
+        said.append(f"the layer named {layer!r}")
+    box = view.get("selection")
+    if (isinstance(box, list) and len(box) == 4
+            and all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 16_384 for n in box)
+            and box[2] > 0 and box[3] > 0):
+        said.append(f"a selected box {box[2]} wide and {box[3]} tall with its top left at "
+                    f"x={box[0]}, y={box[1]}")
+    return ", ".join(said) + "."
 
 
 def _text(payload: dict[str, Any], name: str) -> str:
@@ -406,13 +436,19 @@ def _free_name(stem: str, suffix: str) -> str:
 def _export_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     filename, kind = _text(payload, "file"), payload.get("kind")
     stem = Path(filename).stem
+    scale = _whole(payload, "scale", 1, 16) if "scale" in payload else 1
+    extra = {"scale": scale} if scale != 1 else {}
+    size = f"_{scale}x" if scale != 1 else ""
     if kind == "png":
         frame = _whole(payload, "frame", 1, 100_000)
-        output = _free_name(f"{stem}_frame{frame}", ".png")
-        return "export_png", {"filename": filename, "output": output, "frame": frame}, ""
+        output = _free_name(f"{stem}_frame{frame}{size}", ".png")
+        return "export_png", {"filename": filename, "output": output, "frame": frame, **extra}, ""
     if kind == "gif":
-        return "export_gif", {"filename": filename, "output": _free_name(stem, ".gif")}, ""
-    raise Refused("kind is png or gif.")
+        return "export_gif", {"filename": filename, "output": _free_name(stem + size, ".gif"), **extra}, ""
+    if kind == "sheet":
+        output = _free_name(f"{stem}_sheet{size}", ".png")
+        return "export_spritesheet", {"filename": filename, "output": output, **extra}, ""
+    raise Refused("kind is png, gif or sheet.")
 
 
 # -- the server --------------------------------------------------------------------------
@@ -502,7 +538,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "aseprite": _aseprite_status(),
                 "busy": session.busy,
                 "can_undo": session.checkpoints.can_undo(),
-                "usage": session.usage.as_event(session.model),
+                "usage": session.usage.as_event(),
             }
 
         # -- GET ---------------------------------------------------------------------
@@ -584,9 +620,18 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
             try:
                 self._route(url.path, payload)
             except Busy:
-                self._refuse(409, "Claude is working. Stop the turn first, or wait for it.")
+                self._refuse(409, "The studio is busy with another change. Try again in a moment.")
             except Refused as exc:
                 self._refuse(400, str(exc))
+            except Exception as exc:
+                # Whatever went wrong, the page gets an answer and not a dropped
+                # connection, and the answer is fixed text: an error raised deep in a
+                # library is not something to forward.
+                traceback.print_exc(file=sys.stderr)
+                # If the reply had already started, nothing more can be sent.
+                with contextlib.suppress(OSError):
+                    self._refuse(500, f"That did not work ({type(exc).__name__}). The details "
+                                      "are in the studio's log.")
 
         def _sign_in(self, payload: dict[str, Any]) -> None:
             offered = payload.get("ticket")
@@ -711,7 +756,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self.wfile.flush()
 
             try:
-                session.run_turn(text.strip(), write)
+                session.run_turn(text.strip(), write, _on_screen(payload.get("view")))
             except Busy:
                 # Lost a race with another request between the check above and the lock.
                 write({"type": "error", "text": "A turn is already running."})

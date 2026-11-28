@@ -74,6 +74,7 @@ const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0 }
 const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
   buf: null, under: null, version: 0, cache: new Map(), playing: null,
+  loading: 0, opening: 0, used: [],
 };
 const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true };
 const sel = { rect: null, clip: null, moving: null };   // the selected area, what was copied, a move in progress
@@ -150,15 +151,18 @@ function toBuffer(bitmap) {
 }
 async function showFrame(frame) {
   if (!doc.file) return;
+  const ticket = ++doc.loading;
   doc.frame = clamp(frame, 1, doc.frames.length || 1);
+  let buf = null, under = null, problem = null;
   try {
-    doc.buf = toBuffer(await frameBitmap(doc.frame));
-    doc.under = cam.onion && doc.frame > 1 ? await frameBitmap(doc.frame - 1) : null;
-  } catch (problem) {
-    doc.buf = null;
-    $("hint").hidden = false;
-    $("hint").firstElementChild.textContent = problem.message;
-  }
+    buf = toBuffer(await frameBitmap(doc.frame));
+    under = cam.onion && doc.frame > 1 ? await frameBitmap(doc.frame - 1) : null;
+  } catch (failure) { problem = failure; }
+  if (ticket !== doc.loading) return;          // something newer was asked for meanwhile
+  if (drag.on && !drag.pan && !problem) return;  // never swap the picture under a stroke
+  doc.buf = buf; doc.under = under;
+  $("hint").hidden = !problem;
+  if (problem) $("hint").firstElementChild.textContent = problem.message;
   for (const cell of $("frames").children) cell.classList.toggle("on", Number(cell.dataset.frame) === doc.frame);
   showSwatches();
   if (cam.sheet) showSheet();
@@ -189,7 +193,7 @@ function showInspector(info) {
   for (const [name, value] of rows) facts.append(el("dt", "", name), el("dd", "", value));
   const box = $("layers");
   box.replaceChildren();
-  const drawable = doc.layers.filter((layer) => !layer.isGroup);
+  const drawable = leaves(doc.layers);
   for (const layer of [...drawable].reverse()) {
     const row = el("div", "layer" + (layer.name === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
     const eye = el("span", "eye", layer.isVisible ? "o" : "-");
@@ -197,25 +201,39 @@ function showInspector(info) {
     eye.onclick = (event) => { event.stopPropagation(); layerAction({ action: "visible", layer: layer.name, value: !layer.isVisible }); };
     const up = el("span", "nudge", "^"), down = el("span", "nudge", "v");
     up.title = "Move up"; down.title = "Move down";
-    up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(drawable.length, layer.stackIndex + 1) }); };
+    // A position is counted among the top-level entries, groups included, which is how
+    // the server counts it. A layer inside a group is reordered in Aseprite.
+    up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(doc.layers.length, layer.stackIndex + 1) }); };
     down.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.max(1, layer.stackIndex - 1) }); };
-    row.append(eye, el("span", "name", layer.name), el("small", "", Math.round(layer.opacity / 2.55) + "%"), up, down);
+    row.append(eye, el("span", "name", layer.name), el("small", "", Math.round(layer.opacity / 2.55) + "%"));
+    if (!layer.nested) row.append(up, down);
     row.onclick = () => { doc.layer = layer.name; showInspector(info); toast("Drawing on " + layer.name); };
     box.append(row);
   }
   $("readings").hidden = true;
 }
+function leaves(layers, nested) {       // every layer that can be drawn on, groups opened up
+  const found = [];
+  for (const layer of layers || []) {
+    if (layer.isGroup) found.push(...leaves(layer.layers, true));
+    else found.push(Object.assign({}, layer, { nested: Boolean(nested) }));
+  }
+  return found;
+}
 async function open(file, keep) {
   stopPlaying();
+  const ticket = ++doc.opening;
+  doc.loading += 1;                              // whatever frame was on its way is stale now
   if (doc.file !== file) { sel.rect = null; sel.moving = null; }
   const info = await call("/api/sprite?" + new URLSearchParams({ file }));
+  if (ticket !== doc.opening) return;
   if (!info.ok) { toast(info.error, true); return; }
   const same = doc.file === file;
   doc.file = file; doc.w = info.width; doc.h = info.height;
   doc.frames = info.frames || [{ duration: 0.1 }];
   doc.layers = info.layers || [];
   doc.palette = info.palette || [];
-  const drawable = doc.layers.filter((layer) => !layer.isGroup);
+  const drawable = leaves(doc.layers);
   if (!same || !drawable.some((layer) => layer.name === doc.layer)) doc.layer = drawable.length ? drawable[drawable.length - 1].name : null;
   if (!same) doc.frame = 1;
   doc.version += 1;
@@ -430,7 +448,9 @@ function stepShade(colour, lighter) {
     if (other === colour) continue;
     const [h2, s2, l2] = hsl(other);
     const turn = Math.min(Math.abs(h - h2), 360 - Math.abs(h - h2));
-    if (turn > 50 && s > 0.12 && s2 > 0.12) continue;      // a different material
+    const grey = s <= 0.12, grey2 = s2 <= 0.12;
+    if (grey !== grey2) continue;                          // a grey steps to greys, a colour to colours
+    if (!grey && turn > 50) continue;                      // a different material
     const step = lighter ? l2 - l : l - l2;
     if (step > 0.004 && step < gap) { gap = step; best = other; }
   }
@@ -463,7 +483,7 @@ function dab(x, y, colour) {
       if (pen.tool !== "shade") { plot(tx, py, colour); continue; }
       if (tx < 0 || py < 0 || tx >= doc.w || py >= doc.h || drag.stroke.has(tx + "," + py)) continue;
       const now = pixelAt(tx, py);
-      const next = now === ERASE || now.length !== 7 ? null : stepShade(now, keys.shift);
+      const next = now === ERASE || now.length !== 7 ? null : stepShade(now, drag.lighter);
       if (next) plot(tx, py, next);
     }
   }
@@ -471,7 +491,8 @@ function dab(x, y, colour) {
 // A pencil line drawn freehand doubles up at corners. When the newest point makes an L
 // with the two before it, the middle one is taken out again.
 function trace(x, y, colour) {
-  const single = pen.perfect && pen.tool === "pencil" && pen.size === 1 && !pen.mirror;
+  // Off with dither: at a corner the dithered pixel is the one this would take out.
+  const single = pen.perfect && pen.tool === "pencil" && pen.size === 1 && !pen.mirror && !pen.dither;
   dab(x, y, colour);
   if (!single) return;
   const path = drag.path;
@@ -485,23 +506,26 @@ function trace(x, y, colour) {
   }
 }
 function flood(start, colour) {
-  const ctx = doc.buf.getContext("2d");
-  const image = ctx.getImageData(0, 0, doc.w, doc.h), data = image.data;
+  if (start.x < 0 || start.y < 0 || start.x >= doc.w || start.y >= doc.h) return;
+  const data = doc.buf.getContext("2d").getImageData(0, 0, doc.w, doc.h).data;
   const at = (x, y) => (y * doc.w + x) * 4;
   const first = at(start.x, start.y);
   const want = [data[first], data[first + 1], data[first + 2], data[first + 3]];
   const same = (i) => data[i] === want[0] && data[i + 1] === want[1] && data[i + 2] === want[2] && data[i + 3] === want[3];
+  // The selection is a wall: the fill does not run out through it and back in.
+  const r = sel.rect || { x: 0, y: 0, w: doc.w, h: doc.h };
   const seen = new Uint8Array(doc.w * doc.h);
-  const stack = [[start.x, start.y]];
-  let count = 0;
+  const stack = [[start.x, start.y]], area = [];
   while (stack.length) {
     const [x, y] = stack.pop();
-    if (x < 0 || y < 0 || x >= doc.w || y >= doc.h || seen[y * doc.w + x] || !same(at(x, y))) continue;
+    if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h || seen[y * doc.w + x] || !same(at(x, y))) continue;
     seen[y * doc.w + x] = 1;
-    plot(x, y, colour);
-    if (++count >= 20000) { toast("That area is too large to fill in one go; the first 20,000 pixels were filled.", true); break; }
+    area.push([x, y]);
+    // Half a fill, saved, is worse than none: refuse the whole thing.
+    if (area.length > EDIT_CAP) { toast("That area is over 20,000 pixels, which is the most one fill can cover. Select part of it and fill that.", true); return; }
     stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
   }
+  for (const [x, y] of area) plot(x, y, colour);
 }
 function pick(point) {
   if (point.x < 0 || point.y < 0 || point.x >= doc.w || point.y >= doc.h) return;
@@ -509,27 +533,40 @@ function pick(point) {
   if (p[3] === 0) { toast("That pixel is empty."); return; }
   setInk(hex(p[0], p[1], p[2], 255));
 }
+const EDIT_CAP = 20000;
 let saving = Promise.resolve();
-function commit(stroke) {
-  if (!stroke.size) return;
+let waiting = 0;
+// Every write goes through this one line, in order, so the server never has two at once
+// and a failure in one does not stop the ones behind it.
+function queued(work) {
+  const run = saving.then(work, work);
+  saving = run.catch(() => {});
+  return run;
+}
+function targetNow() { return { file: doc.file, frame: doc.frame, layer: doc.layer }; }
+function onStage(target) { return target.file === doc.file && target.frame === doc.frame && target.layer === doc.layer; }
+function commit(stroke, target) {
+  if (!stroke || !stroke.size) return;
   const pixels = [...stroke.entries()].map(([key, colour]) => { const [x, y] = key.split(",").map(Number); return { x, y, color: colour }; });
-  const target = { file: doc.file, frame: doc.frame, layer: doc.layer };
-  saving = saving.then(async () => {
-    const done = await call("/api/edit", Object.assign({ pixels }, target));
-    if (!done.ok) {
-      toast(done.error, true);
-      doc.version += 1; doc.cache.clear();
-      if (doc.file === target.file) await showFrame(doc.frame);
-      return;
-    }
+  const where = target || targetNow();
+  waiting += 1;
+  queued(async () => {
+    const done = await call("/api/edit", Object.assign({ pixels }, where));
+    waiting -= 1;
     doc.version += 1; doc.cache.clear();
-    $("undo").disabled = false;
-    for (const cell of $("frames").children) if (Number(cell.dataset.frame) === target.frame) cell.firstElementChild.src = previewUrl(target.file, target.frame);
-    showSwatches();
+    if (!done.ok) toast("That stroke was not saved. " + done.error, true);
+    else $("undo").disabled = false;
+    if (where.file !== doc.file) return;
+    for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
+    // The stage shows every layer together, and the stroke went onto one of them, so
+    // once nothing else is on its way the frame is read back from the file.
+    if (waiting === 0 && where.frame === doc.frame) await showFrame(doc.frame);
   });
 }
 function canEdit() {
-  if (!doc.buf || app.busy || doc.playing || cam.sheet) return false;
+  if (!doc.buf || app.busy) return false;
+  if (doc.playing) { toast("Pause the animation to draw."); return false; }
+  if (cam.sheet) { toast("Close Check views to draw."); return false; }
   if (!doc.layer) { toast("This sprite has no layer to draw on.", true); return false; }
   return true;
 }
@@ -544,7 +581,7 @@ view.addEventListener("pointerdown", (event) => {
   if (pen.tool === "picker" || event.altKey) { pick(point); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
   drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.before = new Map(); drag.path = [];
-  drag.from = point; drag.to = point;
+  drag.from = point; drag.to = point; drag.lighter = event.shiftKey;
   if (pen.tool === "select") {
     const r = sel.rect;
     sel.moving = r && point.x >= r.x && point.y >= r.y && point.x < r.x + r.w && point.y < r.y + r.h ? { dx: 0, dy: 0 } : null;
@@ -567,6 +604,7 @@ view.addEventListener("pointermove", (event) => {
   } else $("where").textContent = "x -, y -";
   if (!drag.on) return;
   if (drag.pan) { cam.x += event.clientX - drag.px; cam.y += event.clientY - drag.py; drag.px = event.clientX; drag.py = event.clientY; draw(); return; }
+  drag.lighter = event.shiftKey;
   if (sel.moving) { sel.moving.dx = point.x - drag.from.x; sel.moving.dy = point.y - drag.from.y; }
   else if (FREEHAND.includes(pen.tool)) {
     const colour = pen.tool === "eraser" ? ERASE : pen.ink;
@@ -585,8 +623,7 @@ function endStroke() {
     drag.stroke = null; drag.before = null; drag.from = null; drag.to = null; sel.moving = null;
     if (moving) { if (moving.dx || moving.dy) moveSelection(moving.dx, moving.dy); else draw(); return; }
     const r = boxOf(from, to);
-    const x0 = Math.max(0, r.x), y0 = Math.max(0, r.y), x1 = Math.min(doc.w, r.x + r.w), y1 = Math.min(doc.h, r.y + r.h);
-    sel.rect = (r.w > 1 || r.h > 1) && x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+    sel.rect = r.w > 1 || r.h > 1 ? onCanvas(r) : null;
     draw();
     return;
   }
@@ -600,25 +637,26 @@ function endStroke() {
 // ---- the selection ---------------------------------------------------------------------
 // What is selected is the active layer's own pixels inside the box, read from the file,
 // so moving a shape does not drag along what other layers show through it.
-async function liftSelection() {
-  const r = sel.rect;
-  const query = new URLSearchParams({ file: doc.file, frame: String(doc.frame), layer: doc.layer, x: String(r.x), y: String(r.y), w: String(r.w), h: String(r.h) });
+async function liftSelection(target, r) {
+  await saving;                       // the file has to hold every stroke drawn so far
+  const query = new URLSearchParams({ file: target.file, frame: String(target.frame), layer: target.layer, x: String(r.x), y: String(r.y), w: String(r.w), h: String(r.h) });
   const got = await call("/api/pixels?" + query);
   if (!got.ok) { toast(got.error, true); return null; }
   return got.rows;
 }
-function sendPixels(pixels) {
-  if (!pixels.size) return;
-  drag.stroke = pixels;
-  const ctx = doc.buf.getContext("2d");
-  for (const [key, colour] of pixels) {
-    const [x, y] = key.split(",").map(Number);
-    ctx.clearRect(x, y, 1, 1);
-    if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
+function sendPixels(pixels, target) {
+  if (!pixels.size) { draw(); return; }
+  if (pixels.size > EDIT_CAP) { toast("That is " + pixels.size + " pixels at once, and the most is 20,000. Use a smaller selection.", true); draw(); return; }
+  if (onStage(target) && doc.buf) {
+    const ctx = doc.buf.getContext("2d");
+    for (const [key, colour] of pixels) {
+      const [x, y] = key.split(",").map(Number);
+      ctx.clearRect(x, y, 1, 1);
+      if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
+    }
   }
-  drag.stroke = null;
   draw();
-  commit(pixels);
+  commit(pixels, target);
 }
 function placed(rows, x0, y0, into) {
   rows.forEach((row, dy) => row.forEach((colour, dx) => {
@@ -628,45 +666,44 @@ function placed(rows, x0, y0, into) {
   }));
   return into;
 }
+function onCanvas(r) {               // the part of a box that is on the canvas, or null
+  const x0 = Math.max(0, r.x), y0 = Math.max(0, r.y), x1 = Math.min(doc.w, r.x + r.w), y1 = Math.min(doc.h, r.y + r.h);
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
 async function moveSelection(dx, dy) {
-  if (!canEdit()) { draw(); return; }
-  const r = sel.rect, rows = await liftSelection();
-  if (!rows) { draw(); return; }
+  if (!canEdit() || !sel.rect) { draw(); return; }
+  // Where this move belongs is fixed now. Reading the layer back takes a moment, and
+  // the frame, layer or file on the stage may be a different one by the time it returns.
+  const target = targetNow(), r = sel.rect;
+  const rows = await liftSelection(target, r);
+  if (!rows || app.busy) { draw(); return; }
+  // If the stage has moved on, the move still finishes where it was started.
   const pixels = new Map();
   rows.forEach((row, y) => row.forEach((colour, x) => { if (!(colour.endsWith("00") && colour.length === 9)) pixels.set((r.x + x) + "," + (r.y + y), ERASE); }));
   placed(rows, r.x + dx, r.y + dy, pixels);
-  sel.rect = { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h };
-  sendPixels(pixels);
+  if (sel.rect === r) sel.rect = onCanvas({ x: r.x + dx, y: r.y + dy, w: r.w, h: r.h });
+  sendPixels(pixels, target);
 }
 function eraseSelection() {
   if (!sel.rect || !canEdit()) return;
   const r = sel.rect, pixels = new Map();
   for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) pixels.set(x + "," + y, ERASE);
-  sendPixels(pixels);
+  sendPixels(pixels, targetNow());
 }
 async function copySelection() {
-  if (!sel.rect) return;
-  const rows = await liftSelection();
-  if (rows) { sel.clip = { rows, x: sel.rect.x, y: sel.rect.y }; toast("Copied"); }
+  if (!sel.rect || !doc.layer) return;
+  const r = sel.rect, rows = await liftSelection(targetNow(), r);
+  if (rows) { sel.clip = { rows, x: r.x, y: r.y }; toast("Copied"); }
 }
 function pasteSelection() {
   if (!sel.clip || !canEdit()) return;
   const clip = sel.clip, at = sel.rect || clip;
-  const keep = sel.rect;
   sel.rect = null;                                // a paste is not masked by the old selection
-  sendPixels(placed(clip.rows, at.x, at.y, new Map()));
-  sel.rect = { x: at.x, y: at.y, w: clip.rows[0].length, h: clip.rows.length };
-  if (!keep) setTool("select");
+  sendPixels(placed(clip.rows, at.x, at.y, new Map()), targetNow());
+  sel.rect = onCanvas({ x: at.x, y: at.y, w: clip.rows[0].length, h: clip.rows.length });
+  setTool("select");
   draw();
 }
-view.addEventListener("pointerup", endStroke);
-view.addEventListener("pointercancel", endStroke);
-view.addEventListener("wheel", (event) => {
-  event.preventDefault();
-  const box = view.getBoundingClientRect();
-  stepZoom(event.deltaY < 0 ? 1 : -1, { x: event.clientX - box.left, y: event.clientY - box.top });
-}, { passive: false });
-new ResizeObserver(draw).observe($("stage"));
 
 const FREEHAND = ["pencil", "eraser", "shade"];
 const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Line", rect: "Rectangle", ellipse: "Ellipse",
@@ -674,7 +711,10 @@ const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Li
 function setTool(tool) {
   pen.tool = tool;
   for (const button of document.querySelectorAll(".tool[data-tool]")) button.classList.toggle("on", button.dataset.tool === tool);
-  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect]]) $(id).classList.toggle("on", on);
+  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect]]) {
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-pressed", String(on));
+  }
   const extras = [pen.mirror && "mirrored", pen.solid && "filled", pen.dither && "dithered"].filter(Boolean);
   $("toolname").textContent = TOOL_NAMES[tool] + (extras.length ? ", " + extras.join(", ") : "");
   view.style.cursor = tool === "hand" ? "grab" : "crosshair";
@@ -803,7 +843,7 @@ function render(event, live) {
       if (live) loadFiles().then(() => { if (event.filename) open(event.filename, true); else if (doc.file) open(doc.file, true); });
       break;
     case "manual": add(el("div", "msg note", event.text), "note"); break;
-    case "notice": add(el("div", "msg note", event.text), "note"); break;
+    case "notice": add(el("div", event.urgent ? "msg error" : "msg note", event.text), "note"); break;
     case "error": add(el("div", "msg error", event.text), "error"); break;
     case "usage": showSpend(event); break;
     case "done": for (const node of log.querySelectorAll(".msg:not(.user):not(.note):not(.error)")) withCode(node); break;
@@ -846,7 +886,9 @@ async function send(text) {
   await saving;
   setBusy(true);
   let reply;
-  try { reply = await api("/api/chat", { text }); }
+  const on = doc.file ? { file: doc.file, frame: doc.frame, frames: doc.frames.length, layer: doc.layer } : null;
+  if (on && sel.rect) on.selection = [sel.rect.x, sel.rect.y, sel.rect.w, sel.rect.h];
+  try { reply = await api("/api/chat", { text, view: on }); }
   catch (problem) { render({ type: "error", text: "The studio is not answering. Is it still running?" }, true); setBusy(false); return; }
   if (!reply.ok || !reply.body) {
     const problem = await reply.json().catch(() => ({}));
@@ -901,7 +943,14 @@ async function refresh() {
   app.state = state;
   fillSelect($("model"), state.models, state.model);
   fillSelect($("effort"), state.efforts, state.effort);
-  $("place").textContent = state.aseprite.found ? state.workspace : "Aseprite was not found: " + state.aseprite.error;
+  $("place").textContent = state.aseprite.found ? state.workspace : "Aseprite was not found";
+  // Without the editor nothing can be drawn or shown, and a message would only spend
+  // the key on tool calls that fail.
+  $("send").disabled = !state.aseprite.found;
+  if (!state.aseprite.found && !doc.file) {
+    $("hint").hidden = false;
+    $("hint").firstElementChild.textContent = "Aseprite was not found, so the studio cannot draw or show anything yet. " + state.aseprite.error + " Set ASEPRITE_PATH to the Aseprite program and start the studio again.";
+  }
   $("place").title = state.workspace;
   $("forget").hidden = state.key.source !== "keychain";
   $("keybox").hidden = Boolean(state.key.source);
@@ -917,7 +966,7 @@ async function refresh() {
   return state;
 }
 async function setting(change) {
-  const done = await call("/api/settings", change);
+  const done = await queued(() => call("/api/settings", change));
   if (!done.ok) toast(done.error, true);
   await refresh();
 }
@@ -961,12 +1010,15 @@ const PRESETS = {
 
 // ---- wiring ----------------------------------------------------------------------------
 const keys = { space: false, shift: false };
+// Escape closes a dialog without setting its result, which would leave the result of
+// the time before: an OK from last time. Every opening starts from no result.
+function show(dialog) { dialog.returnValue = ""; dialog.showModal(); }
 function ask(title, label, value, numeric) {
   return new Promise((resolve) => {
     $("asktitle").textContent = title; $("asklabel").textContent = label;
     $("askvalue").type = numeric ? "number" : "text"; $("askvalue").value = value;
     $("askdlg").onclose = () => resolve($("askdlg").returnValue === "ok" ? $("askvalue").value.trim() : null);
-    $("askdlg").showModal();
+    show($("askdlg"));
     $("askvalue").select();
   });
 }
@@ -976,16 +1028,14 @@ async function layerAction(change, done) {
 }
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
-  await saving;
-  const result = await call(path, body);
+  const result = await queued(() => call(path, body));
   if (!result.ok) { toast(result.error, true); return null; }
   if (done) toast(done);
   await refresh();
   return result;
 }
 async function undo() {
-  await saving;
-  const moved = await call("/api/undo", {});
+  const moved = await queued(() => call("/api/undo", {}));
   if (!moved.ok) { toast(moved.error, true); return; }
   const count = moved.restored.length + moved.removed.length;
   toast(count ? "Undone" : "Nothing to undo");
@@ -1014,7 +1064,12 @@ $("dither").onclick = () => { pen.dither = !pen.dither; setTool(pen.tool); };
 $("perfect").onclick = () => { pen.perfect = !pen.perfect; setTool(pen.tool); };
 $("addlayer").onclick = async () => { const name = await ask("Add a layer", "Layer name", "Layer " + (doc.layers.length + 1)); if (name) { await layerAction({ action: "add", name }, "Layer added"); } };
 $("duplayer").onclick = () => doc.layer && layerAction({ action: "duplicate", layer: doc.layer }, "Layer duplicated");
-$("renlayer").onclick = async () => { if (!doc.layer) return; const name = await ask("Rename the layer", "New name", doc.layer); if (name && name !== doc.layer) { const was = doc.layer; doc.layer = name; await layerAction({ action: "rename", layer: was, name }); } };
+$("renlayer").onclick = async () => {
+  if (!doc.layer) return;
+  const was = doc.layer, name = await ask("Rename the layer", "New name", was);
+  if (!name || name === was) return;
+  if (await manual("/api/layer", { file: doc.file, action: "rename", layer: was, name })) { doc.layer = name; await open(doc.file, true); }
+};
 $("clearlayer").onclick = () => doc.layer && layerAction({ action: "clear", layer: doc.layer }, "Layer cleared on this frame");
 $("dellayer").onclick = () => { if (doc.layer && window.confirm("Delete the layer " + doc.layer + "? Undo brings it back.")) layerAction({ action: "remove", layer: doc.layer }, "Layer deleted"); };
 $("timeframe").onclick = async () => {
@@ -1026,7 +1081,7 @@ $("delframe").onclick = async () => {
   if (!doc.file || doc.frames.length < 2) { toast("A sprite keeps at least one frame."); return; }
   if (await manual("/api/frame", { file: doc.file, action: "remove", frame: doc.frame }, "Frame deleted")) { doc.frame = Math.max(1, doc.frame - 1); await open(doc.file, true); }
 };
-$("swap").onclick = () => { if (!doc.file) return; $("swapfrom").value = pen.ink; $("swapto").value = pen.last; $("swapdlg").showModal(); };
+$("swap").onclick = () => { if (!doc.file) return; $("swapfrom").value = pen.ink; $("swapto").value = pen.last; show($("swapdlg")); };
 $("swapdlg").onclose = async () => {
   if ($("swapdlg").returnValue !== "ok" || !doc.file) return;
   const change = { file: doc.file, frame: doc.frame, layer: doc.layer, action: "replace", from: $("swapfrom").value, to: $("swapto").value };
@@ -1069,7 +1124,7 @@ $("styleopen").onclick = () => {
     button.onclick = () => { $("styletext").value = text; };
     box.append(button);
   }
-  $("styledlg").showModal();
+  show($("styledlg"));
 };
 $("styledlg").onclose = async () => {
   if ($("styledlg").returnValue !== "ok") return;
@@ -1078,11 +1133,17 @@ $("styledlg").onclose = async () => {
   toast(done.style ? "Style saved. Claude gets it with your next message." : "Style cleared");
   await refresh();
 };
-$("help").onclick = () => $("helpdlg").showModal();
+$("help").onclick = () => show($("helpdlg"));
 for (const button of document.querySelectorAll("dialog .cancel")) button.onclick = () => button.closest("dialog").close("cancel");
-$("spend").onclick = () => { $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5; $("capdlg").showModal(); };
+$("spend").onclick = () => { $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5; show($("capdlg")); };
 $("capdlg").onclose = () => { if ($("capdlg").returnValue === "ok") setting({ spend_cap: Number($("cap").value) }); };
-$("newsprite").onclick = () => $("newdlg").showModal();
+$("newsprite").onclick = () => {
+  const taken = new Set(app.files.map((file) => file.name));
+  let name = "untitled.aseprite";
+  for (let n = 2; taken.has(name); n++) name = "untitled_" + n + ".aseprite";
+  $("newname").value = name;
+  show($("newdlg"));
+};
 $("newdlg").onclose = async () => {
   if ($("newdlg").returnValue !== "ok") return;
   const name = $("newname").value.trim();
@@ -1091,13 +1152,22 @@ $("newdlg").onclose = async () => {
 };
 $("addframe").onclick = async () => { if (doc.file && await manual("/api/frame", { file: doc.file, action: "add", frame: doc.frame }, "Frame added")) { doc.frame = doc.frames.length + 1; await open(doc.file, true); } };
 $("dupframe").onclick = async () => { if (doc.file && await manual("/api/frame", { file: doc.file, action: "duplicate", frame: doc.frame }, "Frame duplicated")) { doc.frame += 1; await open(doc.file, true); } };
-$("exportpng").onclick = async () => { if (!doc.file) return; const done = await manual("/api/export", { file: doc.file, kind: "png", frame: doc.frame }); if (done) { toast("Saved " + done.file); loadFiles(); } };
-$("exportgif").onclick = async () => { if (!doc.file) return; const done = await manual("/api/export", { file: doc.file, kind: "gif", frame: doc.frame }); if (done) { toast("Saved " + done.file); loadFiles(); } };
+async function exportAs(kind, what) {
+  if (!doc.file) return;
+  const scale = await ask("Export " + what, "Scale. 1 is actual size for a game; 4 or 8 is easier to share.", 1, true);
+  if (scale === null) return;
+  const done = await manual("/api/export", { file: doc.file, kind, frame: doc.frame, scale: Number(scale) || 1 });
+  if (done) { toast("Saved in the workspace as " + done.file); loadFiles(); }
+}
+$("exportpng").onclick = () => exportAs("png", "this frame as a PNG");
+$("exportgif").onclick = () => exportAs("gif", "the animation as a GIF");
+$("exportsheet").onclick = () => exportAs("sheet", "every frame as one sprite sheet");
 $("assess").onclick = async () => {
   if (!doc.file) return;
   $("readings").hidden = false;
   $("readings").textContent = "Measuring...";
-  const done = await call("/api/assess", { file: doc.file, frame: doc.frame });
+  const asked = { file: doc.file, frame: doc.frame };
+  const done = await queued(() => call("/api/assess", asked));
   $("readings").textContent = done.ok ? done.text : done.error;
 };
 for (const tab of document.querySelectorAll("#tabs .tab")) tab.onclick = () => {
@@ -1124,11 +1194,24 @@ $("forget").onclick = async () => {
 };
 window.addEventListener("keydown", (event) => {
   if (typing(event)) return;
-  if (event.key === " ") { keys.space = true; view.style.cursor = "grab"; event.preventDefault(); return; }
-  if (event.key === "Shift") { keys.shift = true; return; }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") { event.preventDefault(); if (!app.busy) undo(); return; }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") { event.preventDefault(); copySelection(); return; }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") { event.preventDefault(); pasteSelection(); return; }
+  // A focused button answers Space and Enter itself; taking them here as well would
+  // press it and run a shortcut on top.
+  const onButton = event.target.tagName === "BUTTON";
+  if (event.key === " ") { if (onButton) return; keys.space = true; view.style.cursor = "grab"; event.preventDefault(); return; }
+  if (event.key === "Shift") return;
+  if (drag.on && !drag.pan) return;        // a stroke is under way: it keeps its tool until it ends
+  const command = event.ctrlKey || event.metaKey, letter = event.key.toLowerCase();
+  if (command && letter === "z") {
+    event.preventDefault();
+    if (event.shiftKey) toast("There is no redo yet. Undo steps back one change at a time.");
+    else if (!app.busy) undo();
+    return;
+  }
+  // Copy and paste belong to the stage only when something is selected there and no
+  // text is: otherwise they are how a reply gets copied out of the conversation.
+  const textPicked = String(window.getSelection()) !== "";
+  if (command && letter === "c" && sel.rect && !textPicked) { event.preventDefault(); copySelection(); return; }
+  if (command && letter === "v" && sel.clip && !textPicked) { event.preventDefault(); pasteSelection(); return; }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Delete" || event.key === "Backspace") { eraseSelection(); return; }
   if (event.key === "Escape") { sel.rect = null; draw(); return; }
@@ -1147,7 +1230,7 @@ window.addEventListener("keydown", (event) => {
   else if (key === "0") fit();
   else if (key === ",") { stopPlaying(); showFrame(doc.frame - 1); }
   else if (key === ".") { stopPlaying(); showFrame(doc.frame + 1); }
-  else if (key === "enter") play();
+  else if (key === "enter" && !onButton) play();
   else if (key === "#") $("grid").click();
   else if (key === "o") $("onion").click();
   else if (key === "v") $("check").click();
@@ -1155,8 +1238,9 @@ window.addEventListener("keydown", (event) => {
 });
 window.addEventListener("keyup", (event) => {
   if (event.key === " ") { keys.space = false; setTool(pen.tool); }
-  if (event.key === "Shift") keys.shift = false;
 });
+// A key let go while another window had the focus is never heard of again.
+window.addEventListener("blur", () => { if (keys.space) { keys.space = false; setTool(pen.tool); } });
 
 async function signIn() {
   const ticket = new URLSearchParams(location.search).get("t");

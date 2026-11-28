@@ -48,7 +48,7 @@ MAX_STYLE_CHARS = 4000
 MAX_ATTACHMENTS = 4
 
 _REVIEW = """\
-[studio] Review pass {number} of {total} for {filename}. Above is the sprite as it stands \
+[studio] Review pass {number} for {where}. Above is the sprite as it stands \
 now, in colour, in value and as a silhouette. Its measurements follow. They can find \
 faults but they cannot tell you the art is good, so trust the picture over the numbers.
 
@@ -100,6 +100,11 @@ In the studio:
   * A new drawing gets a new filename. Change an existing file only when they asked for
     that file to change.
   * Keep replies short: what you made, the filename, and anything you are unsure of.
+  * There is no pixel-art converter here, so PixelPrep is not available. A reference
+    picture the person attaches is for you to look at; to bring one in as pixels, use
+    `import_image` and then `quantize_palette`.
+  * A message may say what is on the person's screen: the file, frame and layer they
+    have open, and a selected box. "This", "here" and "the arm" mean that.
 """
 
 _FIND_THE_REST = """\
@@ -121,44 +126,52 @@ class Busy(RuntimeError):
     """A turn is already running; the studio runs one at a time."""
 
 
+def _price(model: str) -> tuple[tuple[float, float, float], bool]:
+    """The rates for `model`, and whether they are its own. A model with no listed
+    price is charged at the dearest listed one, so it is capped early and never late."""
+    if model in PRICES:
+        return PRICES[model], True
+    return max(PRICES.values(), key=lambda rates: rates[1]), False
+
+
 @dataclass
 class Usage:
+    """What a session has used. Each request is priced when it arrives, at the model that
+    answered it, and added to a running total: pricing the whole pool at whatever model
+    is selected now would let a switch to a cheap model wipe out what a dear one spent."""
+
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     requests: int = 0
+    cost: float = 0.0
+    # True once any request was priced at rates that are not its model's own, or was
+    # answered in more than one attempt, so the figure is a ceiling or a floor.
+    rough: bool = False
 
-    def add(self, usage: Any) -> None:
+    def add(self, usage: Any, model: str) -> None:
+        def count(name: str) -> int:
+            return int(getattr(usage, name, 0) or 0)
+
+        fresh, out = count("input_tokens"), count("output_tokens")
+        read, written = count("cache_read_input_tokens"), count("cache_creation_input_tokens")
+        (per_input, per_output, per_read), listed = _price(model)
         self.requests += 1
-        self.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
-        self.output_tokens += int(getattr(usage, "output_tokens", 0) or 0)
-        self.cache_read_tokens += int(getattr(usage, "cache_read_input_tokens", 0) or 0)
-        self.cache_write_tokens += int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        self.input_tokens += fresh
+        self.output_tokens += out
+        self.cache_read_tokens += read
+        self.cache_write_tokens += written
+        self.cost += (fresh * per_input + written * per_input * _CACHE_WRITE_MULTIPLIER
+                      + read * per_read + out * per_output) / 1_000_000
+        # A reply that fell back to another model was more than one billed attempt, and
+        # only the last one is in these counts.
+        attempts = getattr(usage, "iterations", None)
+        if not listed or (isinstance(attempts, list) and len(attempts) > 1):
+            self.rough = True
 
-    def estimated_cost(self, model: str) -> float | None:
-        price = PRICES.get(model)
-        if price is None:
-            return None
-        per_input, per_output, per_cache_read = price
-        total = (
-            self.input_tokens * per_input
-            + self.cache_write_tokens * per_input * _CACHE_WRITE_MULTIPLIER
-            + self.cache_read_tokens * per_cache_read
-            + self.output_tokens * per_output
-        )
-        return total / 1_000_000
-
-    def cost_for_the_cap(self, model: str) -> float:
-        """The estimate, or for a model with no listed price the dearest one's, so an
-        unlisted model is capped early instead of never."""
-        known = self.estimated_cost(model)
-        if known is not None:
-            return known
-        return max(self.estimated_cost(listed) or 0.0 for listed in PRICES)
-
-    def as_event(self, model: str) -> dict[str, Any]:
-        return {"type": "usage", **asdict(self), "estimated_cost": self.estimated_cost(model)}
+    def as_event(self) -> dict[str, Any]:
+        return {"type": "usage", **asdict(self), "estimated_cost": self.cost}
 
 
 def describe_api_error(exc: BaseException) -> str | None:
@@ -183,6 +196,47 @@ def describe_api_error(exc: BaseException) -> str | None:
     if isinstance(exc, anthropic.APIConnectionError):
         return "Could not reach Claude. Check the network connection and try again."
     return None
+
+
+# Tools that write to a sprite file without changing what it looks like. A turn that
+# only exported, retimed or renamed has nothing new to review, and a review that edits
+# the art after an export leaves the export stale.
+_NOT_DRAWING = frozenset({
+    "set_frame_duration", "set_all_frame_durations", "add_tag", "set_tag", "remove_tag",
+    "rename_layer", "save_sprite_as", "set_properties", "add_slice", "set_slice", "remove_slice",
+    "write_texture_mcmeta", "write_pack_mcmeta",
+})
+
+
+def _draws(tool: str) -> bool:
+    return not tool.startswith(("export_", "validate_")) and tool not in _NOT_DRAWING
+
+
+def _replayable(content: list[Any], *, cut_off: bool) -> tuple[list[Any], list[Any]]:
+    """What of a reply goes back into the history, and which tool calls in it to run.
+
+    Two things the API sends that cannot simply be echoed. After a fallback to another
+    model, blocks from before the last `fallback` marker follow the API's own table:
+    text and the marker stay, thinking and client tool calls from the model that
+    stepped aside are dropped, and a server tool call stays only with its result.
+    And a reply cut off at the output limit can end in thinking that was never
+    signed, which is dropped from the end.
+    """
+    kinds = [getattr(block, "type", None) for block in content]
+    last = max((i for i, kind in enumerate(kinds) if kind == "fallback"), default=-1)
+    answered = {getattr(block, "tool_use_id", None) for block in content}
+    kept: list[Any] = []
+    for index, (block, kind) in enumerate(zip(content, kinds, strict=True)):
+        if index < last:
+            if kind in ("thinking", "redacted_thinking", "connector_text", "tool_use"):
+                continue
+            if kind == "server_tool_use" and getattr(block, "id", None) not in answered:
+                continue
+        kept.append(block)
+    if cut_off:
+        while kept and getattr(kept[-1], "type", None) in ("thinking", "redacted_thinking"):
+            kept.pop()
+    return kept, [block for block in kept if getattr(block, "type", None) == "tool_use"]
 
 
 def _tool_result(tool_use_id: str, content: Any, *, is_error: bool = False) -> dict[str, Any]:
@@ -235,7 +289,11 @@ class Session:
         self._styled = False
         # Reference images waiting to go with the next message.
         self._attached: list[dict[str, Any]] = []
-        self._wrote: list[str] = []
+        self._queue = threading.Lock()      # guards the attachments, which requests add to
+        self._wrote: list[tuple[str, int]] = []
+        self._last_said = ""
+        self._save_warned = False
+        self._view = ""
         # Where the conversation is kept between runs, if anywhere.
         self._store = store
         # What the person did by hand since the model last looked, told to it once at
@@ -270,9 +328,17 @@ class Session:
 
     def save(self) -> None:
         """Keep the conversation as it stands. Called after every round of a turn."""
-        if self._store is not None:
-            self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
-                             events=self.events)
+        if self._store is None:
+            return
+        kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
+                                events=self.events, style=self.style if self._styled else None)
+        if not kept and not self._save_warned:
+            self._save_warned = True
+            self._record({"type": "error", "text": (
+                "This conversation has grown too large to keep saving, so closing the studio "
+                "now would lose what was said since the last save. Your sprite files are safe. "
+                "Start a new chat to carry on with saving."
+            )})
 
     def restore(self) -> str:
         """Bring back the saved conversation. Returns `none`, `all` or `transcript`.
@@ -287,7 +353,9 @@ class Session:
         self.events[:] = saved["events"]
         if saved.get("fingerprint") == fingerprint(self._request()):
             self.messages[:] = saved["messages"]
-            self._answered = self._styled = bool(self.messages)
+            self._answered = bool(self.messages)
+            # Notes edited between runs go out again; notes that are as they were do not.
+            self._styled = bool(self.messages) and saved.get("style") == self.style
             return "all"
         self._record({"type": "notice", "text": (
             "This conversation was saved under a different model or a different version of "
@@ -330,12 +398,14 @@ class Session:
 
     def attach(self, attachment: dict[str, Any]) -> None:
         """Queue a reference image: name, workspace path, size, media type and data."""
-        if len(self._attached) >= MAX_ATTACHMENTS:
-            raise ValueError(f"A message can carry up to {MAX_ATTACHMENTS} reference images.")
-        self._attached.append(attachment)
+        with self._queue:
+            if len(self._attached) >= MAX_ATTACHMENTS:
+                raise ValueError(f"A message can carry up to {MAX_ATTACHMENTS} reference images.")
+            self._attached.append(attachment)
 
     def detach(self, path: str) -> None:
-        self._attached[:] = [a for a in self._attached if a["path"] != path]
+        with self._queue:
+            self._attached[:] = [a for a in self._attached if a["path"] != path]
 
     def set_style(self, text: str) -> None:
         if len(text) > MAX_STYLE_CHARS:
@@ -365,6 +435,16 @@ class Session:
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
+            if model and model != self.model and self.messages:
+                # The thinking in a history is bound to the model that produced it, so
+                # the history is not replayed to another one: the same rule a restart
+                # applies. The transcript stays on screen.
+                self.messages.clear()
+                self._styled = self._answered = False
+                self._record({"type": "notice", "text": (
+                    f"Switched to {model}. Claude starts fresh from here and does not "
+                    "remember the conversation above. Your files are as they were."
+                )})
             self.model = model or self.model
             self.effort = effort or self.effort
             if spend_cap is not None:
@@ -388,8 +468,17 @@ class Session:
             writes = name not in self._read_only
             if writes:
                 self.checkpoints.begin_turn()
-                self.checkpoints.before_write(arguments)
+                try:
+                    self.checkpoints.before_write(arguments)
+                except OSError as exc:
+                    self.checkpoints.discard_turn()
+                    return default_toolbox.Outcome(
+                        content=[], is_error=True,
+                        text=f"Not done: the studio could not copy a file aside for undo ({exc}).")
             outcome = self._tools.call(name, arguments)
+            if writes and outcome.is_error:
+                # Nothing was written, so there is nothing for Undo to take back.
+                self.checkpoints.discard_turn()
             if writes and note and not outcome.is_error:
                 if note not in self._since:
                     self._since.append(note)
@@ -432,7 +521,7 @@ class Session:
             request["fallbacks"] = "default"
         return request
 
-    def run_turn(self, text: str, listener: Emit | None = None) -> str:
+    def run_turn(self, text: str, listener: Emit | None = None, view: str = "") -> str:
         """Run one user message to completion. Returns why the turn ended.
 
         Raises Busy when a turn is already running. Everything else, an API failure
@@ -458,12 +547,15 @@ class Session:
                 self._cancel.set()
 
         try:
+            self._view = view
             reason = self._turn(text, emit)
             emit({"type": "done", "reason": reason})
             return reason
         finally:
-            self.save()
-            self._busy.release()
+            try:
+                self.save()
+            finally:
+                self._busy.release()
 
     def _turn(self, text: str, emit: Emit) -> str:
         shown: dict[str, Any] = {"type": "user", "text": text}
@@ -492,9 +584,13 @@ class Session:
         # each pass only if the one before it changed the drawing again.
         done = 0
         while reason == "end" and self._wrote and done < self.review_passes:
+            if self._cancel.is_set() or self._last_said.endswith("?"):
+                break       # stopped, or Claude asked something: the person answers first
+            if self.spend_cap is not None and self.usage.cost >= self.spend_cap:
+                break
             done += 1
-            filename = self._wrote[-1]
-            review = self._review(filename, done, emit)
+            filename, frame = self._wrote[-1]
+            review = self._review(filename, frame, done, emit)
             if review is None:
                 break
             self._wrote = []
@@ -510,12 +606,16 @@ class Session:
         If the request fails before anything is answered, all three are put back so the
         next attempt carries them again.
         """
-        since, attached = list(self._since), list(self._attached)
+        with self._queue:
+            since, attached = list(self._since), list(self._attached)
+            self._attached.clear()
         styled = bool(self.style) and not self._styled
         parts: list[str] = []
         blocks: list[dict[str, Any]] = []
         if since:
             parts.append("[studio] Since your last turn: " + " ".join(since))
+        if self._view:
+            parts.append("[studio] On my screen right now: " + self._view)
         if styled:
             parts.append("[studio] House style for this project. Follow it unless I say "
                          "otherwise:\n" + self.style)
@@ -529,7 +629,6 @@ class Session:
                 "shape, colour and mood, not as something to copy pixel for pixel, unless I ask."
             )
         self._since.clear()
-        self._attached.clear()
         self._styled = self._styled or styled
 
         def put_back() -> None:
@@ -543,19 +642,20 @@ class Session:
             return said, put_back
         return [*blocks, {"type": "text", "text": said}], put_back
 
-    def _review(self, filename: str, number: int, emit: Emit) -> list[dict[str, Any]] | None:
-        """The sprite as it stands and its measurements, as a message asking for a critique."""
+    def _review(self, filename: str, frame: int, number: int,
+                emit: Emit) -> list[dict[str, Any]] | None:
+        """The frame as it stands and its measurements, as a message asking for a critique."""
         picture = self._tools.call("render_preview", {
-            "filename": filename, "views": ["color", "value", "silhouette"]})
+            "filename": filename, "frame": frame, "views": ["color", "value", "silhouette"]})
         if picture.is_error:
             return None
-        measured = self._tools.call("assess_sprite", {"filename": filename})
+        measured = self._tools.call("assess_sprite", {"filename": filename, "frame": frame})
         measurements = ("The measurements could not be taken: " + measured.text) if measured.is_error \
             else measured.text
-        emit({"type": "review", "text": f"Review pass {number}: Claude is looking over {filename}.",
+        where = filename if frame == 1 else f"{filename}, frame {frame}"
+        emit({"type": "review", "text": f"Review pass {number}: Claude is looking over {where}.",
               "images": picture.images})
-        words = _REVIEW.format(number=number, total=self.review_passes, filename=filename,
-                               measurements=measurements)
+        words = _REVIEW.format(number=number, where=where, measurements=measurements)
         return [*picture.content, {"type": "text", "text": words}]
 
     def _steps(self, emit: Emit, opened_at: int, put_back: Callable[[], None] | None = None) -> str:
@@ -575,8 +675,8 @@ class Session:
             if self._cancel.is_set():
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
-            if self.spend_cap is not None and self.usage.cost_for_the_cap(self.model) >= self.spend_cap:
-                emit({"type": "notice", "text": (
+            if self.spend_cap is not None and self.usage.cost >= self.spend_cap:
+                emit({"type": "notice", "urgent": True, "text": (
                     f"This session has reached its spending limit of ${self.spend_cap:.2f}, so "
                     "the studio did not ask Claude for more. Raise the limit from the cost "
                     "meter at the top if you want to go on."
@@ -584,8 +684,10 @@ class Session:
                 return abandon("spend_cap")
 
             response = None
+            live: Any = None
             try:
                 with self._client.beta.messages.stream(**self._request()) as stream:
+                    live = stream
                     for event in stream:
                         if self._cancel.is_set():
                             break
@@ -595,15 +697,25 @@ class Session:
                             emit({"type": "thinking", "text": event.thinking})
                     else:
                         response = stream.get_final_message()
+            except UnicodeError:
+                # Raised while the request was being encoded, before anything was sent.
+                # It is a ValueError too, and must not be taken for a bad tool call.
+                emit({"type": "error", "text": (
+                    "That message has a character in it that cannot be sent. Retype it "
+                    "without pasted symbols or emoji fragments and send it again."
+                )})
+                return abandon("error")
             except ValueError as exc:
                 # A tool input the SDK could not parse at all. It raised before the
                 # tool_use block completed, so there is no call to answer: ask again.
+                self._count_unfinished(live, emit)
                 json_retries += 1
                 if json_retries > 2:
                     emit({"type": "error", "text": f"Claude kept sending a malformed tool call: {exc}"})
                     return abandon("error")
                 continue
             except Exception as exc:
+                self._count_unfinished(live, emit)
                 if self._falls_back_to_all_tools(exc):
                     emit({"type": "notice", "text": (
                         "Claude did not accept the short tool list, so the studio is sending "
@@ -619,12 +731,22 @@ class Session:
             json_retries = 0
 
             if response is None:
+                self._count_unfinished(live, emit)
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
 
+            self.usage.add(response.usage, getattr(response, "model", None) or self.model)
+            emit(self.usage.as_event())
+            if response.stop_reason is None:
+                # The stream ended without the message being closed. What arrived may
+                # stop in the middle of a tool call or a thinking block, and a history
+                # holding half of either is one the API will not take again.
+                emit({"type": "error", "text": (
+                    "Claude's reply was cut off before it finished, so none of it was kept. "
+                    "Send the message again."
+                )})
+                return abandon("error")
             self._answered = True
-            self.usage.add(response.usage)
-            emit(self.usage.as_event(self.model))
 
             if response.stop_reason == "refusal":
                 details = getattr(response, "stop_details", None)
@@ -632,12 +754,19 @@ class Session:
                 emit({"type": "notice", "text": f"Claude declined this request: {why}"})
                 return abandon("refusal")
 
-            self.messages.append({"role": "assistant", "content": response.content})
+            truncated = response.stop_reason == "max_tokens"
+            content, tool_uses = _replayable(response.content, cut_off=truncated)
+            if not content:
+                # An empty reply is a real thing the API sends, most often right after
+                # tool results. An assistant message with nothing in it cannot be sent
+                # back, so it is not kept; the turn is simply over.
+                return abandon("end") if len(self.messages) - 1 == opened_at else "end"
+            self.messages.append({"role": "assistant", "content": content})
             if response.stop_reason == "pause_turn":
                 continue
+            self._last_said = " ".join(
+                block.text for block in content if getattr(block, "type", None) == "text").strip()
 
-            tool_uses = [block for block in response.content if block.type == "tool_use"]
-            truncated = response.stop_reason == "max_tokens"
             if not tool_uses:
                 if truncated:
                     emit({"type": "notice", "text": "The reply was cut off at the output limit."})
@@ -678,6 +807,19 @@ class Session:
         )})
         return "max_steps"
 
+    def _count_unfinished(self, stream: Any, emit: Emit) -> None:
+        """Count a request that was stopped or failed part way: it was billed all the same."""
+        try:
+            partial = stream.current_message_snapshot
+        except Exception:
+            return      # nothing had arrived, or this is not a stream that keeps one
+        usage = getattr(partial, "usage", None)
+        if usage is None:
+            return
+        self.usage.add(usage, getattr(partial, "model", None) or self.model)
+        self.usage.rough = True
+        emit(self.usage.as_event())
+
     def _falls_back_to_all_tools(self, exc: BaseException) -> bool:
         """Whether a rejected request should be sent again with every tool loaded.
 
@@ -691,7 +833,10 @@ class Session:
             import anthropic
         except ImportError:
             return False
-        if not isinstance(exc, anthropic.BadRequestError):
+        if not isinstance(exc, anthropic.BadRequestError) or "tool" not in str(exc).lower():
+            # Any other malformed request (an image too large, an effort this model does
+            # not take) would be refused again with every tool loaded, at four times the
+            # price.
             return False
         self.tool_loading = "all"
         self._definitions = None
@@ -716,8 +861,9 @@ class Session:
               "text": outcome.text, "images": outcome.images})
         if writes:
             filename = arguments.get("filename") if isinstance(arguments, dict) else None
-            if isinstance(filename, str) and not outcome.is_error \
+            if isinstance(filename, str) and not outcome.is_error and _draws(block.name) \
                     and filename.lower().endswith((".aseprite", ".ase")):
-                self._wrote.append(filename)
+                frame = arguments.get("frame")
+                self._wrote.append((filename, frame if isinstance(frame, int) and frame > 0 else 1))
             emit({"type": "files", "filename": filename if isinstance(filename, str) else None})
         return _tool_result(block.id, outcome.content, is_error=outcome.is_error)

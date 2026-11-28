@@ -41,6 +41,13 @@ All notable changes to this project are documented here. The format is based on
   `aseprite-studio --shortcut` puts a desktop shortcut on Windows that starts the studio
   without a terminal.
 
+  Each message tells the model which file, frame, layer and selected box are on the
+  stage. The loop handles what the live API sends that a stand-in does not: a reply cut
+  off before it closed is not kept or run, an empty reply ends the turn without entering
+  the history, after a fallback only the calls made after it are run and replayed, and
+  changing the model starts a fresh history. Spend is priced per request at the model
+  that answered, and a request stopped part way is still counted.
+
   The studio calls the tools through the same door an MCP client uses, so an unknown
   argument or a wrong type is refused by name and never run. To keep a session cheap,
   26 everyday tools are loaded and the other 139 are found with the tool search tool,

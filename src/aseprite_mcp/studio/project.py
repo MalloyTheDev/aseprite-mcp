@@ -59,19 +59,26 @@ class ConversationFile:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
 
-    def save(self, *, fingerprint: str, messages: list[Any], events: list[dict[str, Any]]) -> bool:
-        """Write the conversation. Never raises: a failed save must not fail a turn."""
+    def save(self, *, fingerprint: str, messages: list[Any], events: list[dict[str, Any]],
+             style: str | None = None) -> bool:
+        """Write the conversation. Never raises: a failed save must not fail a turn.
+
+        `style` is the style notes this conversation has been given, so that notes
+        edited between runs are recognised as new.
+        """
         try:
-            packed = json.dumps({"version": VERSION, "fingerprint": fingerprint,
-                                 "messages": plain(messages), "events": events})
+            packed = json.dumps({"version": VERSION, "fingerprint": fingerprint, "style": style,
+                                 "messages": plain(messages), "events": events}).encode("utf-8")
             if len(packed) > MAX_BYTES:
+                print("aseprite-studio: the conversation is too large to keep saving",
+                      file=sys.stderr)
                 return False
             self.path.parent.mkdir(parents=True, exist_ok=True)
             waiting = self.path.with_suffix(".tmp")
-            waiting.write_text(packed, encoding="utf-8")
+            waiting.write_bytes(packed)
             os.replace(waiting, self.path)
             return True
-        except (OSError, TypeError, ValueError) as exc:
+        except Exception as exc:
             print(f"aseprite-studio: the conversation was not saved ({type(exc).__name__}: {exc})",
                   file=sys.stderr)
             return False

@@ -49,7 +49,7 @@ EVERYDAY = frozenset({
     "draw_ellipse_in_box", "draw_line", "fill_area", "generate_ramp", "shade_region_by_light",
     "specular_highlight", "outline_smart", "remove_stray_pixels", "add_layer", "add_frame",
     "duplicate_frame", "set_frame_duration", "add_tag", "export_png", "export_gif",
-    "apply_operations",
+    "export_spritesheet", "offset_cels", "apply_operations",
 })
 
 SEARCH_TOOL = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
