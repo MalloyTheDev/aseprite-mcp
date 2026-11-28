@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Aseprite Studio (beta): the tools as a local app.** `aseprite-studio` serves a page
+  on this machine with a conversation on one side and a live preview of the sprite on the
+  other, and talks to Claude with the caller's own API key, so no MCP client is needed.
+  Every tool call is shown as it runs, with its arguments and its result; a refused call
+  shows the refusal, which is also what the model reads to correct itself. A turn can be
+  stopped part way, and **Undo last turn** puts back every file the turn changed and
+  moves aside every file it created, deleting nothing.
+
+  The studio calls the tools through the same door an MCP client uses, so an unknown
+  argument or a wrong type is refused by name and never run. All 165 tool definitions
+  travel with every request, about 60 thousand tokens, and the request asks for that
+  prefix to be cached. The page counts the tokens a session used and estimates the cost.
+
+  It listens on `127.0.0.1` only, refuses a request whose `Host` is not that address,
+  and requires a token made at launch on every request. The Claude SDK is an optional
+  extra (`uv sync --locked --extra studio`); the MCP server imports neither it nor the
+  studio. Conversations are not saved between runs yet. See `docs/STUDIO.md`.
+
 ### Changed
 
 - **Godot SpriteFrames exports preserve tag playback** (#291). Reverse and ping-pong
