@@ -52,6 +52,10 @@ _MAX_BODY = 2_000_000
 _VIEWS = ("color", "value", "silhouette", "actual")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
 MAX_EDIT_PIXELS = 20_000
+# The most a selection may cover. Reading it back is one Aseprite launch per 4096
+# pixels, which is where `get_pixels` caps a single read.
+MAX_SELECTION_PIXELS = 65_536
+_READ_AT_ONCE = 4096
 MAX_NEW_EDGE = 512
 _PREVIEWS_KEPT = 256
 
@@ -125,6 +129,27 @@ def _sprite(filename: str) -> dict[str, Any]:
     info.pop("filename", None)
     info["palette"] = palette_tools.get_palette(filename)["colors"][:256]
     return info
+
+
+def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
+    """One layer's own pixels inside a box, as rows of #RRGGBBAA, for the selection."""
+    from ..tools import inspect as inspect_tools
+
+    def number(name: str) -> int:
+        return int(query.get(name, ["0"])[0])
+
+    x, y, width, height = number("x"), number("y"), number("w"), number("h")
+    if width < 1 or height < 1 or width * height > MAX_SELECTION_PIXELS:
+        raise ValueError(f"A selection can cover up to {MAX_SELECTION_PIXELS} pixels.")
+    filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0] or None
+    frame = int(query.get("frame", ["1"])[0])
+    rows: list[list[str]] = []
+    band = max(1, _READ_AT_ONCE // width)
+    for top in range(y, y + height, band):
+        read = inspect_tools.get_pixels(filename, x, top, width, min(band, y + height - top),
+                                        frame=frame, layer=layer)
+        rows.extend(read["pixels"])
+    return {"rows": rows}
 
 
 class _Previews:
@@ -229,11 +254,73 @@ def _frame_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     filename, action = _text(payload, "file"), payload.get("action")
     if action == "add":
         return "add_frame", {"filename": filename}, f"I added a blank frame to {filename}."
+    frame = _whole(payload, "frame", 1, 100_000)
     if action == "duplicate":
-        frame = _whole(payload, "frame", 1, 100_000)
         return ("duplicate_frame", {"filename": filename, "frame": frame},
                 f"I duplicated frame {frame} of {filename}.")
-    raise Refused("action is add or duplicate.")
+    if action == "remove":
+        return ("remove_frame", {"filename": filename, "frame": frame},
+                f"I deleted frame {frame} of {filename}.")
+    if action == "duration":
+        duration = _whole(payload, "value", 10, 60_000)
+        return ("set_frame_duration", {"filename": filename, "frame": frame, "duration_ms": duration},
+                f"I set frame {frame} of {filename} to {duration} ms.")
+    raise Refused("action is add, duplicate, remove or duration.")
+
+
+def _layer_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    filename, action = _text(payload, "file"), payload.get("action")
+    if action == "add":
+        name = _text(payload, "name")
+        return "add_layer", {"filename": filename, "name": name}, f"I added a layer, {name}, to {filename}."
+    layer = _text(payload, "layer")
+    target = {"filename": filename, "layer": layer}
+    if action == "remove":
+        return "remove_layer", target, f"I deleted the layer {layer} from {filename}."
+    if action == "duplicate":
+        return "duplicate_layer", target, f"I duplicated the layer {layer} in {filename}."
+    if action == "rename":
+        name = _text(payload, "name")
+        return ("rename_layer", {**target, "new_name": name},
+                f"I renamed the layer {layer} to {name} in {filename}.")
+    if action == "clear":
+        frame = _whole(payload, "frame", 1, 100_000)
+        return ("clear_layer", {**target, "frame": frame},
+                f"I cleared the layer {layer} on frame {frame} of {filename}.")
+    if action == "visible":
+        if not isinstance(payload.get("value"), bool):
+            raise Refused("value is true or false.")
+        shown = "showed" if payload["value"] else "hid"
+        return ("set_layer_properties", {**target, "visible": payload["value"]},
+                f"I {shown} the layer {layer} in {filename}.")
+    if action == "opacity":
+        return ("set_layer_properties", {**target, "opacity": _whole(payload, "value", 0, 255)},
+                f"I changed the opacity of the layer {layer} in {filename}.")
+    if action == "move":
+        return ("move_layer", {**target, "to_index": _whole(payload, "value", 1, 10_000)},
+                f"I reordered the layers of {filename}.")
+    raise Refused("action is add, remove, duplicate, rename, clear, visible, opacity or move.")
+
+
+def _colour(payload: dict[str, Any], name: str) -> str:
+    value = payload.get(name)
+    if not isinstance(value, str) or not _COLOUR.fullmatch(value):
+        raise Refused(f"{name} has to be #RRGGBB or #RRGGBBAA.")
+    return value.lower()
+
+
+def _colour_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    filename, action = _text(payload, "file"), payload.get("action")
+    if action == "add":
+        return "add_palette_color", {"filename": filename, "color": _colour(payload, "to")}, ""
+    if action == "replace":
+        old, new = _colour(payload, "from"), _colour(payload, "to")
+        arguments: dict[str, Any] = {"filename": filename, "from_color": old, "to_color": new,
+                                     "frame": _whole(payload, "frame", 1, 100_000)}
+        if isinstance(payload.get("layer"), str) and payload["layer"]:
+            arguments["layer"] = payload["layer"]
+        return "replace_color", arguments, f"I replaced {old} with {new} in {filename}."
+    raise Refused("action is add or replace.")
 
 
 def _free_name(stem: str, suffix: str) -> str:
@@ -353,6 +440,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._send(200, document, "text/html; charset=utf-8",
                            Content_Security_Policy=policy)
                 return
+            if url.path == "/favicon.ico":
+                # Browsers ask for one unprompted; there is none, and that is not an error.
+                self._send(204, b"", "image/x-icon")
+                return
             if not self._signed_in(query):
                 self._refuse(403, "This page is not signed in to the studio. Start the studio "
                                   "again to get a fresh window.")
@@ -368,6 +459,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     self._json(200, {"events": session.events})
                 elif url.path == "/api/preview":
                     self._send(200, previews.get(query), "image/png")
+                elif url.path == "/api/pixels":
+                    self._json(200, _layer_pixels(query))
                 else:
                     self._refuse(404, "No such route.")
             except Exception as exc:
@@ -453,6 +546,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._manual(*_new_call(payload))
             elif path == "/api/frame":
                 self._manual(*_frame_call(payload))
+            elif path == "/api/layer":
+                self._manual(*_layer_call(payload))
+            elif path == "/api/colour":
+                self._manual(*_colour_call(payload))
             elif path == "/api/export":
                 self._manual(*_export_call(payload))
             elif path == "/api/assess":

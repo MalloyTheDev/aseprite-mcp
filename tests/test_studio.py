@@ -1006,6 +1006,81 @@ def test_the_other_things_done_by_hand_become_the_right_tool_calls(studio):
     assert _http(server, "/api/sprite/new", body={"name": "big", "width": 5000, "height": 8})[0] == 400
 
 
+def test_layer_frame_and_colour_changes_made_by_hand_become_tool_calls(studio):
+    session, server = studio
+    file = {"file": "hero.aseprite"}
+
+    sent = [
+        ("/api/layer", {**file, "action": "add", "name": "Ink"}),
+        ("/api/layer", {**file, "action": "visible", "layer": "Ink", "value": False}),
+        ("/api/layer", {**file, "action": "move", "layer": "Ink", "value": 1}),
+        ("/api/layer", {**file, "action": "rename", "layer": "Ink", "name": "Lines"}),
+        ("/api/layer", {**file, "action": "clear", "layer": "Lines", "frame": 2}),
+        ("/api/layer", {**file, "action": "remove", "layer": "Lines"}),
+        ("/api/frame", {**file, "action": "duration", "frame": 2, "value": 80}),
+        ("/api/frame", {**file, "action": "remove", "frame": 2}),
+        ("/api/colour", {**file, "action": "replace", "frame": 1, "layer": "Ink",
+                         "from": "#FF0000", "to": "#00ff00"}),
+        ("/api/colour", {**file, "action": "add", "to": "#123456"}),
+    ]
+    for path, body in sent:
+        assert _http(server, path, body=body)[0] == 200, (path, body)
+
+    name = "hero.aseprite"
+    assert session._tools.calls == [
+        ("add_layer", {"filename": name, "name": "Ink"}),
+        ("set_layer_properties", {"filename": name, "layer": "Ink", "visible": False}),
+        ("move_layer", {"filename": name, "layer": "Ink", "to_index": 1}),
+        ("rename_layer", {"filename": name, "layer": "Ink", "new_name": "Lines"}),
+        ("clear_layer", {"filename": name, "layer": "Lines", "frame": 2}),
+        ("remove_layer", {"filename": name, "layer": "Lines"}),
+        ("set_frame_duration", {"filename": name, "frame": 2, "duration_ms": 80}),
+        ("remove_frame", {"filename": name, "frame": 2}),
+        ("replace_color", {"filename": name, "from_color": "#ff0000", "to_color": "#00ff00", "frame": 1,
+                           "layer": "Ink"}),
+        ("add_palette_color", {"filename": name, "color": "#123456"}),
+    ]
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/layer", {"file": "h.aseprite", "action": "explode", "layer": "Ink"}),
+    ("/api/layer", {"file": "h.aseprite", "action": "visible", "layer": "Ink", "value": "yes"}),
+    ("/api/layer", {"file": "h.aseprite", "action": "opacity", "layer": "Ink", "value": 300}),
+    ("/api/layer", {"file": "h.aseprite", "action": "rename", "layer": "Ink"}),
+    ("/api/frame", {"file": "h.aseprite", "action": "duration", "frame": 1, "value": 1}),
+    ("/api/colour", {"file": "h.aseprite", "action": "replace", "frame": 1, "from": "red", "to": "#00ff00"}),
+])
+def test_a_malformed_change_by_hand_is_refused_and_runs_nothing(studio, path, body):
+    session, server = studio
+
+    assert _http(server, path, body=body)[0] == 400
+    assert session._tools.calls == []
+
+
+def test_a_selection_is_read_from_the_layer_in_bands_and_has_a_size_limit(studio, monkeypatch):
+    """`get_pixels` reads at most 4096 pixels at a time, so a tall selection is several
+    reads stitched together in order."""
+    from aseprite_mcp.tools import inspect as inspect_tools
+
+    reads = []
+
+    def get_pixels(filename, x, y, width, height, frame=1, layer=None):
+        reads.append((x, y, width, height, frame, layer))
+        return {"pixels": [[f"#{row:06x}ff"] * width for row in range(y, y + height)]}
+
+    monkeypatch.setattr(inspect_tools, "get_pixels", get_pixels)
+    _, server = studio
+
+    status, body, _ = _http(server, "/api/pixels?file=h.aseprite&frame=3&layer=Ink&x=2&y=10&w=100&h=90")
+    rows = json.loads(body)["rows"]
+
+    assert status == 200
+    assert reads == [(2, 10, 100, 40, 3, "Ink"), (2, 50, 100, 40, 3, "Ink"), (2, 90, 100, 10, 3, "Ink")]
+    assert len(rows) == 90 and [row[0] for row in rows] == [f"#{n:06x}ff" for n in range(10, 100)]
+    assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=1000&h=1000")[0] == 400
+    assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=0&h=5")[0] == 400
+
+
 def test_an_export_never_takes_a_name_that_is_in_use():
     taken = config.workspace() / "exports" / "busy.gif"
     taken.parent.mkdir(exist_ok=True)

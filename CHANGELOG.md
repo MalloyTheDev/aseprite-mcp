@@ -16,8 +16,11 @@ All notable changes to this project are documented here. The format is based on
 
   Every tool call is shown as it runs, with its arguments and its result; a refused call
   shows the refusal, which is also what the model reads to correct itself. The stage is
-  a pixel editor (pencil, eraser, fill, line, rectangle, picker, mirroring, zoom, grid,
-  onion skin, frame playback), and a stroke is saved to the file through the same
+  a pixel editor: pencil with a pixel-perfect mode, eraser, fill, line, rectangle and
+  ellipse (outlined or filled), dithering, mirroring, a shade tool that steps a pixel
+  along the colours the sprite already uses, box selection with move, copy and paste,
+  layer and frame management, colour replacement, zoom, grid, onion skin and playback.
+  A stroke is saved to the file through the same
   `draw_pixels` tool the model uses, so the file on disk is always the drawing. Undo
   takes back a stroke or a whole turn by restoring the files it changed and moving aside
   the ones it created, deleting nothing, and the model is told what changed by hand

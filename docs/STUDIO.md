@@ -61,8 +61,9 @@ Where the window library is not installed, the studio opens in the browser and s
 
 ## The window
 
-- **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, colour picker and
-  hand, then the drawing colour, the brush size and mirroring.
+- **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, ellipse, shade,
+  select, colour picker and hand; then the drawing colour, the brush size, and switches
+  for mirroring, filled shapes, dithering and the pixel-perfect pencil.
 - **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
   a search box. **New** makes a blank sprite.
 - **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom, hold Space
@@ -72,9 +73,10 @@ Where the window library is not installed, the studio opens in the browser and s
   as it runs. A call opens to show its arguments and its result. A refused call is
   marked red and shows the refusal, which is also what Claude reads to correct itself.
   A picture in the conversation is one Claude rendered to look at.
-- **Inspect**, beside the conversation: the sprite's size, frames and layers (click a
-  layer to draw on it), export to PNG or GIF, and **Measure this frame**, which runs the
-  same assessment Claude uses on its own work.
+- **Inspect**, beside the conversation: the sprite's size and frames; its layers, which
+  you can add, hide, reorder, rename, duplicate, clear and delete (click one to draw on
+  it); replacing one colour with another; export to PNG or GIF; and **Measure this
+  frame**, which runs the same assessment Claude uses on its own work.
 - **The top bar**: the model, the effort, the cost meter and its limit.
 
 ### Drawing by hand
@@ -84,6 +86,15 @@ through the same `draw_pixels` tool Claude uses, so there is nothing to export a
 nothing to sync: open the file in Aseprite and it is already there.
 
 - A stroke goes on the layer selected in **Inspect**, on the frame shown.
+- **Shade** steps a pixel to the next darker colour the sprite already uses in the same
+  family of hues, or the next lighter one with Shift held. It never invents a colour, so
+  shading by hand keeps the palette as tight as it was.
+- **Select** drags a box. Drag inside it to move what the active layer holds there,
+  Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it, Esc to let go. While a box
+  is selected, the other tools only draw inside it.
+- The **pixel-perfect pencil** takes out the doubled pixel a freehand line leaves at each
+  corner. **Dither** draws every other pixel in a checker, for blending two colours.
+- Frames can be added, duplicated, deleted and retimed under the stage.
 - **Undo** (or Ctrl+Z) takes back the last change, whether it was a stroke of yours or a
   whole turn of Claude's.
 - Claude is told what you changed by hand at the start of its next turn, so it does not
@@ -92,7 +103,11 @@ nothing to sync: open the file in Aseprite and it is already there.
 
 | Key | Does |
 | --- | --- |
-| B, E, G, L, R, I, H | Pencil, eraser, fill, line, rectangle, picker, hand |
+| B, E, G, L, R, C | Pencil, eraser, fill, line, rectangle, ellipse |
+| D, S, I, H | Shade (Shift for lighter), select, picker, hand |
+| F, T, P | Filled shapes, dither, pixel-perfect pencil |
+| Ctrl+C, Ctrl+V | Copy the selection, paste it |
+| Delete, Esc | Erase the selection, let go of it |
 | Alt | Hold to pick a colour with any tool |
 | Space | Hold to move the view |
 | `[` and `]` | Smaller or larger brush |
@@ -107,9 +122,9 @@ nothing to sync: open the file in Aseprite and it is already there.
 **Check views** shows the frame in colour, in value and as a silhouette side by side:
 the same sheet Claude is told to check its own work with.
 
-The editor is for touching up and for small sprites. It has no selections, no layer
-management and no palette editing; Aseprite is still the editor for that, and it opens
-the same files.
+The editor covers drawing, shading and arranging a small sprite. It has no free-form or
+magic-wand selection, no rotation or scaling, no tilemaps and no tag editing; Aseprite is
+still the editor for those, and it opens the same files.
 
 ### Stop, undo, new chat
 
@@ -187,7 +202,7 @@ The studio also does the following, so the key does not leak by accident:
 Built and tested:
 
 - the app window, with a browser fallback;
-- hand editing on the stage, frame by frame;
+- hand editing on the stage: drawing, shapes, shading, selections, layers and frames;
 - key entry, stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
@@ -201,7 +216,7 @@ Not built yet:
   installs it with an icon, with no Python or uv to set up, is the next step.
 - **Keeping a conversation.** It lives in memory. Closing the studio ends it, and so
   does the undo history. The sprite files are on disk and stay.
-- **A fuller editor.** Selections, layer management and palette editing.
+- **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps, tags.
 - **Attaching a reference image** from the window. Put it in the workspace and name it.
 - **More than one conversation at once.** One studio, one conversation, one person.
 

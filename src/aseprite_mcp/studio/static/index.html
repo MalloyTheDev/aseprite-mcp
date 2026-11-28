@@ -28,13 +28,19 @@
     <button class="tool" data-tool="eraser" title="Eraser (E)"><canvas data-icon="eraser" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="fill" title="Fill (G)"><canvas data-icon="fill" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="line" title="Line (L)"><canvas data-icon="line" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="rect" title="Rectangle outline (R)"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="rect" title="Rectangle (R)"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="ellipse" title="Ellipse (C)"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="select" title="Select an area to move, copy or delete (S)"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="picker" title="Pick a colour from the sprite (I, or hold Alt)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="hand" title="Move the view (H, or hold Space)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
     <hr>
     <button id="ink" title="Drawing colour. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour"></button>
     <input id="size" class="field num" type="number" min="1" max="8" value="1" title="Brush size in pixels ([ and ])" aria-label="Brush size">
     <button class="tool" id="mirror" title="Mirror strokes left to right (M)"><canvas data-icon="mirror" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" id="solid" title="Fill rectangles and ellipses (F)"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" id="dither" title="Dither: draw every other pixel in a checker (T)"><canvas data-icon="dither" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" id="perfect" title="Pixel-perfect pencil: no doubled corners (P)"><canvas data-icon="perfect" width="9" height="9" class="pix"></canvas></button>
   </nav>
 
   <section id="files" class="panel">
@@ -69,6 +75,8 @@
         <div id="frames"></div>
         <button id="addframe" class="btn quiet" title="Add a blank frame at the end">Add frame</button>
         <button id="dupframe" class="btn quiet" title="Copy this frame into a new one after it">Duplicate</button>
+        <button id="timeframe" class="btn quiet" title="How long this frame is shown">Timing</button>
+        <button id="delframe" class="btn quiet" title="Delete this frame">Delete</button>
       </div>
     </div>
   </section>
@@ -99,7 +107,15 @@
     <div id="inspectpane" class="pane" hidden>
       <div id="inspect">
         <div><h3>Sprite</h3><dl class="facts" id="facts"></dl></div>
-        <div><h3>Layers. Click one to draw on it.</h3><div class="layers" id="layers"></div></div>
+        <div><h3>Layers. Click one to draw on it.</h3><div class="layers" id="layers"></div>
+          <div class="rowwrap gap"><button id="addlayer" class="btn">Add layer</button>
+            <button id="duplayer" class="btn">Duplicate</button>
+            <button id="renlayer" class="btn">Rename</button>
+            <button id="clearlayer" class="btn">Clear this frame</button>
+            <button id="dellayer" class="btn">Delete</button></div></div>
+        <div><h3>Colours</h3><div class="rowwrap">
+          <button id="swap" class="btn" title="Change every pixel of one colour, on this layer and frame">Replace a colour</button>
+          <button id="keepink" class="btn" title="Add the drawing colour to the sprite's palette">Add drawing colour to palette</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
           <button id="exportgif" class="btn">Export the animation as GIF</button></div></div>
@@ -130,7 +146,7 @@
       <label>Width in pixels<input id="neww" class="field num" type="number" min="1" max="512" value="32"></label>
       <label>Height in pixels<input id="newh" class="field num" type="number" min="1" max="512" value="32"></label>
     </div>
-    <div class="end"><button class="btn" value="cancel">Cancel</button><button class="btn go" value="ok">Create sprite</button></div>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Create sprite</button></div>
   </form>
 </dialog>
 
@@ -139,7 +155,27 @@
     <h2>Spending limit</h2>
     <p>The studio stops asking Claude for more once this session's estimated cost reaches the limit. It is a guard in the app. The limit you set on the key in the Anthropic console is the one that cannot be bypassed.</p>
     <label>Limit for this session, in US dollars<input id="cap" class="field num" type="number" min="0.25" max="500" step="0.25"></label>
-    <div class="end"><button class="btn" value="cancel">Cancel</button><button class="btn go" value="ok">Set limit</button></div>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Set limit</button></div>
+  </form>
+</dialog>
+
+<dialog id="askdlg">
+  <form method="dialog">
+    <h2 id="asktitle"></h2>
+    <label><span id="asklabel"></span><input id="askvalue" class="field" spellcheck="false"></label>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok" id="askok">OK</button></div>
+  </form>
+</dialog>
+
+<dialog id="swapdlg">
+  <form method="dialog">
+    <h2>Replace a colour</h2>
+    <p>Every pixel of the first colour on this layer and frame becomes the second. Pick the first with the colour picker on the stage before opening this.</p>
+    <div class="pair">
+      <label>This colour<input id="swapfrom" class="field" type="color"></label>
+      <label>Becomes<input id="swapto" class="field" type="color"></label>
+    </div>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Replace colour</button></div>
   </form>
 </dialog>
 
@@ -147,7 +183,12 @@
   <form method="dialog">
     <h2>Keyboard</h2>
     <dl id="keys">
-      <dt>B E G L R I H</dt><dd>Pencil, eraser, fill, line, rectangle, picker, hand</dd>
+      <dt>B E G L R C</dt><dd>Pencil, eraser, fill, line, rectangle, ellipse</dd>
+      <dt>D S I H</dt><dd>Shade, select, picker, hand</dd>
+      <dt>Shift</dt><dd>With shade: lighter instead of darker</dd>
+      <dt>F T P</dt><dd>Filled shapes, dither, pixel-perfect pencil</dd>
+      <dt>Ctrl+C V</dt><dd>Copy the selection, paste it</dd>
+      <dt>Delete, Esc</dt><dd>Erase the selection, drop the selection</dd>
       <dt>Alt</dt><dd>Hold to pick a colour with any tool</dd>
       <dt>Space</dt><dd>Hold to move the view</dd>
       <dt>[ ]</dt><dd>Smaller or larger brush</dd>

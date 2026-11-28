@@ -211,6 +211,14 @@ details.step.think pre { font-family: var(--ui); }
 .layer.on { border-color: var(--lantern); background: #2c2414; }
 .layer small { color: var(--haze); margin-left: auto; }
 .rowwrap { display: flex; gap: 6px; flex-wrap: wrap; }
+.rowwrap.gap { margin-top: 8px; }
+.layer .eye { width: 22px; text-align: center; color: var(--mist); border-radius: 3px; }
+.layer .eye:hover { background: var(--ridge); color: var(--moon); }
+.layer.off span.name { color: var(--haze); text-decoration: line-through; }
+.layer .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.layer .nudge { color: var(--haze); padding: 0 4px; border-radius: 3px; }
+.layer .nudge:hover { background: var(--ridge); color: var(--moon); }
+#rail { overflow-y: auto; }
 #readings { font: 12px/1.5 var(--mono); color: var(--mist); white-space: pre-wrap; overflow-wrap: anywhere;
             background: var(--night); border: 1px solid var(--ridge); border-radius: var(--r-m); padding: 8px 10px;
             max-height: 320px; overflow: auto; margin: 0; }

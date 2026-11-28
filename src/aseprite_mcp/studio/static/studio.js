@@ -50,6 +50,12 @@ const ICONS = {
   picker: [".......##", "......###", ".....###.", "...####..", "...###...", "..#.#....", ".#.#.....", "#.#......", "##......."],
   hand:   ["...#.#...", "..#####..", "..#####.#", "#.######.", "########.", ".#######.", ".######..", "..#####..", "..####..."],
   mirror: ["....#....", "..#.#.#..", ".##.#.##.", "###.#.###", ".##.#.##.", "..#.#.#..", "....#....", "....#....", "....#...."],
+  ellipse: ["..#####..", ".#.....#.", "#.......#", "#.......#", "#.......#", "#.......#", "#.......#", ".#.....#.", "..#####.."],
+  shade:  ["..#####..", ".#..####.", "#...#####", "#...#####", "#...#####", "#...#####", "#...#####", ".#..####.", "..#####.."],
+  select: ["##.##.##.", "#.......#", ".........", "#.......#", "#.......#", ".........", "#.......#", "#.......#", ".##.##.##"],
+  solid:  [".........", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", "........."],
+  dither: ["#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#"],
+  perfect: ["#........", "#........", ".#.......", "..#......", "...##....", ".....#...", "......#..", ".......#.", "........#"],
 };
 function paintIcons() {
   for (const canvas of document.querySelectorAll("canvas[data-icon]")) {
@@ -69,9 +75,10 @@ const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
   buf: null, under: null, version: 0, cache: new Map(), playing: null,
 };
-const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false };
+const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true };
+const sel = { rect: null, clip: null, moving: null };   // the selected area, what was copied, a move in progress
 const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false };
-const drag = { on: false, pan: false, stroke: null, from: null, to: null, px: 0, py: 0 };
+const drag = { on: false, pan: false, stroke: null, before: null, path: null, from: null, to: null, px: 0, py: 0 };
 const view = $("view");
 const vctx = view.getContext("2d");
 
@@ -109,6 +116,7 @@ function showSwatches() {
     const colour = hex(data[i], data[i + 1], data[i + 2], data[i + 3]);
     counts.set(colour, (counts.get(colour) || 0) + 1);
   }
+  doc.used = [...counts.keys()].filter((colour) => colour.length === 7);
   const used = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map((entry) => entry[0]);
   box.append(el("span", "", used.length ? "In this frame" : "Nothing drawn yet"));
   for (const colour of used) box.append(swatch(colour));
@@ -181,10 +189,17 @@ function showInspector(info) {
   for (const [name, value] of rows) facts.append(el("dt", "", name), el("dd", "", value));
   const box = $("layers");
   box.replaceChildren();
-  for (const layer of [...doc.layers].reverse()) {
-    if (layer.isGroup) continue;
-    const row = el("button", "layer" + (layer.name === doc.layer ? " on" : ""), layer.name);
-    row.append(el("small", "", layer.isVisible ? Math.round(layer.opacity / 2.55) + "%" : "hidden"));
+  const drawable = doc.layers.filter((layer) => !layer.isGroup);
+  for (const layer of [...drawable].reverse()) {
+    const row = el("div", "layer" + (layer.name === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
+    const eye = el("span", "eye", layer.isVisible ? "o" : "-");
+    eye.title = layer.isVisible ? "Hide this layer" : "Show this layer";
+    eye.onclick = (event) => { event.stopPropagation(); layerAction({ action: "visible", layer: layer.name, value: !layer.isVisible }); };
+    const up = el("span", "nudge", "^"), down = el("span", "nudge", "v");
+    up.title = "Move up"; down.title = "Move down";
+    up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(drawable.length, layer.stackIndex + 1) }); };
+    down.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.max(1, layer.stackIndex - 1) }); };
+    row.append(eye, el("span", "name", layer.name), el("small", "", Math.round(layer.opacity / 2.55) + "%"), up, down);
     row.onclick = () => { doc.layer = layer.name; showInspector(info); toast("Drawing on " + layer.name); };
     box.append(row);
   }
@@ -192,6 +207,7 @@ function showInspector(info) {
 }
 async function open(file, keep) {
   stopPlaying();
+  if (doc.file !== file) { sel.rect = null; sel.moving = null; }
   const info = await call("/api/sprite?" + new URLSearchParams({ file }));
   if (!info.ok) { toast(info.error, true); return; }
   const same = doc.file === file;
@@ -284,9 +300,18 @@ function draw() {
   vctx.restore();
   if (doc.under) { vctx.globalAlpha = 0.28; vctx.drawImage(doc.under, o.x, o.y, w, h); vctx.globalAlpha = 1; }
   vctx.drawImage(doc.buf, o.x, o.y, w, h);
-  if (drag.on && drag.from && drag.to && (pen.tool === "line" || pen.tool === "rect")) {
+  if (drag.on && drag.from && drag.to && SHAPES.includes(pen.tool)) {
     vctx.fillStyle = pen.ink;
-    for (const [x, y] of shape(drag.from, drag.to)) if (x >= 0 && y >= 0 && x < doc.w && y < doc.h) vctx.fillRect(o.x + x * z, o.y + y * z, z, z);
+    for (const [x, y] of shape(drag.from, drag.to)) if (x >= 0 && y >= 0 && x < doc.w && y < doc.h && allowed(x, y)) vctx.fillRect(o.x + x * z, o.y + y * z, z, z);
+  }
+  let box2 = sel.rect;
+  if (drag.on && pen.tool === "select" && !sel.moving && drag.from && drag.to) box2 = boxOf(drag.from, drag.to);
+  if (sel.moving && sel.rect) {       // the area being carried, shown where it would land
+    const r = sel.rect, m = sel.moving;
+    vctx.globalAlpha = 0.85;
+    vctx.drawImage(doc.buf, r.x, r.y, r.w, r.h, o.x + (r.x + m.dx) * z, o.y + (r.y + m.dy) * z, r.w * z, r.h * z);
+    vctx.globalAlpha = 1;
+    box2 = { x: r.x + m.dx, y: r.y + m.dy, w: r.w, h: r.h };
   }
   if (cam.grid && z >= 6) {
     vctx.strokeStyle = "#0c0f2255"; vctx.lineWidth = 1; vctx.beginPath();
@@ -295,6 +320,13 @@ function draw() {
     vctx.stroke();
   }
   vctx.strokeStyle = "#a595ff66"; vctx.lineWidth = 1; vctx.strokeRect(o.x - 0.5, o.y - 0.5, w + 1, h + 1);
+  if (box2) {
+    vctx.setLineDash([4, 3]);
+    vctx.strokeStyle = "#0c0f22"; vctx.strokeRect(o.x + box2.x * z + 0.5, o.y + box2.y * z + 0.5, box2.w * z - 1, box2.h * z - 1);
+    vctx.lineDashOffset = 3.5;
+    vctx.strokeStyle = "#ffb454"; vctx.strokeRect(o.x + box2.x * z + 0.5, o.y + box2.y * z + 0.5, box2.w * z - 1, box2.h * z - 1);
+    vctx.setLineDash([]); vctx.lineDashOffset = 0;
+  }
   $("zoom").textContent = z * 100 + "%";
 }
 function setZoom(zoom, anchor) {
@@ -348,27 +380,108 @@ function line(a, b) {
   }
   return points;
 }
+const SHAPES = ["line", "rect", "ellipse"];
+function boxOf(a, b) {
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+  return { x, y, w: Math.abs(a.x - b.x) + 1, h: Math.abs(a.y - b.y) + 1 };
+}
 function shape(a, b) {
   if (pen.tool === "line") return line(a, b);
-  const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  const r = boxOf(a, b), x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
+  let inside = () => true;
+  if (pen.tool === "ellipse") {
+    // An ellipse fitted to the box: a pixel is in when its centre is inside the curve.
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rx = r.w / 2, ry = r.h / 2;
+    inside = (x, y) => ((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1;
+  }
   const points = [];
-  for (let x = x0; x <= x1; x++) { points.push([x, y0]); if (y1 !== y0) points.push([x, y1]); }
-  for (let y = y0 + 1; y < y1; y++) { points.push([x0, y]); if (x1 !== x0) points.push([x1, y]); }
+  for (let y = r.y; y <= y1; y++) for (let x = r.x; x <= x1; x++) {
+    if (!inside(x, y)) continue;
+    const edge = x === r.x || x === x1 || y === r.y || y === y1 ||
+                 !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
+    if (pen.solid || edge) points.push([x, y]);
+  }
   return points;
 }
-function plot(x, y, colour) {
+function allowed(x, y) {
+  const r = sel.rect;
+  if (r && (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h)) return false;   // a selection is a mask
+  return !(pen.dither && pen.tool !== "eraser" && pen.tool !== "shade" && (x + y) % 2);
+}
+function pixelAt(x, y) {
+  const p = doc.buf.getContext("2d").getImageData(x, y, 1, 1).data;
+  return p[3] === 0 ? ERASE : hex(p[0], p[1], p[2], p[3]);
+}
+// The next colour darker or lighter than `colour` among the colours the sprite already
+// uses and that sit near it in hue. It never invents a colour, so shading by hand keeps
+// the palette as tight as it was.
+function hsl(colour) {
+  const r = parseInt(colour.slice(1, 3), 16) / 255, g = parseInt(colour.slice(3, 5), 16) / 255, b = parseInt(colour.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2, d = max - min;
+  if (!d) return [0, 0, l];
+  const s = d / (1 - Math.abs(2 * l - 1));
+  const h = max === r ? ((g - b) / d + 6) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return [h * 60, s, l];
+}
+function stepShade(colour, lighter) {
+  const [h, s, l] = hsl(colour);
+  let best = null, gap = Infinity;
+  for (const other of doc.used || []) {
+    if (other === colour) continue;
+    const [h2, s2, l2] = hsl(other);
+    const turn = Math.min(Math.abs(h - h2), 360 - Math.abs(h - h2));
+    if (turn > 50 && s > 0.12 && s2 > 0.12) continue;      // a different material
+    const step = lighter ? l2 - l : l - l2;
+    if (step > 0.004 && step < gap) { gap = step; best = other; }
+  }
+  return best;
+}
+function plot(x, y, colour, force) {
   if (x < 0 || y < 0 || x >= doc.w || y >= doc.h) return;
+  if (!force && !allowed(x, y)) return;
+  const key = x + "," + y;
+  if (drag.before && !drag.before.has(key)) drag.before.set(key, pixelAt(x, y));
   const ctx = doc.buf.getContext("2d");
   ctx.clearRect(x, y, 1, 1);
   if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
   drag.stroke.set(x + "," + y, colour);
 }
+function unplot(x, y) {          // put one pixel of the stroke in progress back as it was
+  const key = x + "," + y, was = drag.before.get(key);
+  if (was === undefined) return;
+  const ctx = doc.buf.getContext("2d");
+  ctx.clearRect(x, y, 1, 1);
+  if (was !== ERASE) { ctx.fillStyle = was; ctx.fillRect(x, y, 1, 1); }
+  drag.stroke.delete(key);
+  drag.before.delete(key);
+}
 function dab(x, y, colour) {
   const half = Math.floor((pen.size - 1) / 2);
   for (let dy = 0; dy < pen.size; dy++) for (let dx = 0; dx < pen.size; dx++) {
     const px = x - half + dx, py = y - half + dy;
-    plot(px, py, colour);
-    if (pen.mirror) plot(doc.w - 1 - px, py, colour);
+    for (const tx of pen.mirror ? [px, doc.w - 1 - px] : [px]) {
+      if (pen.tool !== "shade") { plot(tx, py, colour); continue; }
+      if (tx < 0 || py < 0 || tx >= doc.w || py >= doc.h || drag.stroke.has(tx + "," + py)) continue;
+      const now = pixelAt(tx, py);
+      const next = now === ERASE || now.length !== 7 ? null : stepShade(now, keys.shift);
+      if (next) plot(tx, py, next);
+    }
+  }
+}
+// A pencil line drawn freehand doubles up at corners. When the newest point makes an L
+// with the two before it, the middle one is taken out again.
+function trace(x, y, colour) {
+  const single = pen.perfect && pen.tool === "pencil" && pen.size === 1 && !pen.mirror;
+  dab(x, y, colour);
+  if (!single) return;
+  const path = drag.path;
+  if (path.length && path[path.length - 1][0] === x && path[path.length - 1][1] === y) return;
+  path.push([x, y]);
+  if (path.length < 3) return;
+  const [ax, ay] = path[path.length - 3], [bx, by] = path[path.length - 2];
+  if (Math.abs(x - ax) === 1 && Math.abs(y - ay) === 1 && (bx === ax || by === ay) && (bx === x || by === y)) {
+    unplot(bx, by);
+    path.splice(path.length - 2, 1);
   }
 }
 function flood(start, colour) {
@@ -430,10 +543,18 @@ view.addEventListener("pointerdown", (event) => {
   const point = spot(event);
   if (pen.tool === "picker" || event.altKey) { pick(point); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
-  drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.from = point; drag.to = point;
+  drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.before = new Map(); drag.path = [];
+  drag.from = point; drag.to = point;
+  if (pen.tool === "select") {
+    const r = sel.rect;
+    sel.moving = r && point.x >= r.x && point.y >= r.y && point.x < r.x + r.w && point.y < r.y + r.h ? { dx: 0, dy: 0 } : null;
+    if (!sel.moving) sel.rect = null;
+    draw();
+    return;
+  }
   const colour = pen.tool === "eraser" ? ERASE : pen.ink;
   if (pen.tool === "fill") flood(point, colour);
-  else if (pen.tool === "pencil" || pen.tool === "eraser") dab(point.x, point.y, colour);
+  else if (FREEHAND.includes(pen.tool)) trace(point.x, point.y, colour);
   draw();
 });
 view.addEventListener("pointermove", (event) => {
@@ -446,9 +567,10 @@ view.addEventListener("pointermove", (event) => {
   } else $("where").textContent = "x -, y -";
   if (!drag.on) return;
   if (drag.pan) { cam.x += event.clientX - drag.px; cam.y += event.clientY - drag.py; drag.px = event.clientX; drag.py = event.clientY; draw(); return; }
-  if (pen.tool === "pencil" || pen.tool === "eraser") {
+  if (sel.moving) { sel.moving.dx = point.x - drag.from.x; sel.moving.dy = point.y - drag.from.y; }
+  else if (FREEHAND.includes(pen.tool)) {
     const colour = pen.tool === "eraser" ? ERASE : pen.ink;
-    for (const [x, y] of line(drag.to, point)) dab(x, y, colour);
+    for (const [x, y] of line(drag.to, point).slice(1)) trace(x, y, colour);
   }
   drag.to = point;
   draw();
@@ -458,11 +580,84 @@ function endStroke() {
   drag.on = false;
   view.style.cursor = "";
   if (drag.pan) { drag.pan = false; return; }
-  if (pen.tool === "line" || pen.tool === "rect") for (const [x, y] of shape(drag.from, drag.to)) dab(x, y, pen.ink);
+  if (pen.tool === "select") {
+    const from = drag.from, to = drag.to, moving = sel.moving;
+    drag.stroke = null; drag.before = null; drag.from = null; drag.to = null; sel.moving = null;
+    if (moving) { if (moving.dx || moving.dy) moveSelection(moving.dx, moving.dy); else draw(); return; }
+    const r = boxOf(from, to);
+    const x0 = Math.max(0, r.x), y0 = Math.max(0, r.y), x1 = Math.min(doc.w, r.x + r.w), y1 = Math.min(doc.h, r.y + r.h);
+    sel.rect = (r.w > 1 || r.h > 1) && x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+    draw();
+    return;
+  }
+  if (SHAPES.includes(pen.tool)) for (const [x, y] of shape(drag.from, drag.to)) dab(x, y, pen.ink);
   const stroke = drag.stroke;
-  drag.stroke = null; drag.from = null; drag.to = null;
+  drag.stroke = null; drag.before = null; drag.from = null; drag.to = null;
   draw();
   commit(stroke);
+}
+
+// ---- the selection ---------------------------------------------------------------------
+// What is selected is the active layer's own pixels inside the box, read from the file,
+// so moving a shape does not drag along what other layers show through it.
+async function liftSelection() {
+  const r = sel.rect;
+  const query = new URLSearchParams({ file: doc.file, frame: String(doc.frame), layer: doc.layer, x: String(r.x), y: String(r.y), w: String(r.w), h: String(r.h) });
+  const got = await call("/api/pixels?" + query);
+  if (!got.ok) { toast(got.error, true); return null; }
+  return got.rows;
+}
+function sendPixels(pixels) {
+  if (!pixels.size) return;
+  drag.stroke = pixels;
+  const ctx = doc.buf.getContext("2d");
+  for (const [key, colour] of pixels) {
+    const [x, y] = key.split(",").map(Number);
+    ctx.clearRect(x, y, 1, 1);
+    if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
+  }
+  drag.stroke = null;
+  draw();
+  commit(pixels);
+}
+function placed(rows, x0, y0, into) {
+  rows.forEach((row, dy) => row.forEach((colour, dx) => {
+    const x = x0 + dx, y = y0 + dy;
+    if (colour.endsWith("00") && colour.length === 9) return;
+    if (x >= 0 && y >= 0 && x < doc.w && y < doc.h) into.set(x + "," + y, colour.endsWith("ff") ? colour.slice(0, 7) : colour);
+  }));
+  return into;
+}
+async function moveSelection(dx, dy) {
+  if (!canEdit()) { draw(); return; }
+  const r = sel.rect, rows = await liftSelection();
+  if (!rows) { draw(); return; }
+  const pixels = new Map();
+  rows.forEach((row, y) => row.forEach((colour, x) => { if (!(colour.endsWith("00") && colour.length === 9)) pixels.set((r.x + x) + "," + (r.y + y), ERASE); }));
+  placed(rows, r.x + dx, r.y + dy, pixels);
+  sel.rect = { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h };
+  sendPixels(pixels);
+}
+function eraseSelection() {
+  if (!sel.rect || !canEdit()) return;
+  const r = sel.rect, pixels = new Map();
+  for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) pixels.set(x + "," + y, ERASE);
+  sendPixels(pixels);
+}
+async function copySelection() {
+  if (!sel.rect) return;
+  const rows = await liftSelection();
+  if (rows) { sel.clip = { rows, x: sel.rect.x, y: sel.rect.y }; toast("Copied"); }
+}
+function pasteSelection() {
+  if (!sel.clip || !canEdit()) return;
+  const clip = sel.clip, at = sel.rect || clip;
+  const keep = sel.rect;
+  sel.rect = null;                                // a paste is not masked by the old selection
+  sendPixels(placed(clip.rows, at.x, at.y, new Map()));
+  sel.rect = { x: at.x, y: at.y, w: clip.rows[0].length, h: clip.rows.length };
+  if (!keep) setTool("select");
+  draw();
 }
 view.addEventListener("pointerup", endStroke);
 view.addEventListener("pointercancel", endStroke);
@@ -473,11 +668,15 @@ view.addEventListener("wheel", (event) => {
 }, { passive: false });
 new ResizeObserver(draw).observe($("stage"));
 
-const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Line", rect: "Rectangle", picker: "Colour picker", hand: "Move the view" };
+const FREEHAND = ["pencil", "eraser", "shade"];
+const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Line", rect: "Rectangle", ellipse: "Ellipse",
+                     shade: "Shade (Shift for lighter)", select: "Select", picker: "Colour picker", hand: "Move the view" };
 function setTool(tool) {
   pen.tool = tool;
   for (const button of document.querySelectorAll(".tool[data-tool]")) button.classList.toggle("on", button.dataset.tool === tool);
-  $("toolname").textContent = TOOL_NAMES[tool] + (pen.mirror ? ", mirrored" : "");
+  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect]]) $(id).classList.toggle("on", on);
+  const extras = [pen.mirror && "mirrored", pen.solid && "filled", pen.dither && "dithered"].filter(Boolean);
+  $("toolname").textContent = TOOL_NAMES[tool] + (extras.length ? ", " + extras.join(", ") : "");
   view.style.cursor = tool === "hand" ? "grab" : "crosshair";
   paintIcons();
 }
@@ -703,7 +902,20 @@ async function setting(change) {
 }
 
 // ---- wiring ----------------------------------------------------------------------------
-const keys = { space: false };
+const keys = { space: false, shift: false };
+function ask(title, label, value, numeric) {
+  return new Promise((resolve) => {
+    $("asktitle").textContent = title; $("asklabel").textContent = label;
+    $("askvalue").type = numeric ? "number" : "text"; $("askvalue").value = value;
+    $("askdlg").onclose = () => resolve($("askdlg").returnValue === "ok" ? $("askvalue").value.trim() : null);
+    $("askdlg").showModal();
+    $("askvalue").select();
+  });
+}
+async function layerAction(change, done) {
+  if (!doc.file) return;
+  if (await manual("/api/layer", Object.assign({ file: doc.file, frame: doc.frame }, change), done)) await open(doc.file, true);
+}
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
   await saving;
@@ -738,7 +950,31 @@ $("refresh").onclick = () => loadFiles();
 $("find").oninput = showFiles;
 $("reset").onclick = async () => { const done = await call("/api/reset", {}); if (done.ok) await replay(); else toast(done.error, true); };
 for (const button of document.querySelectorAll(".tool[data-tool]")) button.onclick = () => setTool(button.dataset.tool);
-$("mirror").onclick = () => { pen.mirror = !pen.mirror; $("mirror").classList.toggle("on", pen.mirror); setTool(pen.tool); };
+$("mirror").onclick = () => { pen.mirror = !pen.mirror; setTool(pen.tool); };
+$("solid").onclick = () => { pen.solid = !pen.solid; setTool(pen.tool); };
+$("dither").onclick = () => { pen.dither = !pen.dither; setTool(pen.tool); };
+$("perfect").onclick = () => { pen.perfect = !pen.perfect; setTool(pen.tool); };
+$("addlayer").onclick = async () => { const name = await ask("Add a layer", "Layer name", "Layer " + (doc.layers.length + 1)); if (name) { await layerAction({ action: "add", name }, "Layer added"); } };
+$("duplayer").onclick = () => doc.layer && layerAction({ action: "duplicate", layer: doc.layer }, "Layer duplicated");
+$("renlayer").onclick = async () => { if (!doc.layer) return; const name = await ask("Rename the layer", "New name", doc.layer); if (name && name !== doc.layer) { const was = doc.layer; doc.layer = name; await layerAction({ action: "rename", layer: was, name }); } };
+$("clearlayer").onclick = () => doc.layer && layerAction({ action: "clear", layer: doc.layer }, "Layer cleared on this frame");
+$("dellayer").onclick = () => { if (doc.layer && window.confirm("Delete the layer " + doc.layer + "? Undo brings it back.")) layerAction({ action: "remove", layer: doc.layer }, "Layer deleted"); };
+$("timeframe").onclick = async () => {
+  if (!doc.file) return;
+  const ms = await ask("Frame timing", "How long frame " + doc.frame + " is shown, in milliseconds", Math.round(doc.frames[doc.frame - 1].duration * 1000), true);
+  if (ms && await manual("/api/frame", { file: doc.file, action: "duration", frame: doc.frame, value: Number(ms) }, "Timing set")) await open(doc.file, true);
+};
+$("delframe").onclick = async () => {
+  if (!doc.file || doc.frames.length < 2) { toast("A sprite keeps at least one frame."); return; }
+  if (await manual("/api/frame", { file: doc.file, action: "remove", frame: doc.frame }, "Frame deleted")) { doc.frame = Math.max(1, doc.frame - 1); await open(doc.file, true); }
+};
+$("swap").onclick = () => { if (!doc.file) return; $("swapfrom").value = pen.ink; $("swapto").value = pen.last; $("swapdlg").showModal(); };
+$("swapdlg").onclose = async () => {
+  if ($("swapdlg").returnValue !== "ok" || !doc.file) return;
+  const change = { file: doc.file, frame: doc.frame, layer: doc.layer, action: "replace", from: $("swapfrom").value, to: $("swapto").value };
+  if (await manual("/api/colour", change, "Colour replaced")) await open(doc.file, true);
+};
+$("keepink").onclick = async () => { if (doc.file && await manual("/api/colour", { file: doc.file, action: "add", to: pen.ink }, "Added to the palette")) await open(doc.file, true); };
 $("inkpick").oninput = (event) => setInk(event.target.value);
 $("size").onchange = (event) => { pen.size = clamp(Number(event.target.value) || 1, 1, 8); event.target.value = pen.size; };
 $("grid").onclick = () => { cam.grid = !cam.grid; $("grid").classList.toggle("on", cam.grid); draw(); };
@@ -751,6 +987,7 @@ $("play").onclick = play;
 $("model").onchange = (event) => setting({ model: event.target.value });
 $("effort").onchange = (event) => setting({ effort: event.target.value });
 $("help").onclick = () => $("helpdlg").showModal();
+for (const button of document.querySelectorAll("dialog .cancel")) button.onclick = () => button.closest("dialog").close("cancel");
 $("spend").onclick = () => { $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5; $("capdlg").showModal(); };
 $("capdlg").onclose = () => { if ($("capdlg").returnValue === "ok") setting({ spend_cap: Number($("cap").value) }); };
 $("newsprite").onclick = () => $("newdlg").showModal();
@@ -796,15 +1033,23 @@ $("forget").onclick = async () => {
 window.addEventListener("keydown", (event) => {
   if (typing(event)) return;
   if (event.key === " ") { keys.space = true; view.style.cursor = "grab"; event.preventDefault(); return; }
+  if (event.key === "Shift") { keys.shift = true; return; }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") { event.preventDefault(); if (!app.busy) undo(); return; }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") { event.preventDefault(); copySelection(); return; }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") { event.preventDefault(); pasteSelection(); return; }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
-  const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", i: "picker", h: "hand" };
+  if (event.key === "Delete" || event.key === "Backspace") { eraseSelection(); return; }
+  if (event.key === "Escape") { sel.rect = null; draw(); return; }
+  const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", c: "ellipse", d: "shade", s: "select", i: "picker", h: "hand" };
   const key = event.key.toLowerCase();
   if (tools[key]) setTool(tools[key]);
   else if (key === "[") { pen.size = clamp(pen.size - 1, 1, 8); $("size").value = pen.size; }
   else if (key === "]") { pen.size = clamp(pen.size + 1, 1, 8); $("size").value = pen.size; }
   else if (key === "x") setInk(pen.last);
   else if (key === "m") $("mirror").click();
+  else if (key === "f") $("solid").click();
+  else if (key === "t") $("dither").click();
+  else if (key === "p") $("perfect").click();
   else if (key === "+" || key === "=") stepZoom(1);
   else if (key === "-") stepZoom(-1);
   else if (key === "0") fit();
@@ -816,7 +1061,10 @@ window.addEventListener("keydown", (event) => {
   else if (key === "v") $("check").click();
   else if (key === "?") $("help").click();
 });
-window.addEventListener("keyup", (event) => { if (event.key === " ") { keys.space = false; setTool(pen.tool); } });
+window.addEventListener("keyup", (event) => {
+  if (event.key === " ") { keys.space = false; setTool(pen.tool); }
+  if (event.key === "Shift") keys.shift = false;
+});
 
 async function signIn() {
   const ticket = new URLSearchParams(location.search).get("t");
