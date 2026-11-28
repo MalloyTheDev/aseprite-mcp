@@ -86,6 +86,7 @@
       <button class="tab on" data-pane="talk">Conversation</button>
       <button class="tab" data-pane="inspect">Inspect</button>
       <span class="grow"></span>
+      <button id="styleopen" class="btn quiet" title="Notes Claude follows for every drawing in this workspace">Style</button>
       <button id="reset" class="btn quiet" title="Start a new conversation. Files stay as they are.">New chat</button>
     </div>
     <div id="talk" class="pane">
@@ -98,8 +99,15 @@
         <small id="keynote"></small>
       </div>
       <form id="composer">
-        <textarea id="input" class="field" placeholder="Describe what to draw or change"></textarea>
-        <div class="row"><span>Enter sends. Shift+Enter adds a line.</span>
+        <div id="chips" hidden></div>
+        <textarea id="input" class="field" placeholder="Describe what to draw or change. Paste or drop a picture to use it as a reference."></textarea>
+        <div class="row">
+          <button type="button" id="attach" class="btn quiet" title="Attach a reference image for Claude to look at">Attach image</button>
+          <input type="file" id="attachfile" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden>
+          <select id="review" class="field" title="After Claude draws, the studio shows it the result and asks it to look again as a critic. Each pass costs one more round.">
+            <option value="0">No review</option><option value="1">Review once</option>
+            <option value="2">Review twice</option><option value="3">Review three times</option></select>
+          <span></span>
           <button type="button" id="stop" class="btn stop" hidden>Stop</button>
           <button type="submit" id="send" class="btn go">Send</button></div>
       </form>
@@ -156,6 +164,16 @@
     <p>The studio stops asking Claude for more once this session's estimated cost reaches the limit. It is a guard in the app. The limit you set on the key in the Anthropic console is the one that cannot be bypassed.</p>
     <label>Limit for this session, in US dollars<input id="cap" class="field num" type="number" min="0.25" max="500" step="0.25"></label>
     <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Set limit</button></div>
+  </form>
+</dialog>
+
+<dialog id="styledlg">
+  <form method="dialog">
+    <h2>House style</h2>
+    <p>Notes Claude is given at the start of every conversation in this workspace: palette, outline, light, size, mood. They are kept in studio-style.txt beside your sprites.</p>
+    <div class="rowwrap" id="presets"></div>
+    <label><textarea id="styletext" class="field" rows="8" maxlength="4000" spellcheck="false"></textarea></label>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Save style</button></div>
   </form>
 </dialog>
 

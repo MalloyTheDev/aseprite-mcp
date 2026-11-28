@@ -126,6 +126,24 @@ The editor covers drawing, shading and arranging a small sprite. It has no free-
 magic-wand selection, no rotation or scaling, no tilemaps and no tag editing; Aseprite is
 still the editor for those, and it opens the same files.
 
+### Getting better drawings from Claude
+
+- **Attach a reference.** Use **Attach image**, or paste or drop a picture on the message
+  box. Claude sees it with your next message, and a clean copy is saved in the
+  workspace under `references/`, so it can also be imported or traced. The picture is
+  decoded and written out again as a PNG before it is saved or sent, so nothing but the
+  picture goes anywhere.
+- **Review passes.** After a turn that drew something, the studio shows Claude its own
+  sprite in colour, in value and as a silhouette, with its measurements, and asks it to
+  look again as a critic and fix what is wrong. The picker under the message box sets
+  how many times: once by default, up to three, or not at all. A second pass only
+  happens if the first one changed the drawing. Each pass is one more round of requests,
+  so it costs more and usually draws better.
+- **House style.** **Style** opens notes that Claude is given at the start of every
+  conversation in the workspace: palette, outline, light, mood. Four presets are there
+  to start from. The notes are kept in `studio-style.txt` beside your sprites, so they
+  travel with the project.
+
 ### Stop, undo, new chat
 
 **Stop** ends a turn at the next safe point: a tool that has started is allowed to
@@ -203,6 +221,7 @@ Built and tested:
 
 - the app window, with a browser fallback;
 - hand editing on the stage: drawing, shapes, shading, selections, layers and frames;
+- reference images, review passes and house style notes;
 - key entry, stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
@@ -217,7 +236,6 @@ Not built yet:
 - **Keeping a conversation.** It lives in memory. Closing the studio ends it, and so
   does the undo history. The sprite files are on disk and stay.
 - **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps, tags.
-- **Attaching a reference image** from the window. Put it in the workspace and name it.
 - **More than one conversation at once.** One studio, one conversation, one person.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are

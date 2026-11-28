@@ -116,6 +116,8 @@ class _Recorder(Checkpoints):
 
 
 def _session(tmp_path, *replies, tools=None, **options):
+    # Review passes add requests of their own, so they are off unless a test is about them.
+    options.setdefault("review_passes", 0)
     claude = _Claude(*replies)
     session = Session(lambda: claude, tools=tools or _Tools(), checkpoints=_Recorder(tmp_path), **options)
     return session, claude
@@ -550,6 +552,126 @@ def test_a_change_made_by_hand_is_an_undo_step_and_the_model_hears_of_it_once(tm
     assert first.endswith("what do you think?") and first.count("by hand") == 1
     _run(session, "and now?")
     assert claude.requests[1]["messages"][-1]["content"] == "and now?"
+
+
+# --- looking again, references and style ----------------------------------------------
+
+
+def test_after_drawing_the_model_is_shown_its_sprite_and_asked_to_look_again(tmp_path):
+    session, claude = _session(
+        tmp_path,
+        _reply(_use("a", "paint", filename="hero.aseprite"), stop="tool_use"),
+        _reply(_text("Drawn.")),
+        _reply(_text("It holds up.")),
+        review_passes=2,
+    )
+
+    reason, events = _run(session)
+
+    assert reason == "end" and len(claude.requests) == 3
+    review = claude.requests[2]["messages"][-1]
+    assert review["role"] == "user"
+    words = review["content"][-1]["text"]
+    assert "Review pass 1 of 2 for hero.aseprite" in words and "assess_sprite ok" in words
+    assert ("render_preview", {"filename": "hero.aseprite", "views": ["color", "value", "silhouette"]}) \
+        in session._tools.calls
+    assert [e["text"] for e in events if e["type"] == "review"] == [
+        "Review pass 1: Claude is looking over hero.aseprite."]
+    assert _answered(session.messages)
+
+
+def test_a_second_look_happens_only_if_the_first_one_changed_the_drawing(tmp_path):
+    session, claude = _session(
+        tmp_path,
+        _reply(_use("a", "paint", filename="hero.aseprite"), stop="tool_use"),
+        _reply(_text("Drawn.")),
+        _reply(_use("b", "paint", filename="hero.aseprite"), stop="tool_use"),
+        _reply(_text("Fixed the arm.")),
+        _reply(_text("Now it holds up.")),
+        review_passes=3,
+    )
+
+    reason, events = _run(session)
+
+    assert reason == "end" and len(claude.requests) == 5
+    assert len([e for e in events if e["type"] == "review"]) == 2, "a third pass had nothing new to look at"
+
+
+@pytest.mark.parametrize("first", [
+    _reply(_text("Just talking.")),
+    _reply(_use("a", "look", filename="hero.aseprite"), stop="tool_use"),
+    _reply(_use("a", "paint", filename="notes.png"), stop="tool_use"),
+])
+def test_a_turn_that_drew_no_sprite_is_not_reviewed(tmp_path, first):
+    replies = [first] if first.stop_reason == "end_turn" else [first, _reply(_text("Done."))]
+    session, claude = _session(tmp_path, *replies, review_passes=2)
+
+    assert _run(session)[0] == "end"
+    assert len(claude.requests) == len(replies)
+
+
+def test_a_reference_image_goes_with_the_next_message_once(tmp_path):
+    session, claude = _session(tmp_path, _reply(_text("I see a fox.")), _reply(_text("Yes.")))
+    session.attach({"name": "fox.png", "path": "references/fox.png", "width": 64, "height": 48,
+                    "media_type": "image/png", "data": "QUJD"})
+    assert session.attached == [{"name": "fox.png", "path": "references/fox.png"}]
+
+    _, events = _run(session, "draw this")
+    _run(session, "and again")
+
+    first = claude.requests[0]["messages"][0]["content"]
+    source = {"type": "base64", "media_type": "image/png", "data": "QUJD"}
+    assert first[0] == {"type": "image", "source": source}
+    assert "references/fox.png (64 x 48 px)" in first[1]["text"] and first[1]["text"].endswith("draw this")
+    assert events[0]["images"] == [{"media_type": "image/png", "data": "QUJD"}]
+    assert claude.requests[1]["messages"][-1]["content"] == "and again"
+    assert session.attached == []
+
+
+def test_a_failed_request_keeps_the_reference_and_the_style_for_the_retry(tmp_path):
+    session, claude = _session(tmp_path, ConnectionError("no route"), _reply(_text("Now I see it.")))
+    session.set_style("Four greens only.")
+    session.attach({"name": "fox.png", "path": "references/fox.png", "width": 64, "height": 48,
+                    "media_type": "image/png", "data": "QUJD"})
+
+    assert _run(session, "draw this")[0] == "error"
+    assert session.attached == [{"name": "fox.png", "path": "references/fox.png"}]
+    assert _run(session, "draw this")[0] == "end"
+
+    sent = claude.requests[1]["messages"][0]["content"]
+    assert sent[0]["type"] == "image" and "Four greens only." in sent[1]["text"]
+
+
+def test_the_house_style_is_given_once_a_conversation_and_again_when_it_changes(tmp_path):
+    session, claude = _session(tmp_path, *[_reply(_text("Ok.")) for _ in range(4)])
+    session.set_style("  At most 16 colours.  ")
+
+    _run(session, "one")
+    _run(session, "two")
+    session.set_style("At most 8 colours.")
+    _run(session, "three")
+    session.reset()
+    _run(session, "four")
+
+    said = [request["messages"][-1]["content"] for request in claude.requests]
+    assert said[0].startswith("[studio] House style for this project.") and "At most 16 colours." in said[0]
+    assert said[1] == "two"
+    assert "At most 8 colours." in said[2] and "16 colours" not in said[2]
+    assert "At most 8 colours." in said[3], "a new conversation is told again"
+    with pytest.raises(ValueError):
+        session.set_style("x" * 5000)
+
+
+def test_only_so_many_references_can_wait_and_one_can_be_taken_back(tmp_path):
+    session, _ = _session(tmp_path)
+    picture = {"name": "a.png", "width": 1, "height": 1, "media_type": "image/png", "data": "QUJD"}
+    for number in range(agent.MAX_ATTACHMENTS):
+        session.attach({**picture, "path": f"references/{number}.png"})
+
+    with pytest.raises(ValueError, match="up to"):
+        session.attach({**picture, "path": "references/one-too-many.png"})
+    session.detach("references/0.png")
+    assert len(session.attached) == agent.MAX_ATTACHMENTS - 1
 
 
 # --- undo -----------------------------------------------------------------------------
@@ -1079,6 +1201,99 @@ def test_a_selection_is_read_from_the_layer_in_bands_and_has_a_size_limit(studio
     assert len(rows) == 90 and [row[0] for row in rows] == [f"#{n:06x}ff" for n in range(10, 100)]
     assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=1000&h=1000")[0] == 400
     assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=0&h=5")[0] == 400
+
+
+def _png(width=6, height=4, colour=(200, 40, 60, 255)):
+    import io
+
+    from PIL import Image
+
+    packed = io.BytesIO()
+    Image.new("RGBA", (width, height), colour).save(packed, "PNG")
+    return packed.getvalue()
+
+
+def test_an_uploaded_reference_is_cleaned_saved_and_queued(studio):
+    import base64
+    import io
+
+    from PIL import Image
+
+    session, server = studio
+    dirty = _png() + b"TRAILING BYTES THAT ARE NOT PART OF THE PICTURE"
+    body = {"name": "../../My Fox (final).PNG", "data": base64.b64encode(dirty).decode()}
+
+    status = _http(server, "/api/reference", body=body)[0]
+    again = _http(server, "/api/reference", body=body)
+
+    assert status == 200
+    queued = json.loads(again[1])["attached"]
+    assert [item["path"] for item in queued] == ["references/My_Fox_final.png",
+                                                 "references/My_Fox_final_2.png"]
+    saved = config.workspace() / "references" / "My_Fox_final.png"
+    assert b"TRAILING" not in saved.read_bytes(), "what is saved is the picture decoded and written out again"
+    with Image.open(saved) as picture:
+        assert picture.size == (6, 4)
+    held = session._attached[0]
+    with Image.open(io.BytesIO(base64.b64decode(held["data"]))) as shown:
+        assert shown.format == "PNG" and (held["width"], held["height"]) == (6, 4)
+    state = json.loads(_http(server, "/api/state")[1])
+    assert state["attached"] == queued and "data" not in json.dumps(state["attached"])
+
+    removed = _http(server, "/api/reference/remove", body={"path": "references/My_Fox_final.png"})
+    assert [item["path"] for item in json.loads(removed[1])["attached"]] == ["references/My_Fox_final_2.png"]
+    for name in ("My_Fox_final.png", "My_Fox_final_2.png"):
+        (config.workspace() / "references" / name).unlink()
+
+
+@pytest.mark.parametrize("data, why", [
+    ("", "no image"),
+    ("not base64 at all!", "did not arrive intact"),
+    ("aGVsbG8gd29ybGQ=", "not an image"),
+])
+def test_something_that_is_not_a_picture_is_refused_and_nothing_is_saved(studio, data, why):
+    session, server = studio
+
+    status, reply, _ = _http(server, "/api/reference", body={"name": "x.png", "data": data})
+
+    assert status == 400 and why in json.loads(reply)["error"]
+    assert session.attached == []
+
+
+def test_a_picture_too_large_to_be_a_reference_is_refused_before_it_is_decoded(studio, monkeypatch):
+    import base64
+
+    session, server = studio
+    monkeypatch.setattr(web, "MAX_REFERENCE_PIXELS", 20)
+
+    status, reply, _ = _http(server, "/api/reference",
+                             body={"name": "big.png", "data": base64.b64encode(_png(6, 4)).decode()})
+
+    assert status == 400 and "too large" in json.loads(reply)["error"] and session.attached == []
+
+
+def test_style_notes_are_kept_in_the_workspace_and_read_back_at_start(studio, tmp_path):
+    _, server = studio
+    kept = config.workspace() / "studio-style.txt"
+
+    assert _http(server, "/api/style", body={"text": "Light from the top left."})[0] == 200
+    assert kept.read_text(encoding="utf-8") == "Light from the top left."
+    assert json.loads(_http(server, "/api/state")[1])["style"] == "Light from the top left."
+
+    fresh, _ = _session(tmp_path)
+    other = make_server(fresh, keys=_Keys())
+    assert fresh.style == "Light from the top left."
+    other.server_close()
+    assert _http(server, "/api/style", body={"text": "x" * 5000})[0] == 400
+    kept.unlink()
+
+
+def test_the_review_setting_changes_through_the_page(studio):
+    session, server = studio
+
+    assert _http(server, "/api/settings", body={"review_passes": 2})[0] == 200
+    assert session.review_passes == 2
+    assert _http(server, "/api/settings", body={"review_passes": 9})[0] == 400
 
 
 def test_an_export_never_takes_a_name_that_is_in_use():

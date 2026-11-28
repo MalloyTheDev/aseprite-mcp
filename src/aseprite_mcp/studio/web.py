@@ -27,8 +27,11 @@ framework would be a new runtime dependency for a handful of routes.
 from __future__ import annotations
 
 import base64
+import binascii
+import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -49,6 +52,13 @@ from .keys import KeyStore, looks_like_key, redact
 
 HOST = "127.0.0.1"
 _MAX_BODY = 2_000_000
+# A reference image arrives as base64 inside JSON, so its request is allowed to be larger.
+_MAX_IMAGE_BODY = 12_000_000
+MAX_REFERENCE_BYTES = 8_000_000
+MAX_REFERENCE_PIXELS = 16_777_216
+_REFERENCE_EDGE_KEPT = 2048      # the copy saved to the workspace
+_REFERENCE_EDGE_SHOWN = 1024     # the copy the model is shown
+_STYLE_FILE = "studio-style.txt"
 _VIEWS = ("color", "value", "silhouette", "actual")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
 MAX_EDIT_PIXELS = 20_000
@@ -188,6 +198,67 @@ class _Previews:
             while len(self._kept) > _PREVIEWS_KEPT:
                 self._kept.popitem(last=False)
         return data
+
+
+def _reference(payload: dict[str, Any]) -> dict[str, Any]:
+    """Check an uploaded picture, save a clean copy in the workspace, and describe it.
+
+    The bytes are decoded and written out again as PNG, so what lands in the workspace
+    and what the model is sent is a picture and nothing else: no metadata, no trailing
+    data, no file that merely claims an image extension.
+    """
+    from PIL import Image
+
+    name = payload.get("name") if isinstance(payload.get("name"), str) else "reference"
+    data = payload.get("data")
+    if not isinstance(data, str) or not data:
+        raise Refused("There is no image in that.")
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        raise Refused("That image did not arrive intact.") from None
+    if len(raw) > MAX_REFERENCE_BYTES:
+        raise Refused(f"A reference image can be up to {MAX_REFERENCE_BYTES // 1_000_000} MB.")
+    try:
+        with Image.open(io.BytesIO(raw)) as picture:
+            if picture.format not in ("PNG", "JPEG", "GIF", "WEBP", "BMP"):
+                raise Refused("A reference image has to be a PNG, JPEG, GIF, WebP or BMP.")
+            if picture.width * picture.height > MAX_REFERENCE_PIXELS:
+                raise Refused("That image is too large to use as a reference.")
+            picture.seek(0)
+            clean = picture.convert("RGBA")
+    except Refused:
+        raise
+    except Exception:
+        raise Refused("That file is not an image the studio can read.") from None
+
+    clean.thumbnail((_REFERENCE_EDGE_KEPT, _REFERENCE_EDGE_KEPT))
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(name).stem).strip("_")[:40] or "reference"
+    path = None
+    for number in range(1, 1000):
+        candidate = f"references/{stem}{'' if number == 1 else f'_{number}'}.png"
+        if not resolve_path(candidate).exists():
+            path = candidate
+            break
+    if path is None:
+        raise Refused("references/ already holds a thousand images with that name.")
+    target = resolve_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    clean.save(target, "PNG")
+
+    shown = clean.copy()
+    shown.thumbnail((_REFERENCE_EDGE_SHOWN, _REFERENCE_EDGE_SHOWN))
+    packed = io.BytesIO()
+    shown.save(packed, "PNG")
+    return {"name": Path(name).name[:80], "path": path, "width": clean.width, "height": clean.height,
+            "media_type": "image/png", "data": base64.b64encode(packed.getvalue()).decode("ascii")}
+
+
+def _read_style() -> str:
+    try:
+        return resolve_path(_STYLE_FILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def _aseprite_status() -> dict[str, Any]:
@@ -365,6 +436,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
     """A server for `session` on a free loopback port (`port` is for the tests)."""
     keys = keys or KeyStore()
     previews = _Previews()
+    # A style file somebody made too long by hand is ignored, not fatal.
+    with contextlib.suppress(ValueError):
+        session.set_style(_read_style())
     document = page()
     policy = content_security_policy(document)
     # The ticket opens one page once; the session token is what that page then uses.
@@ -419,6 +493,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "models": list(MODELS),
                 "efforts": list(EFFORTS),
                 "spend_cap": session.spend_cap,
+                "review_passes": session.review_passes,
+                "attached": session.attached,
+                "style": session.style,
                 "workspace": str(config.workspace()),
                 # Where the key is, never the key.
                 "key": {"source": keys.source(), "can_store": keys.can_store()},
@@ -468,7 +545,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
 
         # -- POST --------------------------------------------------------------------
 
-        def _body(self) -> dict[str, Any] | None:
+        def _body(self, limit: int = _MAX_BODY) -> dict[str, Any] | None:
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 self._refuse(415, "Send JSON.")
                 return None
@@ -476,9 +553,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 length = -1
-            if not 0 <= length <= _MAX_BODY:
-                self._refuse(413 if length > _MAX_BODY else 400, "That request is not a size the "
-                                                                 "studio accepts.")
+            if not 0 <= length <= limit:
+                self._refuse(413 if length > limit else 400, "That request is not a size the "
+                                                             "studio accepts.")
                 return None
             try:
                 payload = json.loads(self.rfile.read(length) or b"{}")
@@ -495,7 +572,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
             if not self._host_ok():
                 self._refuse(403, "This studio answers only on its own loopback address.")
                 return
-            payload = self._body()
+            payload = self._body(_MAX_IMAGE_BODY if url.path == "/api/reference" else _MAX_BODY)
             if payload is None:
                 return
             if url.path == "/api/session":
@@ -534,6 +611,26 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._json(200, {"ok": True})
             elif path == "/api/settings":
                 self._settings(payload)
+            elif path == "/api/reference":
+                picture = _reference(payload)
+                try:
+                    session.attach(picture)
+                except ValueError as exc:
+                    raise Refused(str(exc)) from None
+                self._json(200, {"attached": session.attached})
+            elif path == "/api/reference/remove":
+                session.detach(_text(payload, "path"))
+                self._json(200, {"attached": session.attached})
+            elif path == "/api/style":
+                text = payload.get("text")
+                if not isinstance(text, str):
+                    raise Refused("text is missing.")
+                try:
+                    session.set_style(text)
+                except ValueError as exc:
+                    raise Refused(str(exc)) from None
+                resolve_path(_STYLE_FILE).write_text(session.style, encoding="utf-8")
+                self._json(200, {"style": session.style})
             elif path == "/api/key":
                 self._key(payload)
             elif path == "/api/key/forget":
@@ -570,7 +667,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
         def _settings(self, payload: dict[str, Any]) -> None:
             try:
                 session.configure(model=payload.get("model"), effort=payload.get("effort"),
-                                  spend_cap=payload.get("spend_cap"))
+                                  spend_cap=payload.get("spend_cap"),
+                                  review_passes=payload.get("review_passes"))
             except ValueError as exc:
                 raise Refused(str(exc)) from None
             self._json(200, {"ok": True})

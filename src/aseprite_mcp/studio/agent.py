@@ -38,6 +38,27 @@ _MODEL_ID = re.compile(r"claude-[a-z0-9.-]{3,60}")
 DEFAULT_SPEND_CAP = 5.0
 MAX_SPEND_CAP = 500.0
 
+# After a turn that drew something, the studio shows the model its own sprite and asks
+# for a critic's look, this many times. A drawing made in one pass and never looked at
+# again is where the weakest output came from; the cost is one more round per pass.
+DEFAULT_REVIEW_PASSES = 1
+MAX_REVIEW_PASSES = 3
+MAX_STYLE_CHARS = 4000
+MAX_ATTACHMENTS = 4
+
+_REVIEW = """\
+[studio] Review pass {number} of {total} for {filename}. Above is the sprite as it stands \
+now, in colour, in value and as a silhouette. Its measurements follow. They can find \
+faults but they cannot tell you the art is good, so trust the picture over the numbers.
+
+{measurements}
+
+Look at it the way someone meeting it in a game would. Does the silhouette read on its \
+own? Do the forms survive in grey? Does the light come from one side? Is anything muddy, \
+lumpy, or unlike what was asked for? If something is wrong, fix it now with the tools. If \
+it holds up, say so in a sentence and stop; do not change things for the sake of it.\
+"""
+
 # Streamed, so a large ceiling costs nothing unless it is used, and a pixel map for a
 # big sprite is a long argument.
 MAX_TOKENS = 64000
@@ -183,6 +204,7 @@ class Session:
         checkpoints: Checkpoints | None = None,
         spend_cap: float | None = DEFAULT_SPEND_CAP,
         tool_loading: str | None = None,
+        review_passes: int = DEFAULT_REVIEW_PASSES,
     ) -> None:
         self._client_factory = client_factory
         self._client: Any = None
@@ -204,6 +226,14 @@ class Session:
         if self.tool_loading not in ("search", "all"):
             raise ValueError(f"tool loading is {self.tool_loading!r}; it is search or all.")
         self._answered = False
+        self.review_passes = review_passes
+        # Notes the person keeps for the whole project, given to the model once at the
+        # start of each conversation.
+        self.style = ""
+        self._styled = False
+        # Reference images waiting to go with the next message.
+        self._attached: list[dict[str, Any]] = []
+        self._wrote: list[str] = []
         # What the person did by hand since the model last looked, told to it once at
         # the start of its next turn so it does not build on a picture that has moved.
         self._since: list[str] = []
@@ -227,6 +257,7 @@ class Session:
         try:
             self.messages.clear()
             self.events.clear()
+            self._styled = False
         finally:
             self._busy.release()
 
@@ -257,8 +288,36 @@ class Session:
         finally:
             self._busy.release()
 
-    def configure(self, *, model: Any = None, effort: Any = None, spend_cap: Any = None) -> None:
-        """Change the model, the effort or the spending limit between turns."""
+    @property
+    def attached(self) -> list[dict[str, Any]]:
+        """What is waiting to go with the next message, without the image data."""
+        return [{"name": a["name"], "path": a["path"]} for a in self._attached]
+
+    def attach(self, attachment: dict[str, Any]) -> None:
+        """Queue a reference image: name, workspace path, size, media type and data."""
+        if len(self._attached) >= MAX_ATTACHMENTS:
+            raise ValueError(f"A message can carry up to {MAX_ATTACHMENTS} reference images.")
+        self._attached.append(attachment)
+
+    def detach(self, path: str) -> None:
+        self._attached[:] = [a for a in self._attached if a["path"] != path]
+
+    def set_style(self, text: str) -> None:
+        if len(text) > MAX_STYLE_CHARS:
+            raise ValueError(f"Style notes can be up to {MAX_STYLE_CHARS} characters.")
+        if text.strip() != self.style:
+            # Changed notes go out with the next message, whatever this conversation
+            # was told before.
+            self._styled = False
+        self.style = text.strip()
+
+    def configure(self, *, model: Any = None, effort: Any = None, spend_cap: Any = None,
+                  review_passes: Any = None) -> None:
+        """Change the model, the effort, the spending limit or the review passes."""
+        if review_passes is not None and (isinstance(review_passes, bool)
+                                          or not isinstance(review_passes, int)
+                                          or not 0 <= review_passes <= MAX_REVIEW_PASSES):
+            raise ValueError(f"Review passes run from 0 to {MAX_REVIEW_PASSES}.")
         if model is not None and (not isinstance(model, str) or not _MODEL_ID.fullmatch(model)):
             raise ValueError("That is not a Claude model id.")
         if effort is not None and effort not in EFFORTS:
@@ -275,6 +334,8 @@ class Session:
             self.effort = effort or self.effort
             if spend_cap is not None:
                 self.spend_cap = float(spend_cap)
+            if review_passes is not None:
+                self.review_passes = review_passes
         finally:
             self._busy.release()
 
@@ -369,7 +430,10 @@ class Session:
             self._busy.release()
 
     def _turn(self, text: str, emit: Emit) -> str:
-        emit({"type": "user", "text": text})
+        shown: dict[str, Any] = {"type": "user", "text": text}
+        if self._attached:
+            shown["images"] = [{"media_type": a["media_type"], "data": a["data"]} for a in self._attached]
+        emit(shown)
         if self._client is None:
             try:
                 self._client = self._client_factory()
@@ -383,12 +447,83 @@ class Session:
             self._read_only = self._tools.read_only_names()
 
         self.checkpoints.begin_turn()
-        said = text
-        if self._since:
-            said = "[studio] Since your last turn: " + " ".join(self._since) + "\n\n" + text
-            self._since.clear()
-        self.messages.append({"role": "user", "content": said})
-        opened_at = len(self.messages) - 1
+        self._wrote = []
+        content, put_back = self._opening(text)
+        self.messages.append({"role": "user", "content": content})
+        reason = self._steps(emit, len(self.messages) - 1, put_back)
+
+        # The critic's look. Only after a turn that finished and drew something, and
+        # each pass only if the one before it changed the drawing again.
+        done = 0
+        while reason == "end" and self._wrote and done < self.review_passes:
+            done += 1
+            filename = self._wrote[-1]
+            review = self._review(filename, done, emit)
+            if review is None:
+                break
+            self._wrote = []
+            self.messages.append({"role": "user", "content": review})
+            reason = self._steps(emit, len(self.messages) - 1)
+        return reason
+
+    def _opening(self, text: str) -> tuple[Any, Callable[[], None]]:
+        """What the model is sent for this message, and how to take that back.
+
+        Besides the person's words it carries what they did by hand since the last
+        turn, the project's style notes once per conversation, and any reference images.
+        If the request fails before anything is answered, all three are put back so the
+        next attempt carries them again.
+        """
+        since, attached = list(self._since), list(self._attached)
+        styled = bool(self.style) and not self._styled
+        parts: list[str] = []
+        blocks: list[dict[str, Any]] = []
+        if since:
+            parts.append("[studio] Since your last turn: " + " ".join(since))
+        if styled:
+            parts.append("[studio] House style for this project. Follow it unless I say "
+                         "otherwise:\n" + self.style)
+        for item in attached:
+            blocks.append({"type": "image", "source": {
+                "type": "base64", "media_type": item["media_type"], "data": item["data"]}})
+            parts.append(
+                f"[studio] I attached a reference image, shown above. It is also saved in the "
+                f"workspace as {item['path']} ({item['width']} x {item['height']} px), so "
+                "`import_image` or `add_reference_layer` can use it. Treat it as a guide to "
+                "shape, colour and mood, not as something to copy pixel for pixel, unless I ask."
+            )
+        self._since.clear()
+        self._attached.clear()
+        self._styled = self._styled or styled
+
+        def put_back() -> None:
+            self._since[:0] = since
+            self._attached[:0] = attached
+            if styled:
+                self._styled = False
+
+        said = "\n\n".join([*parts, text])
+        if not blocks:
+            return said, put_back
+        return [*blocks, {"type": "text", "text": said}], put_back
+
+    def _review(self, filename: str, number: int, emit: Emit) -> list[dict[str, Any]] | None:
+        """The sprite as it stands and its measurements, as a message asking for a critique."""
+        picture = self._tools.call("render_preview", {
+            "filename": filename, "views": ["color", "value", "silhouette"]})
+        if picture.is_error:
+            return None
+        measured = self._tools.call("assess_sprite", {"filename": filename})
+        measurements = ("The measurements could not be taken: " + measured.text) if measured.is_error \
+            else measured.text
+        emit({"type": "review", "text": f"Review pass {number}: Claude is looking over {filename}.",
+              "images": picture.images})
+        words = _REVIEW.format(number=number, total=self.review_passes, filename=filename,
+                               measurements=measurements)
+        return [*picture.content, {"type": "text", "text": words}]
+
+    def _steps(self, emit: Emit, opened_at: int, put_back: Callable[[], None] | None = None) -> str:
+        """Ask, run the tools asked for, and ask again, until the model has nothing to run."""
         json_retries = 0
 
         def abandon(reason: str) -> str:
@@ -396,6 +531,8 @@ class Session:
             # second time should not leave the history holding it twice.
             if len(self.messages) - 1 == opened_at:
                 self.messages.pop()
+                if put_back is not None:
+                    put_back()
             return reason
 
         for _ in range(MAX_STEPS):
@@ -540,5 +677,8 @@ class Session:
               "text": outcome.text, "images": outcome.images})
         if writes:
             filename = arguments.get("filename") if isinstance(arguments, dict) else None
+            if isinstance(filename, str) and not outcome.is_error \
+                    and filename.lower().endswith((".aseprite", ".ase")):
+                self._wrote.append(filename)
             emit({"type": "files", "filename": filename if isinstance(filename, str) else None})
         return _tool_result(block.id, outcome.content, is_error=outcome.is_error)

@@ -26,6 +26,14 @@ All notable changes to this project are documented here. The format is based on
   the ones it created, deleting nothing, and the model is told what changed by hand
   before its next turn.
 
+  Three things are there to make the drawings better. A picture can be attached,
+  pasted or dropped as a reference: it is decoded and written out again as a PNG, shown
+  to the model and saved under `references/`. After a turn that drew a sprite, the
+  studio shows the model its own work in colour, in value and as a silhouette, with its
+  measurements, and asks for a critic's look, once by default and up to three times,
+  with a further pass only if the last one changed the drawing. And style notes kept in
+  `studio-style.txt` are given to the model at the start of each conversation.
+
   The studio calls the tools through the same door an MCP client uses, so an unknown
   argument or a wrong type is refused by name and never run. To keep a session cheap,
   26 everyday tools are loaded and the other 139 are found with the tool search tool,

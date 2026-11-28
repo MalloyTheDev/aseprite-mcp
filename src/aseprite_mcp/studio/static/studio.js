@@ -742,7 +742,26 @@ function render(event, live) {
   const log = $("log");
   const stick = nearBottom(log);
   switch (event.type) {
-    case "user": add(el("div", "msg user", event.text), "user"); break;
+    case "user": {
+      const bubble = add(el("div", "msg user", event.text), "user");
+      for (const image of event.images || []) {
+        const img = el("img");
+        img.src = "data:" + image.media_type + ";base64," + image.data;
+        img.alt = "Reference image";
+        bubble.append(img);
+      }
+      break;
+    }
+    case "review": {
+      add(el("div", "msg note", event.text), "note");
+      for (const image of event.images || []) {
+        const img = el("img", "shot");
+        img.src = "data:" + image.media_type + ";base64," + image.data;
+        img.alt = "What Claude is reviewing";
+        add(img, "shot");
+      }
+      break;
+    }
     case "text": { const node = tail("text") || add(el("div", "msg"), "text"); node.textContent += event.text; if (!live) withCode(node); break; }
     case "thinking": {
       let node = tail("thinking");
@@ -818,7 +837,7 @@ function setBusy(busy) {
   $("send").hidden = busy; $("stop").hidden = !busy;
   $("input").disabled = busy; $("reset").disabled = busy;
   $("stage").classList.toggle("busy", busy);
-  for (const id of ["undo", "addframe", "dupframe", "newsprite", "model", "effort"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo));
+  for (const id of ["undo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo));
 }
 function looksLikeKey(text) { return /sk-ant-[A-Za-z0-9_-]{16,}/.test(text); }
 async function send(text) {
@@ -892,6 +911,8 @@ async function refresh() {
     ? "Use a key made only for the studio, with a low monthly limit set in the Anthropic console. It is kept in this computer's keychain: other accounts and web pages cannot read it, but programs you run can. The studio never shows it again."
     : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY before starting the studio instead.";
   $("undo").disabled = state.busy || !state.can_undo;
+  $("review").value = String(state.review_passes);
+  showChips(state.attached);
   showSpend(state.usage);
   return state;
 }
@@ -900,6 +921,43 @@ async function setting(change) {
   if (!done.ok) toast(done.error, true);
   await refresh();
 }
+
+// ---- reference images and style --------------------------------------------------------
+function showChips(attached) {
+  const box = $("chips");
+  box.replaceChildren();
+  box.hidden = !attached.length;
+  for (const item of attached) {
+    const chip = el("div", "chip");
+    const drop = el("button", "", "x");
+    drop.type = "button";
+    drop.title = "Do not send this image";
+    drop.onclick = async () => { const done = await call("/api/reference/remove", { path: item.path }); if (done.ok) showChips(done.attached); };
+    chip.append(el("span", "", item.name), drop);
+    chip.title = "Saved as " + item.path;
+    box.append(chip);
+  }
+}
+function attachFile(file) {
+  if (!file || !file.type.startsWith("image/")) { toast("That is not an image.", true); return; }
+  if (file.size > 8000000) { toast("A reference image can be up to 8 MB.", true); return; }
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const data = String(reader.result).split(",")[1] || "";
+    const done = await call("/api/reference", { name: file.name || "pasted.png", data });
+    if (!done.ok) { toast(done.error, true); return; }
+    showChips(done.attached);
+    toast("Reference attached. It goes with your next message.");
+    loadFiles();
+  };
+  reader.readAsDataURL(file);
+}
+const PRESETS = {
+  "Outlined, 16 colours": "At most 16 colours in the whole sprite. A 1 pixel outline in the darkest colour, never pure black. Light from the top left. One ramp of 3 to 4 steps per material, hue shifted: shadows cooler, highlights warmer.",
+  "Soft, no outline": "No outline. Shapes are separated by value and colour alone. Light from the top left, soft shading in 4 to 5 steps per material, no dithering.",
+  "Four greens": "Exactly four colours, all greens, from near black to pale: a handheld console look. No other hue anywhere. Forms are carried by value steps and dithering.",
+  "Chunky and bright": "Bold, saturated colours with a 2 pixel dark outline on the outer edge and 1 pixel inside. Big readable shapes first, small details only where they help the silhouette.",
+};
 
 // ---- wiring ----------------------------------------------------------------------------
 const keys = { space: false, shift: false };
@@ -986,6 +1044,40 @@ $("fit").onclick = fit;
 $("play").onclick = play;
 $("model").onchange = (event) => setting({ model: event.target.value });
 $("effort").onchange = (event) => setting({ effort: event.target.value });
+$("attach").onclick = () => $("attachfile").click();
+$("attachfile").onchange = (event) => { attachFile(event.target.files[0]); event.target.value = ""; };
+$("input").addEventListener("paste", (event) => {
+  const picture = [...(event.clipboardData ? event.clipboardData.files : [])].find((file) => file.type.startsWith("image/"));
+  if (picture) { event.preventDefault(); attachFile(picture); }
+});
+$("composer").addEventListener("dragover", (event) => { event.preventDefault(); $("composer").classList.add("drop"); });
+$("composer").addEventListener("dragleave", () => $("composer").classList.remove("drop"));
+$("composer").addEventListener("drop", (event) => {
+  event.preventDefault();
+  $("composer").classList.remove("drop");
+  if (event.dataTransfer && event.dataTransfer.files[0]) attachFile(event.dataTransfer.files[0]);
+});
+$("review").onchange = (event) => setting({ review_passes: Number(event.target.value) });
+$("styleopen").onclick = () => {
+  $("styletext").value = app.state ? app.state.style : "";
+  const box = $("presets");
+  box.replaceChildren();
+  for (const [name, text] of Object.entries(PRESETS)) {
+    const button = el("button", "btn", name);
+    button.type = "button";
+    button.title = text;
+    button.onclick = () => { $("styletext").value = text; };
+    box.append(button);
+  }
+  $("styledlg").showModal();
+};
+$("styledlg").onclose = async () => {
+  if ($("styledlg").returnValue !== "ok") return;
+  const done = await call("/api/style", { text: $("styletext").value });
+  if (!done.ok) { toast(done.error, true); return; }
+  toast(done.style ? "Style saved. Claude gets it with your next message." : "Style cleared");
+  await refresh();
+};
 $("help").onclick = () => $("helpdlg").showModal();
 for (const button of document.querySelectorAll("dialog .cancel")) button.onclick = () => button.closest("dialog").close("cancel");
 $("spend").onclick = () => { $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5; $("capdlg").showModal(); };
