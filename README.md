@@ -140,7 +140,7 @@ which.
 | [Showcase](#showcase) | What the tools produce, with the numbers behind it: a lit scene, an equipment sheet, per-cel ordering, palette reduction |
 | [Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) | Getting it running, and which version you are getting |
 | [Register with an MCP client](#register-with-an-mcp-client) | Claude Code, Claude Desktop, Cursor, Codex, Continue, Zed, Goose ([full guide](docs/CLIENTS.md)) |
-| [Aseprite Studio (beta)](#aseprite-studio-beta) | The same tools as a local app: chat with Claude beside a live preview, no MCP client needed ([guide](docs/STUDIO.md)) |
+| [Aseprite Studio (beta)](#aseprite-studio-beta) | The same tools as a desktop app: chat with Claude beside a live preview, no MCP client needed ([guide](docs/STUDIO.md)) |
 | [High-level workflows](#high-level-workflows) · [Batch operations](#batch-operations) | Whole assets in one call; many edits in one process |
 | [Tool catalogue](#tool-catalogue) | Tools by domain, apart from the whole-asset workflows above ([every tool, with parameters](docs/TOOLS.md)) |
 | [Live viewing](#live-viewing-gui-companion-mode) · [Example agent workflow](#example-agent-workflow) | Watching edits land; an end-to-end run |
@@ -760,23 +760,23 @@ like.
 
 ## Aseprite Studio (beta)
 
-The server above is a toolbox that an MCP client borrows. The studio is the same tools
-with their own front end: a page on your machine with the conversation on one side and a
-live preview of the sprite on the other, talking to Claude with your own API key.
+The server above is a toolbox that an MCP client borrows, and it stays the way to use
+this project from Claude Desktop or Claude Code. The studio is the same tools as a
+desktop app of their own: a window with the conversation on one side and a live preview
+of the sprite on the other, talking to Claude with your own Anthropic API key.
 
 ```bash
 uv sync --locked --extra studio
-export ANTHROPIC_API_KEY=...        # PowerShell: $env:ANTHROPIC_API_KEY = "..."
 uv run --no-sync aseprite-studio
 ```
 
-Every tool call is shown as it runs, the preview follows the file being drawn, a turn can
-be stopped part way, and **Undo last turn** puts the files back as they were. It listens
-on `127.0.0.1` only and every request needs a token made for that run.
+It asks for the key the first time and keeps it in your system keychain. Every tool call
+is shown as it runs, the preview follows the file being drawn, a turn can be stopped part
+way, and **Undo last turn** puts the files back as they were.
 
-It is a beta, and you pay Anthropic for the tokens it uses.
-[`docs/STUDIO.md`](docs/STUDIO.md) covers the options, what it costs, what is not built
-yet, and how it is secured.
+It is a beta, and the key is billed per token by Anthropic, separately from a Claude
+subscription. [`docs/STUDIO.md`](docs/STUDIO.md) covers the options, what it costs, what
+is not built yet, and how it is secured.
 
 ---
 
@@ -1229,9 +1229,10 @@ src/aseprite_mcp/
                   text, tilemap, image, palette, slices, transform, export,
                   export_presets, minecraft, reference, workflow, asset_spec,
                   batch, gui, health (+ common.py)
-  studio/         Aseprite Studio (beta): toolbox (the tools, for the Messages API),
-                  agent (the conversation loop), checkpoints (undo), web (the
-                  loopback server) and static/ (the page)
+  studio/         Aseprite Studio (beta), the desktop app: toolbox (the tools, for
+                  the Messages API), agent (the conversation loop), checkpoints
+                  (undo), keys (the keychain), web (the loopback server), window
+                  (the app window) and static/ (the page)
 docs/TOOLS.md     full auto-generated tool reference, every registered tool
 docs/STUDIO.md    running the studio, what it costs, and how it is secured
 docs/CLIENTS.md   per-client setup, transports, and what to do when a client

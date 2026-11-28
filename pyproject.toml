@@ -34,7 +34,13 @@ dependencies = [
 [project.optional-dependencies]
 # Aseprite Studio, the local app. Kept out of the base install so the MCP server, which
 # is what most people want, does not pull in an SDK it never imports.
-studio = ["anthropic>=2.14.0"]
+studio = [
+    "anthropic>=2.14.0",
+    # The app window. Without it the studio falls back to the browser.
+    "pywebview>=5",
+    # Stores the API key in the operating system keychain, never in a file.
+    "keyring>=25",
+]
 
 [project.urls]
 Homepage = "https://github.com/MalloyTheDev/aseprite-mcp"

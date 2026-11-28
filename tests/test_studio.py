@@ -23,6 +23,7 @@ from aseprite_mcp import config
 from aseprite_mcp.studio import agent, toolbox
 from aseprite_mcp.studio.agent import Busy, Session, Usage
 from aseprite_mcp.studio.checkpoints import Checkpoints, named_files
+from aseprite_mcp.studio.keys import ACCOUNT, SERVICE, KeyStore
 from aseprite_mcp.studio.toolbox import Outcome
 from aseprite_mcp.studio.web import make_server, url_for
 
@@ -505,6 +506,83 @@ def test_the_model_is_told_when_its_work_was_undone(tmp_path):
     target.unlink()
 
 
+# --- the API key ----------------------------------------------------------------------
+
+_A_KEY = "sk-ant-test-0123456789abcdef"
+
+
+class _Keys(KeyStore):
+    """A KeyStore over a dict, so no test reads or writes the real keychain."""
+
+    def __init__(self, *, usable=True):
+        self.vault: dict[tuple[str, str], str] = {}
+        self._usable = usable
+
+    def _keyring(self):
+        if not self._usable:
+            return None
+        vault = self.vault
+        return NS(
+            get_keyring=lambda: NS(priority=5),
+            get_password=lambda service, account: vault.get((service, account)),
+            set_password=lambda service, account, key: vault.__setitem__((service, account), key),
+            delete_password=lambda service, account: vault.pop((service, account)),
+        )
+
+
+@pytest.fixture
+def no_key_in_environment(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+
+
+def test_a_saved_key_goes_to_the_keychain_and_is_handed_to_the_client(no_key_in_environment):
+    keys = _Keys()
+    assert keys.source() is None and keys.for_client() is None
+
+    keys.save(f"  {_A_KEY}\n")
+
+    assert keys.vault == {(SERVICE, ACCOUNT): _A_KEY}
+    assert keys.source() == "keychain" and keys.for_client() == _A_KEY
+
+
+def test_a_key_in_the_environment_wins_and_the_stored_one_is_left_alone(monkeypatch):
+    keys = _Keys()
+    keys.save(_A_KEY)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-the-terminal-000000")
+
+    assert keys.source() == "environment"
+    assert keys.for_client() is None, "the SDK reads the environment itself"
+    assert keys.stored() == _A_KEY
+
+
+def test_forgetting_removes_the_key_and_is_safe_to_repeat(no_key_in_environment):
+    keys = _Keys()
+    keys.save(_A_KEY)
+
+    keys.forget()
+    keys.forget()
+
+    assert keys.vault == {} and keys.source() is None
+
+
+@pytest.mark.parametrize("key", ["", "short", "sk-ant has a space in it 0123456789", None, 12345])
+def test_something_that_is_not_a_key_is_refused_and_not_stored(key):
+    keys = _Keys()
+
+    with pytest.raises(ValueError):
+        keys.save(key)
+    assert keys.vault == {}
+
+
+def test_without_a_keychain_the_studio_says_to_use_the_environment(no_key_in_environment):
+    keys = _Keys(usable=False)
+
+    assert not keys.can_store() and keys.source() is None
+    with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
+        keys.save(_A_KEY)
+
+
 # --- the local server -----------------------------------------------------------------
 
 
@@ -515,7 +593,7 @@ def studio(tmp_path):
         _reply(_text("Painting."), _use("a", "paint", filename="p.aseprite"), stop="tool_use"),
         _reply(_text("Done.")),
     )
-    server = make_server(session, port=0)
+    server = make_server(session, port=0, keys=_Keys())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield session, server
     server.shutdown()
@@ -607,6 +685,30 @@ def test_a_preview_that_cannot_be_rendered_says_why(studio):
     assert status == 400 and "No such sprite" in json.loads(body)["error"]
 
 
+def test_a_key_given_to_the_page_is_stored_and_never_sent_back(studio, no_key_in_environment):
+    session, server = studio
+    session._client = object()
+
+    status, body = _http(server, "/api/key", body={"key": _A_KEY})
+
+    assert status == 200 and json.loads(body) == {"source": "keychain"}
+    assert session._client is None, "the next turn has to build a client with the new key"
+    for path in ("/api/state", "/api/transcript", "/api/sprites", f"/?t={server.studio_token}"):
+        assert _A_KEY.encode() not in _http(server, path)[1], path
+    state = json.loads(_http(server, "/api/state")[1])
+    assert state["key"] == {"source": "keychain", "can_store": True}
+
+    assert json.loads(_http(server, "/api/key/forget", body={})[1]) == {"source": None}
+
+
+def test_a_bad_key_is_refused_with_a_reason(studio, no_key_in_environment):
+    _, server = studio
+
+    status, body = _http(server, "/api/key", body={"key": "nope"})
+
+    assert status == 400 and "does not look like an API key" in json.loads(body)["error"]
+
+
 def test_a_new_chat_clears_the_conversation_and_keeps_the_spend(studio):
     session, server = studio
     _http(server, "/api/chat", body={"text": "paint it"})
@@ -647,7 +749,7 @@ def test_the_studio_modules_import_without_the_sdk():
         "sys.modules['anthropic'] = None\n"
         "import aseprite_mcp.studio.agent, aseprite_mcp.studio.web, aseprite_mcp.studio.__main__ as m\n"
         "try:\n"
-        "    m.main(['--no-browser', '--port', '0'])\n"
+        "    m.main(['--no-open', '--port', '0'])\n"
         "except SystemExit as exc:\n"
         "    sys.exit(0 if '--extra studio' in str(exc) else 'wrong message: ' + str(exc))\n"
         "sys.exit('started without the SDK')\n"
@@ -655,3 +757,70 @@ def test_the_studio_modules_import_without_the_sdk():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
 
     assert done.returncode == 0, done.stderr
+
+
+# --- the app window -------------------------------------------------------------------
+
+
+def test_the_window_shows_the_studio_url_and_keeps_nothing_between_runs(monkeypatch):
+    from aseprite_mcp.studio import window
+
+    made, started = [], []
+    fake = NS(create_window=lambda *a, **k: made.append((a, k)), start=lambda **k: started.append(k))
+    monkeypatch.setitem(sys.modules, "webview", fake)
+
+    assert window.available()
+    window.run("http://127.0.0.1:1/?t=x")
+
+    (args, options), = made
+    assert args == (window.TITLE, "http://127.0.0.1:1/?t=x")
+    assert options["text_select"] is True
+    assert started == [{"private_mode": True}]
+
+
+def test_without_a_web_view_the_window_reports_itself_unavailable(monkeypatch):
+    from aseprite_mcp.studio import window
+
+    monkeypatch.setitem(sys.modules, "webview", None)
+
+    assert not window.available()
+
+
+def test_the_app_serves_while_its_window_is_open_and_stops_when_it_closes(monkeypatch, capsys):
+    from aseprite_mcp.studio import __main__ as app
+
+    seen = {}
+
+    def window_run(url):
+        # The window is open: the page has to be reachable now, on a port of its own.
+        with urllib.request.urlopen(url, timeout=30) as reply:
+            seen["status"], seen["url"] = reply.status, url
+
+    monkeypatch.setattr(app, "KeyStore", _Keys)
+    monkeypatch.setattr(app.window, "available", lambda: True)
+    monkeypatch.setattr(app.window, "run", window_run)
+
+    app.main([])
+
+    assert seen["status"] == 200
+    with pytest.raises(urllib.error.URLError):
+        urllib.request.urlopen(seen["url"], timeout=5)
+    printed = capsys.readouterr().out
+    assert "?t=" not in printed, "the token is only printed when someone has to open the URL by hand"
+
+
+def test_the_app_falls_back_to_the_browser_when_there_is_no_window(monkeypatch, capsys):
+    from aseprite_mcp.studio import __main__ as app
+
+    opened = []
+    monkeypatch.setattr(app, "KeyStore", _Keys)
+    monkeypatch.setattr(app.window, "available", lambda: False)
+    monkeypatch.setattr(app.webbrowser, "open", opened.append)
+    monkeypatch.setattr(app, "make_server", lambda *a, **k: NS(
+        server_address=("127.0.0.1", 1), studio_token="tok",
+        serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
+
+    app.main([])
+
+    assert opened == ["http://127.0.0.1:1/?t=tok"]
+    assert "opening in the browser instead" in capsys.readouterr().out

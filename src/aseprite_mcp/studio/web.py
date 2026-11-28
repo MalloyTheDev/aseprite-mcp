@@ -10,6 +10,9 @@ the API key, so three things stand in front of every request:
     another page in the same browser, or another account on the same machine, cannot
     drive the studio by guessing the port.
 
+The API key can be given to the studio through the page. It travels one way: a route
+takes it and hands it to the keychain, and no route returns it.
+
 It is the standard library server on purpose. One person uses this at a time, and a
 framework would be a new runtime dependency for a page with eight routes.
 """
@@ -28,6 +31,7 @@ from urllib.parse import parse_qs, urlsplit
 from .. import __version__, config
 from ..core import asefile
 from .agent import Busy, Session
+from .keys import KeyStore
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -74,9 +78,11 @@ def _aseprite_status() -> dict[str, Any]:
         return {"found": False, "error": str(exc)}
 
 
-def make_server(session: Session, *, port: int = DEFAULT_PORT, token: str | None = None):
-    """A server for `session`. `port=0` takes any free port (the tests use that)."""
+def make_server(session: Session, *, port: int = DEFAULT_PORT, token: str | None = None,
+                keys: KeyStore | None = None):
+    """A server for `session`. `port=0` takes any free port."""
     token = token or new_token()
+    keys = keys or KeyStore()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AsepriteStudio"
@@ -128,9 +134,8 @@ def make_server(session: Session, *, port: int = DEFAULT_PORT, token: str | None
                 "model": session.model,
                 "effort": session.effort,
                 "workspace": str(config.workspace()),
-                "key_in_environment": bool(
-                    os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                ),
+                # Where the key is, never the key.
+                "key": {"source": keys.source(), "can_store": keys.can_store()},
                 "aseprite": _aseprite_status(),
                 "busy": session.busy,
                 "can_undo": session.checkpoints.can_undo(),
@@ -198,10 +203,26 @@ def make_server(session: Session, *, port: int = DEFAULT_PORT, token: str | None
                 elif url.path == "/api/reset":
                     session.reset()
                     self._json(200, {"ok": True})
+                elif url.path == "/api/key":
+                    self._key(payload)
+                elif url.path == "/api/key/forget":
+                    session.forget_client()
+                    keys.forget()
+                    self._json(200, {"source": keys.source()})
                 else:
                     self._json(404, {"error": "No such route."})
             except Busy:
                 self._json(409, {"error": "A turn is running. Stop it first, or wait for it."})
+
+        def _key(self, payload: dict[str, Any]) -> None:
+            # Checked first, so a key is never stored while a turn is using the old one.
+            session.forget_client()
+            try:
+                keys.save(payload.get("key"))
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"source": keys.source()})
 
         def _chat(self, payload: dict[str, Any]) -> None:
             text = payload.get("text")

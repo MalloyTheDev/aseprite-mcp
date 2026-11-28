@@ -119,8 +119,8 @@ def describe_api_error(exc: BaseException) -> str | None:
     except ImportError:
         return None
     if isinstance(exc, anthropic.AuthenticationError):
-        return ("Claude did not accept the API key. Set ANTHROPIC_API_KEY to a valid key "
-                "in the terminal that starts the studio, then start it again.")
+        return ("Claude did not accept the API key. Replace it in the studio (Forget key, "
+                "then add the right one), or fix ANTHROPIC_API_KEY if it is set there.")
     if isinstance(exc, anthropic.PermissionDeniedError):
         return f"This API key is not allowed to do that: {exc.message}"
     if isinstance(exc, anthropic.NotFoundError):
@@ -188,6 +188,15 @@ class Session:
         try:
             self.messages.clear()
             self.events.clear()
+        finally:
+            self._busy.release()
+
+    def forget_client(self) -> None:
+        """Drop the client so the next turn builds one with whatever key is current."""
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            self._client = None
         finally:
             self._busy.release()
 
@@ -279,8 +288,8 @@ class Session:
                 self._client = self._client_factory()
             except Exception as exc:
                 emit({"type": "error", "text": (
-                    f"Could not set up the Claude client: {exc} Set ANTHROPIC_API_KEY in the "
-                    "terminal that starts the studio, then start it again."
+                    f"Could not set up the Claude client: {exc} Add your Anthropic API key "
+                    "in the studio, or set ANTHROPIC_API_KEY before starting it."
                 )})
                 return "error"
         if self._read_only is None:
