@@ -11,7 +11,7 @@ import webbrowser
 from .. import config
 from . import window
 from .agent import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_SPEND_CAP, EFFORTS, MAX_SPEND_CAP, Session
-from .keys import KeyStore, quiet_the_logs
+from .keys import API_URL, KeyStore, quiet_the_logs
 from .project import FOLDER, NAME, ConversationFile, make_shortcut
 from .web import make_server, url_for
 
@@ -22,10 +22,6 @@ _INSTALL = (
     "then start the studio again. docs/STUDIO.md has the full steps.\n"
 )
 
-# Where the key is sent. Given to the client outright, so a stray ANTHROPIC_BASE_URL in
-# the environment cannot redirect a stored key to some other server.
-API = "https://api.anthropic.com"
-
 
 def _client_factory(keys: KeyStore):
     def build():
@@ -33,7 +29,7 @@ def _client_factory(keys: KeyStore):
 
         key = keys.for_client()
         if key:
-            return anthropic.Anthropic(api_key=key, base_url=API)
+            return anthropic.Anthropic(api_key=key, base_url=API_URL)
         return anthropic.Anthropic()
 
     return build

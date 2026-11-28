@@ -67,6 +67,34 @@ MAX_TOKENS = 64000
 MAX_STEPS = 80
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+COMPACTION_BETA = "compact-2026-01-12"
+# When the prompt reaches this many input tokens, the API summarises the older part of
+# the conversation into a `compaction` block. Without it every rendered preview stays in
+# the history for good, so a long session costs more per request, nears the API's
+# limit on images in one request, and grows the saved conversation towards its cap. The
+# API's floor is 50,000. 80,000 keeps every request under 100,000, where Claude Haiku
+# 5.5 moves to its long-prompt prices, with room for the reply and its tool results.
+COMPACT_AT = 80_000
+# Custom instructions replace the API's own summary prompt entirely, so this has to ask
+# for everything the next request needs. The summary is all the model keeps of what came
+# before it: thinking, pictures and tool results from before the block are gone.
+_COMPACTION = """\
+Write a summary of the conversation so far, inside <summary></summary> tags, for \
+yourself to carry on from in a fresh context where the messages above are no longer \
+available. You are the artist in Aseprite Studio, working with a person on sprite files \
+in their workspace. Keep:
+- every sprite or image file that was created, changed or looked at, by its exact \
+filename, with its size, its frames, its layers by name and the palette or colour ramps \
+in use;
+- what the person asked for, in their own words where they matter, and any house style \
+notes or preferences they gave;
+- what is done, what is unfinished, and what you were about to do next;
+- the names of the tools you found with the tool search tool, because those search \
+results will be gone and a tool you need again has to be searched for again.
+Say plainly in the summary that the preview images from before it are no longer \
+visible, so a sprite must be rendered again with render_preview before you judge how it \
+looks. Do not call any tools while writing this summary; respond with text only.\
+"""
 # Models on which a declined request can be re-run server side on another model.
 FALLBACK_MODELS = frozenset({
     "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
@@ -80,6 +108,12 @@ PRICES: dict[str, tuple[float, float, float]] = {
     "claude-sonnet-5-5": (2.0, 10.0, 0.10),
     "claude-haiku-5-5": (0.10, 0.50, 0.01),
     "claude-fable-5-2": (8.0, 40.0, 0.20),
+}
+# Models whose prices go up for a long prompt. A request whose prompt (fresh input,
+# cache reads and cache writes together) is over the line pays these rates for all of
+# its tokens, not only the part over the line.
+LONG_PROMPT_PRICES: dict[str, tuple[int, tuple[float, float, float]]] = {
+    "claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05)),
 }
 _CACHE_WRITE_MULTIPLIER = 1.25
 
@@ -126,9 +160,14 @@ class Busy(RuntimeError):
     """A turn is already running; the studio runs one at a time."""
 
 
-def _price(model: str) -> tuple[tuple[float, float, float], bool]:
-    """The rates for `model`, and whether they are its own. A model with no listed
-    price is charged at the dearest listed one, so it is capped early and never late."""
+def _price(model: str, prompt: int = 0) -> tuple[tuple[float, float, float], bool]:
+    """The rates for `model` on a request of `prompt` prompt tokens, and whether they
+    are its own. A model with no listed price is charged at the dearest listed one, so
+    it is capped early and never late."""
+    if model in LONG_PROMPT_PRICES:
+        line, rates = LONG_PROMPT_PRICES[model]
+        if prompt > line:
+            return rates, True
     if model in PRICES:
         return PRICES[model], True
     return max(PRICES.values(), key=lambda rates: rates[1]), False
@@ -147,27 +186,54 @@ class Usage:
     requests: int = 0
     cost: float = 0.0
     # True once any request was priced at rates that are not its model's own, or was
-    # answered in more than one attempt, so the figure is a ceiling or a floor.
+    # answered by a fallback model, so the figure is a ceiling or a floor.
     rough: bool = False
 
-    def add(self, usage: Any, model: str) -> None:
+    def _charge(self, counts: Any, model: str) -> None:
         def count(name: str) -> int:
-            return int(getattr(usage, name, 0) or 0)
+            return int(getattr(counts, name, 0) or 0)
 
         fresh, out = count("input_tokens"), count("output_tokens")
         read, written = count("cache_read_input_tokens"), count("cache_creation_input_tokens")
-        (per_input, per_output, per_read), listed = _price(model)
-        self.requests += 1
+        (per_input, per_output, per_read), listed = _price(model, fresh + read + written)
         self.input_tokens += fresh
         self.output_tokens += out
         self.cache_read_tokens += read
         self.cache_write_tokens += written
         self.cost += (fresh * per_input + written * per_input * _CACHE_WRITE_MULTIPLIER
                       + read * per_read + out * per_output) / 1_000_000
-        # A reply that fell back to another model was more than one billed attempt, and
-        # only the last one is in these counts.
+        if not listed:
+            self.rough = True
+
+    def add(self, usage: Any, model: str, requested: str | None = None) -> None:
+        """Count one response. `model` answered it; `requested` is the model asked for.
+
+        The top-level counts are the reply. With compaction on, `iterations` lists each
+        sampling step of the request: the `message` and `fallback_message` entries are
+        already in the top-level counts, but a `compaction` entry is not, so it is
+        charged on top, at the rates of the model the request named, which is the one
+        that writes the summary.
+
+        A `fallback_message` entry means a fallback model served the reply. The
+        top-level counts then describe only that attempt, and the model that declined
+        is a `message` entry of its own, billed at its own rates if it produced any
+        output. It is charged here in full. An attempt that declined before producing
+        anything is billed only for some refusal categories, which these counts do not
+        tell apart, so the figure may run a little high; `rough` says so. Running high
+        is the right way round for a figure the spending limit reads.
+        """
+        self.requests += 1
+        self._charge(usage, model)
         attempts = getattr(usage, "iterations", None)
-        if not listed or (isinstance(attempts, list) and len(attempts) > 1):
+        attempts = attempts if isinstance(attempts, list) else []
+        fell_back = any(getattr(attempt, "type", None) == "fallback_message" for attempt in attempts)
+        for attempt in attempts:
+            kind = getattr(attempt, "type", None)
+            if kind == "compaction":
+                self._charge(attempt, requested or model)
+            elif kind == "message" and fell_back:
+                self._charge(attempt, getattr(attempt, "model", None) or requested or model)
+        if fell_back:
             self.rough = True
 
     def as_event(self) -> dict[str, Any]:
@@ -537,7 +603,11 @@ class Session:
         request: dict[str, Any] = {
             "model": self.model,
             "max_tokens": MAX_TOKENS,
-            "system": SYSTEM + _FIND_THE_REST if searching else SYSTEM,
+            # A breakpoint of its own, so that a compaction, which rewrites everything
+            # after the system prompt, does not also make the tools and the system
+            # prompt be written to the cache again.
+            "system": [{"type": "text", "text": SYSTEM + _FIND_THE_REST if searching else SYSTEM,
+                        "cache_control": {"type": "ephemeral"}}],
             "tools": self._definitions,
             "messages": self.messages,
             # Caches up to the last block of each request, so the tool list (the bulk of
@@ -546,9 +616,17 @@ class Session:
             "cache_control": {"type": "ephemeral"},
             "thinking": {"type": "adaptive", "display": "summarized"},
             "output_config": {"effort": self.effort},
+            # On every request, a restored conversation's included: a history that holds
+            # a compaction block is only understood with the beta on.
+            "context_management": {"edits": [{
+                "type": "compact_20260112",
+                "trigger": {"type": "input_tokens", "value": COMPACT_AT},
+                "instructions": _COMPACTION,
+            }]},
+            "betas": [COMPACTION_BETA],
         }
         if self.model in FALLBACK_MODELS:
-            request["betas"] = [FALLBACK_BETA]
+            request["betas"] = [FALLBACK_BETA, COMPACTION_BETA]
             request["fallbacks"] = "default"
         return request
 
@@ -766,7 +844,7 @@ class Session:
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
 
-            self.usage.add(response.usage, getattr(response, "model", None) or self.model)
+            self.usage.add(response.usage, getattr(response, "model", None) or self.model, self.model)
             emit(self.usage.as_event())
             if response.stop_reason is None:
                 # The stream ended without the message being closed. What arrived may
@@ -780,6 +858,18 @@ class Session:
             self._answered = True
 
             if response.stop_reason == "refusal":
+                if any(getattr(block, "type", None) == "compaction"
+                       and getattr(block, "content", None) is None for block in response.content):
+                    # The docs describe this for a summary that safeguards blocked: the
+                    # block comes back empty and the request is refused. The person asked
+                    # for nothing wrong, and every later message would meet the same
+                    # wall, so say what happened and what gets past it. (Not yet seen
+                    # against the live API.)
+                    emit({"type": "notice", "urgent": True, "text": (
+                        "This conversation has grown too long to carry on, and it could "
+                        "not be summarised. Start a new chat; your files are as they are."
+                    )})
+                    return abandon("refusal")
                 details = getattr(response, "stop_details", None)
                 why = getattr(details, "explanation", None) or "no reason was given"
                 emit({"type": "notice", "text": f"Claude declined this request: {why}"})
@@ -793,6 +883,19 @@ class Session:
                 # back, so it is not kept; the turn is simply over.
                 return abandon("end") if len(self.messages) - 1 == opened_at else "end"
             self.messages.append({"role": "assistant", "content": content})
+            if self._compacted():
+                # The style notes went out in a message that has just been summarised
+                # away. The summary is asked to keep them, but nothing makes it, so
+                # they go out again with the next message.
+                self._styled = False
+                # The opening message was summarised away with the rest, so there is no
+                # message of this turn left to take back: an abandon from here on must
+                # leave the history as it is.
+                opened_at = -1
+                emit({"type": "notice", "text": (
+                    "The conversation had grown long, so Claude summarised the older part "
+                    "of it to carry on. All of it is still shown here."
+                )})
             if response.stop_reason == "pause_turn":
                 continue
             self._last_said = " ".join(
@@ -838,6 +941,28 @@ class Session:
         )})
         return "max_steps"
 
+    def _compacted(self) -> bool:
+        """Drop what the newest reply's compaction block summarised. True if it did.
+
+        The API ignores everything before a compaction block, so keeping it would only
+        make each request larger to send and the saved conversation larger to write.
+        The block, and the reply holding it, stay exactly as they came: from the block
+        on, the API checks the history against what it sent, and an edited or moved
+        block is refused. A block whose `content` is None is a summary that failed,
+        which the API treats as nothing, so then nothing is dropped.
+
+        The tools found by tool search before the block are gone from the model's
+        context too. Nothing here can put them back; the summary instructions ask the
+        model to note their names so it can search for them again.
+        """
+        reply = self.messages[-1]["content"]
+        if isinstance(reply, str) or not any(
+                getattr(block, "type", None) == "compaction"
+                and getattr(block, "content", None) is not None for block in reply):
+            return False
+        del self.messages[:-1]
+        return True
+
     def _count_unfinished(self, stream: Any, emit: Emit) -> None:
         """Count a request that was stopped or failed part way: it was billed all the same."""
         try:
@@ -847,7 +972,7 @@ class Session:
         usage = getattr(partial, "usage", None)
         if usage is None:
             return
-        self.usage.add(usage, getattr(partial, "model", None) or self.model)
+        self.usage.add(usage, getattr(partial, "model", None) or self.model, self.model)
         self.usage.rough = True
         emit(self.usage.as_event())
 
@@ -864,10 +989,13 @@ class Session:
             import anthropic
         except ImportError:
             return False
-        if not isinstance(exc, anthropic.BadRequestError) or "tool" not in str(exc).lower():
-            # Any other malformed request (an image too large, an effort this model does
-            # not take) would be refused again with every tool loaded, at four times the
-            # price.
+        said = str(exc).lower()
+        if not isinstance(exc, anthropic.BadRequestError) or not (
+                "defer_loading" in said or "tool_search" in said):
+            # Only a refusal of the short list itself, the search tool or a deferred
+            # definition. Any other malformed request (an image too large, an effort this
+            # model does not take, a context_management setting, a tool reference) would
+            # be refused again with every tool loaded, at four times the price.
             return False
         self.tool_loading = "all"
         self._definitions = None

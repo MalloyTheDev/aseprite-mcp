@@ -50,8 +50,9 @@ from urllib.parse import parse_qs, urlsplit
 from .. import __version__, config
 from ..core import asefile
 from ..tools.common import resolve_path
+from . import keys as key_checks
 from .agent import EFFORTS, MODELS, Busy, Session
-from .keys import KeyStore, looks_like_key, redact
+from .keys import KeyStore, check_shape, looks_like_key, redact
 from .project import FOLDER, OPENED, LastOpened
 
 HOST = "127.0.0.1"
@@ -63,6 +64,28 @@ MAX_REFERENCE_PIXELS = 16_777_216
 _REFERENCE_EDGE_KEPT = 2048      # the copy saved to the workspace
 _REFERENCE_EDGE_SHOWN = 1024     # the copy the model is shown
 _STYLE_FILE = "studio-style.txt"
+# What the page is told when a key is refused, by what the check found. Fixed text: the
+# key is never part of what goes back.
+_KEY_REFUSED = {
+    key_checks.KEY_BAD: (
+        "Anthropic did not accept that key. Check that you copied all of it, or make a new "
+        "one in the Claude Console. It was not saved."),
+    key_checks.KEY_NOT_ALLOWED: (
+        "That key is not allowed to use the Claude API. Check its workspace and role in "
+        "the Claude Console, or make a new key. It was not saved."),
+    key_checks.KEY_NEEDS_WORKSPACE: (
+        "That key is not scoped to a workspace, so every request would have to name one, "
+        "and the studio does not. In the Claude Console, make a key for a single workspace "
+        "and paste that. It was not saved."),
+}
+_KEY_UNCHECKED = {
+    key_checks.KEY_UNREACHABLE: (
+        "The key is saved, but the studio could not reach Anthropic to check it. If your "
+        "first message fails, check the network, or replace the key."),
+    key_checks.KEY_UNKNOWN: (
+        "The key is saved, but Anthropic did not give a clear answer when the studio "
+        "checked it. If your first message fails, replace the key."),
+}
 _VIEWS = ("color", "value", "silhouette", "actual")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
 MAX_EDIT_PIXELS = 20_000
@@ -469,9 +492,15 @@ class _Server(ThreadingHTTPServer):
 
 
 def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
-                keys: KeyStore | None = None, opened: LastOpened | None = None):
-    """A server for `session` on a free loopback port (`port` is for the tests)."""
+                keys: KeyStore | None = None, opened: LastOpened | None = None,
+                check_key: Any = None):
+    """A server for `session` on a free loopback port (`port` is for the tests).
+
+    `check_key` asks Anthropic whether a key works before it is stored; the tests give
+    it a stand-in so that nothing they do reaches the network.
+    """
     keys = keys or KeyStore()
+    check_key = check_key or key_checks.check_key
     opened = opened or LastOpened(config.workspace() / FOLDER / OPENED)
     previews = _Previews()
     # A style file somebody made too long by hand is ignored, not fatal.
@@ -736,7 +765,21 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
             # Checked first, so a key is never stored while a turn is using the old one.
             session.forget_client()
             try:
-                keys.save(payload.get("key"))
+                key = check_shape(payload.get("key"))
+            except ValueError as exc:
+                self._refuse(400, str(exc))
+                return
+            if not keys.can_store():
+                # Said before the key goes anywhere: there is no point checking a key
+                # that cannot be kept.
+                self._refuse(400, key_checks.NO_KEYCHAIN)
+                return
+            found = check_key(key)
+            if found in _KEY_REFUSED:
+                self._refuse(400, _KEY_REFUSED[found])
+                return
+            try:
+                keys.save(key)
             except ValueError as exc:
                 self._refuse(400, str(exc))
                 return
@@ -746,7 +789,12 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._refuse(500, f"The keychain refused the key ({type(exc).__name__}). "
                                   "It was not saved.")
                 return
-            self._json(200, {"source": keys.source()})
+            # Offline, or an answer that settles nothing: the key may well be fine, so it
+            # is kept, and the page says it was not checked.
+            reply: dict[str, Any] = {"source": keys.source(), "checked": found == key_checks.KEY_OK}
+            if found in _KEY_UNCHECKED:
+                reply["note"] = _KEY_UNCHECKED[found]
+            self._json(200, reply)
 
         def _chat(self, payload: dict[str, Any]) -> None:
             text = payload.get("text")

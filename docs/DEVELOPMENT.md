@@ -279,11 +279,11 @@ refuses to draw its samples into a folder that already has files in it unless yo
 
 | Module | What it owns |
 | --- | --- |
-| [`agent.py`](../src/aseprite_mcp/studio/agent.py) | `Session`: the hand-written conversation loop, spend cap, events for the page, and `manual`, the door for edits made by hand |
+| [`agent.py`](../src/aseprite_mcp/studio/agent.py) | `Session`: the hand-written conversation loop, spend cap and its price table, summarising of long conversations (`COMPACT_AT`), events for the page, and `manual`, the door for edits made by hand |
 | [`toolbox.py`](../src/aseprite_mcp/studio/toolbox.py) | The registered MCP tools offered to the Messages API and run in this process through `mcp.call_tool`, so validation and refusals are the server's own |
-| [`checkpoints.py`](../src/aseprite_mcp/studio/checkpoints.py) | Undo: a file is copied aside once per turn before a tool writes to it; nothing is deleted |
-| [`project.py`](../src/aseprite_mcp/studio/project.py) | The conversation kept in `.studio/conversation.json` in the workspace, and the desktop shortcut |
-| [`keys.py`](../src/aseprite_mcp/studio/keys.py) | Where the API key comes from, the only place it is written (the keychain), and the redaction of key-shaped text |
+| [`checkpoints.py`](../src/aseprite_mcp/studio/checkpoints.py) | Undo and redo: a file is copied aside once per turn before a tool writes to it, and what undo puts back can be redone; nothing is deleted |
+| [`project.py`](../src/aseprite_mcp/studio/project.py) | The saved conversation in `.studio/conversation.json`, the remembered sprite and frame in `.studio/opened.json`, and the desktop shortcut |
+| [`keys.py`](../src/aseprite_mcp/studio/keys.py) | Where the API key comes from, the only place it is written (the keychain), the check of a key with Anthropic when it is saved (`check_key`), and the redaction of key-shaped text |
 | [`web.py`](../src/aseprite_mcp/studio/web.py) | The page and its HTTP API on loopback only, with the Host check, one-time launch ticket and session token |
 | [`window.py`](../src/aseprite_mcp/studio/window.py) | The app window, the system web view pointed at the same loopback page |
 | [`__main__.py`](../src/aseprite_mcp/studio/__main__.py) | The `aseprite-studio` command and its options |

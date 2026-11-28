@@ -52,12 +52,21 @@ All notable changes to this project are documented here. The format is based on
 
   The studio calls the tools through the same door an MCP client uses, so an unknown
   argument or a wrong type is refused by name and never run. To keep a session cheap,
-  26 everyday tools are loaded and the other 139 are found with the tool search tool,
+  28 everyday tools are loaded and the other 137 are found with the tool search tool,
   which takes the definitions sent with each request from about 62 thousand tokens to
-  about 15 thousand; what is sent is prompt cached; and a session stops asking for more
-  at a spending limit, 5 dollars unless changed.
+  about 16 thousand; what is sent is prompt cached; and a session stops asking for more
+  at a spending limit, 5 dollars unless changed. A long conversation is summarised by the
+  API once what is sent passes about 80 thousand tokens: the studio keeps the summary in
+  place of the older part, tells the person, and still shows everything said, so the cost
+  of a request stops growing. Claude keeps the facts but not the earlier preview images,
+  and may render a sprite again. The spend meter counts the summary's cost and the higher
+  prices of Claude Haiku 5.5 for a prompt over 100 thousand tokens.
 
-  The key is asked for once and handed to the system keychain. A key pasted into the
+  The key is asked for once, checked with Anthropic when it is saved, and handed to the
+  system keychain. A key Anthropic rejects is not stored and the studio says why (wrong
+  key, no permission, or not tied to one workspace); when the check cannot be made, for
+  example offline, the key is stored and the studio says it could not be checked. A key
+  from `ANTHROPIC_API_KEY` is not checked. A key pasted into the
   conversation is refused, anything shaped like a key is removed from errors and logs
   before they are shown, and the key is sent only to `api.anthropic.com`. The docs say
   plainly what a keychain does not protect against (programs running as the same person)

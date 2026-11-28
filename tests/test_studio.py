@@ -14,6 +14,7 @@ import logging
 import subprocess
 import sys
 import threading
+import typing
 import urllib.error
 import urllib.request
 from types import SimpleNamespace as NS
@@ -232,11 +233,28 @@ def test_the_request_only_uses_arguments_the_sdk_accepts():
     """The loop is tested against a stand-in, so this is what ties it to the real SDK:
     an argument renamed or removed upstream fails here and not in front of a user."""
     import anthropic
+    from anthropic.types.anthropic_beta_param import AnthropicBetaParam
+    from anthropic.types.beta import (
+        BetaCompact20260112EditParam,
+        BetaContextManagementConfigParam,
+        BetaInputTokensTriggerParam,
+        BetaTextBlockParam,
+    )
 
     session = Session(lambda: None, tools=_Tools())
     accepted = inspect.signature(anthropic.Anthropic(api_key="unused").beta.messages.stream).parameters
+    request = session._request()
 
-    assert set(session._request()) <= set(accepted)
+    assert set(request) <= set(accepted)
+    # The nested parts are TypedDicts, which the SDK does not check at runtime, so a
+    # misspelt key there would only show up as a 400 from the live API.
+    edit = request["context_management"]["edits"][0]
+    assert set(request["context_management"]) <= set(BetaContextManagementConfigParam.__annotations__)
+    assert set(edit) <= set(BetaCompact20260112EditParam.__annotations__)
+    assert set(edit["trigger"]) <= set(BetaInputTokensTriggerParam.__annotations__)
+    assert set(request["system"][0]) <= set(BetaTextBlockParam.__annotations__)
+    known_betas = set(typing.get_args(typing.get_args(AnthropicBetaParam)[1]))
+    assert set(request["betas"]) <= known_betas
 
 
 def test_the_request_caches_and_asks_for_a_fallback():
@@ -245,21 +263,49 @@ def test_the_request_caches_and_asks_for_a_fallback():
     assert request["model"] == agent.DEFAULT_MODEL
     assert request["cache_control"] == {"type": "ephemeral"}
     assert request["output_config"] == {"effort": agent.DEFAULT_EFFORT}
-    assert request["betas"] == [agent.FALLBACK_BETA] and request["fallbacks"] == "default"
+    assert request["betas"] == [agent.FALLBACK_BETA, agent.COMPACTION_BETA]
+    assert request["fallbacks"] == "default"
+
+
+def test_the_request_asks_for_older_history_to_be_summarised_past_a_threshold():
+    request = Session(lambda: None, tools=_Tools())._request()
+
+    assert request["context_management"] == {"edits": [{
+        "type": "compact_20260112",
+        "trigger": {"type": "input_tokens", "value": agent.COMPACT_AT},
+        "instructions": agent._COMPACTION,
+    }]}
+    assert 50_000 <= agent.COMPACT_AT < 100_000, "above the API's floor, below Haiku's price step"
+    said = agent._COMPACTION
+    for needed in ("filename", "layers", "palette", "style", "unfinished", "tool search",
+                   "no longer visible", "render_preview", "Do not call any tools", "text only"):
+        assert needed in said, needed
+
+
+def test_the_system_prompt_is_cached_on_its_own_as_well_as_the_conversation():
+    """A compaction rewrites everything after the system prompt; with a breakpoint of
+    its own the tools and system prompt are still read from the cache after one."""
+    request = Session(lambda: None, tools=_Tools())._request()
+
+    assert request["system"] == [{"type": "text", "text": agent.SYSTEM + agent._FIND_THE_REST,
+                                  "cache_control": {"type": "ephemeral"}}]
+    assert request["cache_control"] == {"type": "ephemeral"}
 
 
 def test_the_model_is_told_to_search_only_when_tools_are_deferred():
     searching = Session(lambda: None, tools=_Tools())._request()
     everything = Session(lambda: None, tools=_Tools(), tool_loading="all")._request()
 
-    assert searching["tools"][0] == toolbox.SEARCH_TOOL and "tool search tool" in searching["system"]
-    assert toolbox.SEARCH_TOOL not in everything["tools"] and "tool search tool" not in everything["system"]
+    assert searching["tools"][0] == toolbox.SEARCH_TOOL
+    assert "tool search tool" in searching["system"][0]["text"]
+    assert toolbox.SEARCH_TOOL not in everything["tools"]
+    assert "tool search tool" not in everything["system"][0]["text"]
 
 
 def test_a_model_without_server_side_fallback_is_not_sent_the_parameter():
     request = Session(lambda: None, model="claude-haiku-5-5", tools=_Tools())._request()
 
-    assert "fallbacks" not in request and "betas" not in request
+    assert "fallbacks" not in request and request["betas"] == [agent.COMPACTION_BETA]
 
 
 @pytest.mark.parametrize("options", [{"effort": "extreme"}, {"tool_loading": "some"}])
@@ -268,12 +314,12 @@ def test_an_unknown_setting_is_refused_at_start(options):
         Session(lambda: None, tools=_Tools(), **options)
 
 
-def _bad_request():
+def _bad_request(message="tools.0.type: 'tool_search_tool_bm25_20251119' is not supported"):
     import anthropic
     import httpx2
 
     response = httpx2.Response(400, request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
-    return anthropic.BadRequestError("tools.0: unknown type", response=response, body=None)
+    return anthropic.BadRequestError(message, response=response, body=None)
 
 
 def test_a_rejected_short_tool_list_is_sent_again_in_full(tmp_path):
@@ -287,6 +333,29 @@ def test_a_rejected_short_tool_list_is_sent_again_in_full(tmp_path):
     assert claude.requests[0]["tools"][0] == toolbox.SEARCH_TOOL
     assert toolbox.SEARCH_TOOL not in claude.requests[1]["tools"]
     assert any(e["type"] == "notice" and "every tool" in e["text"] for e in events)
+
+
+
+@pytest.mark.parametrize("message", ["tools.3.defer_loading: Extra inputs are not permitted",
+                                     "tools.0.type: 'tool_search_tool_bm25_20251119' is not supported"])
+def test_only_a_refusal_of_the_short_tool_list_itself_sends_every_tool(tmp_path, message):
+    session, _ = _session(tmp_path, _bad_request(message), _reply(_text("Hello.")))
+
+    assert _run(session)[0] == "end" and session.tool_loading == "all"
+
+
+@pytest.mark.parametrize("message", [
+    "context_management.edits.0: compaction is not available with these tools",
+    "Tool reference 'shade_facets' not found in available tools",
+    "tools: too many tools",
+])
+def test_a_refusal_that_only_mentions_tools_does_not_switch_the_tool_list(tmp_path, message):
+    """With compaction on, a refused context_management setting can name tools too, and
+    sending every tool would only be refused again at four times the price."""
+    session, claude = _session(tmp_path, _bad_request(message))
+
+    assert _run(session)[0] == "error"
+    assert session.tool_loading == "search" and len(claude.requests) == 1
 
 
 def test_the_tool_list_is_never_changed_once_a_conversation_has_an_answer(tmp_path):
@@ -365,6 +434,84 @@ def test_every_tool_said_to_change_only_pixels_is_a_drawing_tool_that_exists():
     for name in agent._PIXELS_ONLY:
         source = inspect.getsource(getattr(drawing, name))
         assert "_draw(" in source or "_write_map(" in source, f"{name} goes through the shared draw path"
+
+
+
+def _summary(content="<summary>Drew p.aseprite, 16x16, one frame, layer Ink.</summary>"):
+    return NS(type="compaction", content=content)
+
+
+def test_a_reply_that_carries_a_summary_drops_the_history_it_replaces_and_keeps_the_block(tmp_path):
+    block = _summary()
+    session, claude = _session(
+        tmp_path,
+        _reply(_text("Painting."), _use("a", "paint", filename="p.aseprite"), stop="tool_use"),
+        _reply(_text("Done.")),
+        _reply(block, _text("Carrying on."), _use("b", "paint", filename="p.aseprite"), stop="tool_use"),
+        _reply(_text("Done again.")),
+        _reply(_text("Yes.")),
+    )
+    _run(session, "paint it")
+
+    reason, events = _run(session, "and more")
+
+    assert reason == "end"
+    assert [m["role"] for m in session.messages] == ["assistant", "user", "assistant"]
+    first = session.messages[0]["content"]
+    assert first[0] is block and [b.type for b in first] == ["compaction", "text", "tool_use"], \
+        "the block and its reply are kept exactly as they came"
+    assert session.messages[1]["content"][0]["tool_use_id"] == "b"
+    assert _answered(session.messages)
+    assert sum(e["type"] == "notice" and "summarised" in e["text"] for e in events) == 1
+    assert [e["type"] for e in session.events].count("user") == 2, "the page still shows it all"
+
+    _run(session, "anything else?")
+    sent = claude.requests[-1]["messages"]
+    assert sent[0]["content"][0] is block and sent[-1]["content"] == "anything else?"
+
+
+def test_a_summary_that_failed_keeps_the_whole_history(tmp_path):
+    failed = _summary(content=None)
+    session, _ = _session(
+        tmp_path,
+        _reply(_text("Hello.")),
+        _reply(failed, _text("Still here.")),
+    )
+    _run(session, "hi")
+
+    _, events = _run(session, "again")
+
+    assert [m["role"] for m in session.messages] == ["user", "assistant", "user", "assistant"]
+    assert session.messages[-1]["content"][0] is failed, "sent back as it came; the API ignores it"
+    assert not any(e["type"] == "notice" for e in events)
+
+
+def test_a_request_that_fails_after_a_summary_does_not_take_the_summary_back(tmp_path):
+    """Before a reply arrives, a failed request takes the person's message back out of
+    the history. After a summary there is no such message left to take."""
+    block = _summary()
+    session, claude = _session(tmp_path, _reply(block, _text("Thinking it over."), stop="pause_turn"),
+                               _bad_request("messages: something else is wrong"),
+                               _reply(_text("Back.")))
+
+    assert _run(session, "first")[0] == "error"
+    assert [m["role"] for m in session.messages] == ["assistant"]
+    assert session.messages[0]["content"][0] is block
+
+    _run(session, "retry")
+    assert [m["role"] for m in claude.requests[-1]["messages"]] == ["assistant", "user"]
+
+
+def test_a_summary_ahead_of_a_fallback_marker_is_kept_with_the_reply(tmp_path):
+    """The API's table for echoing a reply after a fallback drops thinking and client
+    tool calls before the marker. A summary is neither, and dropping it would lose the
+    only record of the history it replaced."""
+    block = _summary()
+    kept, run = agent._replayable([block, NS(type="thinking", thinking="", signature="s"),
+                                   NS(type="fallback"), _text("Hello.")], cut_off=False)
+
+    assert [b.type for b in kept] == ["compaction", "fallback", "text"] and kept[0] is block
+    assert run == []
 
 
 def test_a_refused_request_runs_nothing_and_leaves_no_trace_in_the_history(tmp_path):
@@ -556,6 +703,77 @@ def test_a_model_with_no_listed_price_is_charged_at_the_dearest_and_marked_rough
     usage.add(_used(output_tokens=1_000_000), "a-model-nobody-has-priced")
 
     assert usage.rough and usage.cost == pytest.approx(max(rates[1] for rates in agent.PRICES.values()))
+
+
+
+def test_a_summary_written_during_a_request_is_charged_once_on_top_of_the_reply():
+    """The top-level counts leave the compaction step out, and `iterations` lists it
+    beside the reply itself, which is already in the top-level counts."""
+    usage = Usage()
+    reply = _used(input_tokens=23_000, output_tokens=1_000)
+    reply.iterations = [NS(type="compaction", **vars(_used(input_tokens=80_000, output_tokens=3_500))),
+                        NS(type="message", **vars(_used(input_tokens=23_000, output_tokens=1_000)))]
+
+    usage.add(reply, "claude-opus-5-5", "claude-opus-5-5")
+
+    assert usage.cost == pytest.approx((23_000 * 4 + 1_000 * 20 + 80_000 * 4 + 3_500 * 20) / 1e6)
+    assert usage.input_tokens == 103_000 and usage.output_tokens == 4_500
+    assert usage.requests == 1 and not usage.rough, "a priced summary does not make the figure rough"
+
+
+def test_a_reply_served_by_a_fallback_charges_the_attempt_that_declined_as_well():
+    """The top-level counts are the attempt that answered. The model that stepped aside
+    part way is billed too, at its own rates, and the spending limit reads this figure,
+    so leaving it out would let the limit fire late."""
+    usage = Usage()
+    reply = _used(input_tokens=1_000_000)                      # what Sonnet read to finish
+    reply.iterations = [
+        NS(type="compaction", **vars(_used(output_tokens=1_000_000))),
+        NS(type="message", model="claude-opus-5-5", **vars(_used(output_tokens=500_000))),
+        NS(type="fallback_message", model="claude-sonnet-5-5", **vars(_used(input_tokens=1_000_000))),
+    ]
+
+    usage.add(reply, "claude-sonnet-5-5", "claude-opus-5-5")
+
+    answered, summary, declined = 2.0, 20.0, 10.0
+    assert usage.cost == pytest.approx(answered + summary + declined)
+    assert usage.rough
+
+
+def test_without_a_fallback_the_reply_is_not_charged_a_second_time():
+    usage = Usage()
+    reply = _used(input_tokens=1_000_000)
+    reply.iterations = [NS(type="message", model="claude-opus-5-5", **vars(_used(input_tokens=1_000_000)))]
+
+    usage.add(reply, "claude-opus-5-5")
+
+    assert usage.cost == pytest.approx(4.0)
+
+
+def test_a_reply_with_one_ordinary_iteration_is_not_rough():
+    """With compaction on, every reply lists its iterations, so their number alone no
+    longer says that a fallback happened."""
+    usage = Usage()
+    reply = _used(input_tokens=1_000)
+    reply.iterations = [NS(type="message", **vars(_used(input_tokens=1_000)))]
+
+    usage.add(reply, "claude-opus-5-5")
+
+    assert not usage.rough
+
+
+def test_haiku_costs_more_per_token_for_a_prompt_over_a_hundred_thousand_tokens():
+    at_the_line, over_it = Usage(), Usage()
+    at_the_line.add(_used(input_tokens=60_000, cache_read_input_tokens=40_000, output_tokens=1_000_000),
+                    "claude-haiku-5-5")
+    over_it.add(_used(input_tokens=60_000, cache_read_input_tokens=30_000,
+                      cache_creation_input_tokens=10_001, output_tokens=1_000_000), "claude-haiku-5-5")
+
+    assert at_the_line.cost == pytest.approx((60_000 * 0.10 + 40_000 * 0.01) / 1e6 + 0.50)
+    assert over_it.cost == pytest.approx(
+        (60_000 * 0.50 + 30_000 * 0.05 + 10_001 * 0.50 * 1.25) / 1e6 + 2.50), \
+        "the whole request pays the higher rates, cache writes included in the count"
+    assert not over_it.rough
 
 
 def test_a_request_that_was_stopped_part_way_is_still_counted(tmp_path):
@@ -875,6 +1093,36 @@ def test_a_conversation_too_large_to_save_says_so_once(tmp_path, monkeypatch):
     assert len(warnings) == 1
 
 
+def test_style_notes_summarised_away_go_out_again_with_the_next_message(tmp_path):
+    """They are sent once, in a message a summary then replaces. The summary is asked to
+    keep them and nothing makes it."""
+    summary = NS(type="compaction", content="What happened so far.")
+    session, claude = _session(tmp_path, _reply(_text("Ok.")), _reply(summary, _text("Carrying on.")),
+                               _reply(_text("Yes.")))
+    session.set_style("Four greens only.")
+
+    _run(session, "one")
+    _run(session, "two")
+    _run(session, "three")
+
+    said = [request["messages"][-1]["content"] for request in claude.requests]
+    assert "Four greens only." in said[0] and said[1] == "two"
+    assert "Four greens only." in said[2], "the message that carried them is gone"
+
+
+def test_a_conversation_that_cannot_be_summarised_says_so_and_what_to_do(tmp_path):
+    blocked = _reply(NS(type="compaction", content=None), stop="refusal",
+                     stop_details=NS(explanation="policy"))
+    session, _ = _session(tmp_path, blocked)
+
+    reason, events = _run(session)
+
+    assert reason == "refusal"
+    said = [e["text"] for e in events if e["type"] == "notice"]
+    assert any("could not be summarised" in text and "new chat" in text for text in said)
+    assert not any("declined this request" in text for text in said), "the person asked for nothing wrong"
+
+
 # --- looking again, references and style ----------------------------------------------
 
 
@@ -1024,6 +1272,30 @@ def test_a_conversation_is_picked_up_where_it_was_left(tmp_path):
                                      "input": {"filename": "p.aseprite"}}
     assert sent[2]["content"][0]["tool_use_id"] == "a" and sent[-1]["content"] == "and now?"
     json.dumps(sent)    # what is restored is plain data, ready to be sent again
+
+
+
+def test_a_summarised_conversation_is_saved_restored_and_carried_on(tmp_path):
+    first, _ = _session(
+        tmp_path,
+        _reply(_text("Hello.")),
+        _reply(_summary(), _text("Picking up from the summary.")),
+        store=_kept(tmp_path),
+    )
+    _run(first, "hi")
+    _run(first, "go on")
+
+    second, claude = _session(tmp_path, _reply(_text("Still here.")), store=_kept(tmp_path))
+    assert second.restore() == "all"
+    _run(second, "and now?")
+
+    sent = claude.requests[0]
+    assert sent["messages"][0] == {"role": "assistant", "content": [
+        {"type": "compaction", "content": "<summary>Drew p.aseprite, 16x16, one frame, layer Ink.</summary>"},
+        {"type": "text", "text": "Picking up from the summary."}]}
+    assert [m["role"] for m in sent["messages"]] == ["assistant", "user"]
+    assert agent.COMPACTION_BETA in sent["betas"], "the block is only understood with the beta"
+    json.dumps(sent["messages"])
 
 
 def test_a_history_made_under_another_model_is_shown_but_not_replayed(tmp_path):
@@ -1719,8 +1991,10 @@ def _http(server, path, *, token=None, host=None, body=None, content_type="appli
         return error.code, error.read(), error.headers
 
 
-def _serve(session, store=None, opened=None):
-    server = make_server(session, keys=store or _Keys(), opened=opened)
+def _serve(session, store=None, opened=None, check_key=None):
+    # Never the real check, which would reach the network.
+    server = make_server(session, keys=store or _Keys(), opened=opened,
+                         check_key=check_key or (lambda _key: keys.KEY_OK))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     signed = _http(server, "/api/session", token="", body={"ticket": server.studio_ticket})
     server.test_token = json.loads(signed[1])["token"]
@@ -2138,7 +2412,7 @@ def test_a_key_given_to_the_page_is_stored_and_never_sent_back(studio, no_key_in
 
     status, body, _ = _http(server, "/api/key", body={"key": _A_KEY})
 
-    assert status == 200 and json.loads(body) == {"source": "keychain"}
+    assert status == 200 and json.loads(body) == {"source": "keychain", "checked": True}
     assert session._client is None, "the next turn has to build a client with the new key"
     for path in ("/api/state", "/api/transcript", "/api/sprites", "/"):
         assert _A_KEY.encode() not in _http(server, path)[1], path
@@ -2154,6 +2428,127 @@ def test_a_bad_key_is_refused_with_a_reason(studio, no_key_in_environment):
     status, body, _ = _http(server, "/api/key", body={"key": "nope"})
 
     assert status == 400 and "does not look like an API key" in json.loads(body)["error"]
+
+
+
+@pytest.mark.parametrize("found, why", [
+    (keys.KEY_BAD, "did not accept that key"),
+    (keys.KEY_NOT_ALLOWED, "not allowed to use the Claude API"),
+    (keys.KEY_NEEDS_WORKSPACE, "not scoped to a workspace"),
+])
+def test_a_key_anthropic_turns_down_is_not_stored_and_not_repeated(tmp_path, no_key_in_environment,
+                                                                    found, why):
+    store, asked = _Keys(), []
+    session, _ = _session(tmp_path)
+    server = _serve(session, store, check_key=lambda key: asked.append(key) or found)
+    try:
+        status, body, _ = _http(server, "/api/key", body={"key": "  " + _A_KEY + "\n"})
+
+        assert status == 400 and why in json.loads(body)["error"] and b"not saved" in body
+        assert _A_KEY.encode() not in body
+        assert store.stored() is None
+        assert asked == [_A_KEY], "the key is checked as it would be stored, trimmed"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("found, why", [(keys.KEY_UNREACHABLE, "could not reach Anthropic"),
+                                        (keys.KEY_UNKNOWN, "did not give a clear answer")])
+def test_a_key_that_could_not_be_checked_is_stored_and_the_page_is_told(tmp_path, no_key_in_environment,
+                                                                        found, why):
+    store = _Keys()
+    session, _ = _session(tmp_path)
+    server = _serve(session, store, check_key=lambda _key: found)
+    try:
+        status, body, _ = _http(server, "/api/key", body={"key": _A_KEY})
+
+        reply = json.loads(body)
+        assert status == 200 and reply["checked"] is False and why in reply["note"]
+        assert _A_KEY.encode() not in body and store.stored() == _A_KEY
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("key, usable", [("nope", True), (_A_KEY, False)])
+def test_a_key_is_not_checked_when_it_could_not_be_stored_anyway(tmp_path, no_key_in_environment, key,
+                                                                 usable):
+    asked = []
+    session, _ = _session(tmp_path)
+    server = _serve(session, _Keys(usable=usable), check_key=lambda k: asked.append(k) or keys.KEY_OK)
+    try:
+        status, body, _ = _http(server, "/api/key", body={"key": key})
+
+        assert status == 400 and asked == [] and _A_KEY.encode() not in body
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _api_error(kind, status, message):
+    import anthropic
+    import httpx2
+
+    request = httpx2.Request("GET", "https://api.anthropic.com/v1/models")
+    if kind in (anthropic.APIConnectionError, anthropic.APITimeoutError):
+        return kind(request=request) if kind is anthropic.APITimeoutError else kind(request=request,
+                                                                                   message=message)
+    return kind(message, response=httpx2.Response(status, request=request), body=None)
+
+
+@pytest.mark.parametrize("raised, found", [
+    (None, keys.KEY_OK),
+    (("AuthenticationError", 401, "invalid x-api-key"), keys.KEY_BAD),
+    (("PermissionDeniedError", 403, "not allowed"), keys.KEY_NOT_ALLOWED),
+    (("BadRequestError", 400, "This API key is not scoped to a workspace, so this request must "
+      "include the anthropic-workspace-id header"), keys.KEY_NEEDS_WORKSPACE),
+    (("BadRequestError", 400, "You have reached your workspace spend limit"), keys.KEY_UNKNOWN),
+    (("APIConnectionError", 0, "Connection error."), keys.KEY_UNREACHABLE),
+    (("APITimeoutError", 0, ""), keys.KEY_UNREACHABLE),
+    (("RateLimitError", 429, "slow down"), keys.KEY_UNKNOWN),
+    (("InternalServerError", 500, "oops"), keys.KEY_UNKNOWN),
+])
+def test_a_key_check_lists_one_model_at_the_pinned_address_and_says_what_it_found(monkeypatch, raised,
+                                                                                  found):
+    import anthropic
+
+    made = {}
+
+    class Client:
+        def __init__(self, **options):
+            made["options"] = options
+            self.models = NS(list=self.list)
+
+        def list(self, **query):
+            made["query"] = query
+            if raised:
+                name, status, message = raised
+                raise _api_error(getattr(anthropic, name), status, message)
+
+    monkeypatch.setattr(anthropic, "Anthropic", Client)
+
+    assert keys.check_key(_A_KEY) == found
+    assert made["options"] == {"api_key": _A_KEY, "base_url": keys.API_URL, "max_retries": 0,
+                               "timeout": 10.0}
+    assert made["query"] == {"limit": 1}
+
+
+def test_the_key_check_only_uses_what_the_sdk_accepts():
+    """The check is tested against a stand-in client, so this ties it to the real one."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key="unused", base_url=keys.API_URL, max_retries=0, timeout=10.0)
+
+    assert "limit" in inspect.signature(client.models.list).parameters
+    assert issubclass(anthropic.APITimeoutError, anthropic.APIConnectionError), "a timeout is offline"
+
+
+def test_the_client_and_the_key_check_send_the_key_to_one_pinned_address():
+    from aseprite_mcp.studio import __main__ as app
+
+    assert keys.API_URL == "https://api.anthropic.com"
+    assert not hasattr(app, "API"), "a second copy of the address could drift from the first"
 
 
 def test_a_keychain_that_fails_says_so_without_repeating_the_key(tmp_path, no_key_in_environment):

@@ -34,9 +34,10 @@ uv sync --locked --extra studio
 uv run --no-sync aseprite-studio
 ```
 
-The studio opens in its own window and asks for the key the first time. If
-`ANTHROPIC_API_KEY` is already set in the terminal you start it from, that key is used
-and the studio does not ask.
+The studio opens in its own window and asks for the key the first time, and checks it
+with Anthropic when you save it ([Your API key](#your-api-key) has what the check says).
+If `ANTHROPIC_API_KEY` is already set in the terminal you start it from, that key is used,
+the studio does not ask, and it does not check that key.
 
 `python -m aseprite_mcp.studio` is the same command, for an environment where the
 console script is not on the path.
@@ -180,8 +181,14 @@ most the round that was in flight.
 Claude picks up its side of the conversation only when the model, and the studio's own
 instructions and tool list, are exactly what they were. After you update the studio, or
 change the model (between runs or in the middle of one), the conversation is still
-shown, but Claude starts fresh, and the window says so. A very long conversation
-eventually becomes too large to keep saving; the window says when that happens.
+shown, but Claude starts fresh, and the window says so.
+
+Long conversations are summarised as they go (see [What it costs](#what-it-costs)), which
+keeps what Claude carries small. It does not shrink what the window shows and saves: the
+whole transcript, pictures included, is still written to the file, and the file has a size
+limit. Reaching it is now much less likely, but a very long conversation can still become
+too large to keep saving. The window says when that happens, and **New chat** starts a
+conversation that saves again. Your sprite files are not affected either way.
 
 The file is plain text in your workspace: it holds what was said and drawn, and never
 the API key. The undo history is not kept between runs.
@@ -194,21 +201,33 @@ The studio also remembers which sprite and frame were on the stage, in
 You pay Anthropic for the tokens, at the API rates for the model you chose. The studio
 adds nothing and there is no other charge.
 
-Three things keep that down:
+Four things keep that down:
 
 - **Most tools are loaded on demand.** The definitions of all 165 tools come to roughly
-  62 thousand tokens. The studio sends the 26 everyday ones, about 15 thousand tokens,
+  62 thousand tokens. The studio sends the 28 everyday ones, about 16 thousand tokens,
   and lets Claude search for the rest when a request needs one. Every tool is still
   available.
 - **What is sent is cached.** The tool list and the conversation so far are paid in full
   once and read back at the cache rate on the requests after it, for as long as you keep
   working (the cache lasts five minutes between requests). One instruction is usually
   several requests, because each round of tool calls is one.
+- **Long conversations are summarised.** Every picture Claude renders stays in what it is
+  sent, so without this each request would cost more than the last. Once what is sent
+  passes about 80 thousand tokens, the Anthropic API writes a summary of the older part
+  and the studio keeps the summary in place of it. The conversation shows a notice when
+  this happens, and everything said stays on screen. Claude keeps the facts: which files
+  it made or changed, what you asked for, what is done and what is left. It no longer
+  sees the earlier preview pictures, so it may render the sprite again before it judges
+  it, and it may have to search for a tool it had found before. Summarising is itself a
+  request and is paid for; after it, requests stay about the same size instead of
+  growing.
 - **A session has a spending limit.** The meter at the top shows the session's estimated
   cost against a limit, 5 dollars unless you change it. Each request is priced when it
   arrives, at the model that answered it, and a request you stopped part way is counted
   too. The limit is checked before each request, so the request that crosses it is not
-  cut short, and after it the studio stops asking Claude for more until you raise it.
+  cut short, and after it the studio stops asking Claude for more until you raise it. The
+meter counts the cost of summarising, and prices `claude-haiku-5-5` at its higher rates
+for a request whose prompt is over 100 thousand tokens, which summarising is set to avoid.
 
 The limit is a guard in the app, worked out from a price table in the code, and it
 starts again when the studio does. Your Anthropic console is the record, and the monthly
@@ -222,6 +241,24 @@ The studio hands your key to the operating system keychain (Windows Credential M
 the macOS Keychain, or the Secret Service on Linux) and writes it to no file of its own.
 It never shows the key again, no part of the app can read it back to the screen, and
 **Forget key** removes it.
+
+When you save a key, the studio first asks Anthropic whether it works, with a request
+that lists one model and uses no tokens. It tries once and waits ten seconds at most.
+What happens next depends on the answer:
+
+- A key Anthropic rejects is **not stored**, and the window says why: it was not accepted
+  (copy it again, or make a new one); it is not allowed to use the API (check its
+  workspace and role in the console); or it is not tied to a single workspace, so every
+  request would have to name one, which the studio does not do. Make a key for one
+  workspace and paste that.
+- When the check cannot be made, because you are offline or Anthropic did not give a
+  clear answer, the key **is stored**, and the window says it could not be checked. If
+  your first message then fails, replace the key.
+- If this machine has no usable keychain, the window says so before anything is sent
+  anywhere.
+
+A key from `ANTHROPIC_API_KEY` is not checked; a wrong one shows up as an error on the
+first message.
 
 What that protects, exactly:
 
@@ -249,7 +286,8 @@ The studio also does the following, so the key does not leak by accident:
   up quoted in a network error;
 - Aseprite is started without any `ANTHROPIC_` variable in its environment;
 - a key the studio holds, from the key box or `ANTHROPIC_API_KEY`, is only ever sent to
-  `api.anthropic.com`, whatever `ANTHROPIC_BASE_URL` says;
+  `api.anthropic.com`, whatever `ANTHROPIC_BASE_URL` says, and that includes the check
+  when you save it;
 - an Admin key is refused, and so is a "keychain" that is really a plain file.
 
 ## What is and is not built
@@ -260,12 +298,13 @@ Built and tested:
 - hand editing on the stage: drawing, shapes, shading, selections, layers and frames;
 - reference images, review passes and house style notes;
 - conversations saved in the workspace and picked up on the next start;
-- key entry, stored in the system keychain;
+- key entry, checked with Anthropic when saved and stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
   unknown argument or a wrong type is refused by name and never run;
 - undo and redo for a turn or a stroke;
-- on-demand tool loading, caching, token counting and the spending limit.
+- on-demand tool loading, caching, token counting and the spending limit;
+- summarising of long conversations, so the cost of a request stops growing.
 
 Not built yet:
 

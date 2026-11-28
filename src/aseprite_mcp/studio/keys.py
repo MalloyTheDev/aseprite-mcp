@@ -25,6 +25,12 @@ import re
 
 SERVICE = "aseprite-studio"
 ACCOUNT = "anthropic-api-key"
+# Where a key the studio holds is sent, and the only place. Given to the client outright,
+# so a stray ANTHROPIC_BASE_URL in the environment cannot redirect a stored key to some
+# other server. The client and the key check both read it from here.
+API_URL = "https://api.anthropic.com"
+NO_KEYCHAIN = ("This machine has no keychain the studio can use. Set ANTHROPIC_API_KEY in "
+                "the terminal that starts the studio instead.")
 _ENVIRONMENT = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 # Printable ASCII with no spaces. A key with a stray carriage return or a trailing space
@@ -80,6 +86,50 @@ def quiet_the_logs() -> None:
         logger = logging.getLogger(name)
         if not any(isinstance(existing, _Redactor) for existing in logger.filters):
             logger.addFilter(redactor)
+
+
+# What `check_key` can say about a key.
+KEY_OK = "ok"
+KEY_BAD = "bad_key"
+KEY_NOT_ALLOWED = "no_permission"
+KEY_NEEDS_WORKSPACE = "needs_workspace"
+KEY_UNREACHABLE = "no_network"
+KEY_UNKNOWN = "unknown"
+
+
+def check_key(key: str) -> str:
+    """Ask Anthropic whether `key` works, with the cheapest request there is.
+
+    Listing one model costs nothing and needs only a working key. One attempt, ten
+    seconds, no retries: this runs while the person waits on the Save button. The
+    answer is one of the KEY_ names above, never the exception, whose text is not
+    passed on anywhere: nothing an error says about a request can then quote the key.
+    """
+    try:
+        import anthropic
+    except ImportError:
+        return KEY_UNKNOWN
+    try:
+        client = anthropic.Anthropic(api_key=key, base_url=API_URL, max_retries=0, timeout=10.0)
+        client.models.list(limit=1)
+    except anthropic.AuthenticationError:
+        return KEY_BAD
+    except anthropic.PermissionDeniedError:
+        return KEY_NOT_ALLOWED
+    except anthropic.BadRequestError as exc:
+        # A key that is not scoped to one workspace needs a workspace header on every
+        # request, which the studio does not send. Matched on the header's name rather
+        # than on "workspace" alone, because a workspace spend limit is a 400 as well,
+        # and that key is fine.
+        said = str(getattr(exc, "message", "") or "").lower()
+        if "anthropic-workspace-id" in said or "scoped to a workspace" in said:
+            return KEY_NEEDS_WORKSPACE
+        return KEY_UNKNOWN
+    except anthropic.APIConnectionError:
+        return KEY_UNREACHABLE      # timeouts included: APITimeoutError is one of these
+    except Exception:
+        return KEY_UNKNOWN
+    return KEY_OK
 
 
 def check_shape(key: object) -> str:
@@ -169,10 +219,7 @@ class KeyStore:
         key = check_shape(key)
         backend = self._backend()
         if backend is None:
-            raise ValueError(
-                "This machine has no keychain the studio can use. Set ANTHROPIC_API_KEY in "
-                "the terminal that starts the studio instead."
-            )
+            raise ValueError(NO_KEYCHAIN)
         # On Windows the default lets the credential roam to other machines with a
         # domain profile. A key for a desktop app has no reason to leave this one.
         if hasattr(backend, "persist"):

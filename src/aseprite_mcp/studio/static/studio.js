@@ -1294,6 +1294,9 @@ $("savekey").onclick = async () => {
   const done = await call("/api/key", { key: value });
   if (!done.ok) { $("keynote").textContent = done.error; return; }
   await refresh();
+  // Saved but not checked (offline, or no clear answer). The key box closes once a key
+  // is stored, so the note goes where the person is looking next: the conversation.
+  if (done.note) { $("keynote").textContent = done.note; render({ type: "notice", text: done.note }, true); }
   $("input").focus();
 };
 $("key").onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); $("savekey").click(); } };
