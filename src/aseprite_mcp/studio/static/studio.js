@@ -73,7 +73,7 @@ const ERASE = "#00000000";
 const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0 };
 const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
-  buf: null, under: null, version: 0, cache: new Map(), playing: null,
+  buf: null, under: null, version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
   loading: 0, opening: 0, used: [],
 };
 const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true };
@@ -167,15 +167,41 @@ async function showFrame(frame) {
   showSwatches();
   if (cam.sheet) showSheet();
   draw();
+  if (!problem) remember();
+}
+// Where the stage is, kept in the workspace so the next start reopens it. Sent once the
+// stage has stayed put for a moment, so stepping through frames sends one save and not
+// one per frame, and never while the animation plays.
+const kept = { said: "", timer: 0 };
+function remember() {
+  if (!doc.file || doc.playing) return;
+  clearTimeout(kept.timer);
+  kept.timer = setTimeout(async () => {
+    if (!doc.file || doc.playing) return;
+    const now = { file: doc.file, frame: doc.frame };
+    if (JSON.stringify(now) === kept.said) return;
+    kept.said = JSON.stringify(now);
+    const done = await call("/api/opened", now);
+    if (!done.ok) kept.said = "";     // try again the next time the stage moves
+  }, 800);
+}
+// A picture's src is set and the request goes out on its own, so nothing would otherwise
+// wait for it. This settles when the picture has arrived or failed, or after a while in
+// any case: a picture replaced before it loaded may never say either, and whatever waits
+// on this must not wait for ever.
+function arrived(img) {
+  return new Promise((resolve) => { img.onload = resolve; img.onerror = resolve; setTimeout(resolve, 20000); });
 }
 function showReel() {
   const box = $("frames");
   box.replaceChildren();
+  const loading = [];
   doc.frames.forEach((info, index) => {
     const cell = el("button", "cell" + (index + 1 === doc.frame ? " on" : ""));
     cell.dataset.frame = String(index + 1);
     cell.title = "Frame " + (index + 1) + ", " + Math.round(info.duration * 1000) + " ms";
     const img = el("img");
+    loading.push(arrived(img));
     img.src = previewUrl(doc.file, index + 1);
     img.alt = "";
     cell.append(img, el("b", "", String(index + 1)));
@@ -183,6 +209,7 @@ function showReel() {
     box.append(cell);
   });
   $("play").disabled = doc.frames.length < 2;
+  return Promise.all(loading);
 }
 function showInspector(info) {
   const facts = $("facts");
@@ -220,7 +247,13 @@ function leaves(layers, nested) {       // every layer that can be drawn on, gro
   }
   return found;
 }
-async function open(file, keep) {
+// `how.pixels` is the set of frames whose pixels changed and nothing else: no layer,
+// frame, size or palette. Then the sprite's description (two Aseprite launches) is not
+// asked for again, and only those frames are rendered again. `how.frame` is the frame to
+// show, for a sprite that is not on the stage yet.
+async function open(file, keep, how) {
+  how = how || {};
+  if (how.pixels && file === doc.file && doc.buf) return redrawPixels(how.pixels);
   stopPlaying();
   const ticket = ++doc.opening;
   doc.loading += 1;                              // whatever frame was on its way is stale now
@@ -243,10 +276,25 @@ async function open(file, keep) {
   const crumb = $("crumb");
   crumb.replaceChildren(el("b", "", file), "   " + doc.w + " x " + doc.h + ", " + doc.frames.length + (doc.frames.length === 1 ? " frame" : " frames"));
   for (const row of $("list").children) row.classList.toggle("on", row.dataset.file === file);
-  showReel();
+  doc.reel = showReel();
   showInspector(info);
-  await showFrame(keep ? doc.frame : (same ? doc.frame : 1));
+  await showFrame(how.frame || (keep || same ? doc.frame : 1));
   if (!same) fit();
+}
+async function redrawPixels(frames) {
+  doc.version += 1;
+  doc.cache.clear();
+  const loading = [];
+  for (const cell of $("frames").children) {
+    const number = Number(cell.dataset.frame);
+    if (!frames.has(number)) continue;
+    loading.push(arrived(cell.firstElementChild));
+    cell.firstElementChild.src = previewUrl(doc.file, number);
+  }
+  doc.reel = Promise.all(loading);
+  // Always, not only when this frame was named: a cel linked across frames changes on
+  // all of them when one is drawn on, and the event names only the one.
+  await showFrame(doc.frame);
 }
 function close(message) {
   doc.file = null; doc.buf = null;
@@ -555,7 +603,8 @@ function commit(stroke, target) {
     waiting -= 1;
     doc.version += 1; doc.cache.clear();
     if (!done.ok) toast("That stroke was not saved. " + done.error, true);
-    else $("undo").disabled = false;
+    // A stroke is a new change, so whatever was undone before it can no longer be redone.
+    else { $("undo").disabled = false; $("redo").disabled = true; }
     if (where.file !== doc.file) return;
     for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
     // The stage shows every layer together, and the stroke went onto one of them, so
@@ -727,6 +776,7 @@ function stopPlaying() {
   clearTimeout(doc.playing);
   doc.playing = null;
   $("play").textContent = "Play";
+  remember();
 }
 async function play() {
   if (doc.playing) { stopPlaying(); return; }
@@ -839,9 +889,7 @@ function render(event, live) {
       }
       break;
     }
-    case "files":
-      if (live) loadFiles().then(() => { if (event.filename) open(event.filename, true); else if (doc.file) open(doc.file, true); });
-      break;
+    case "files": if (live) follow(event); break;
     case "manual": add(el("div", "msg note", event.text), "note"); break;
     case "notice": add(el("div", event.urgent ? "msg error" : "msg note", event.text), "note"); break;
     case "error": add(el("div", "msg error", event.text), "error"); break;
@@ -877,7 +925,55 @@ function setBusy(busy) {
   $("send").hidden = busy; $("stop").hidden = !busy;
   $("input").disabled = busy; $("reset").disabled = busy;
   $("stage").classList.toggle("busy", busy);
-  for (const id of ["undo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo));
+  for (const id of ["undo", "redo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo)) || (id === "redo" && !(app.state && app.state.can_redo));
+}
+// ---- following Claude while it draws ----------------------------------------------------
+// Every tool call that writes sends a `files` event. Answering each with a full reload
+// (the file list, the sprite's layers and palette, a render of every frame) costs several
+// Aseprite launches, and they queue behind the per-file lock that Claude's next tool call
+// needs, so a busy turn slowed itself down. So the stage is refreshed at most one at a
+// time, with at most one more waiting behind it. A newer event folds into the waiting one
+// rather than queueing a third: the latest file wins, and pixels-only stays pixels-only
+// only while every event folded in was pixels-only on that same file. The stage still
+// moves while the turn runs, about as often as a refresh takes, and when the turn ends
+// `settle` hands back the file for one full refresh, so nothing skipped stays stale.
+const following = { running: null, waiting: null, owed: new Set() };
+function follow(event) {
+  const file = event.filename || doc.file;
+  if (!file) return;
+  // A change to layers, frames or palette is owed a full refresh, and stays owed even if
+  // a newer event for another file takes its place in the queue.
+  if (!event.pixels_only) following.owed.add(file);
+  const asked = { file, pixels: event.pixels_only ? new Set([event.frame || 1]) : null };
+  const was = following.waiting;
+  if (was && was.file === file && was.pixels && asked.pixels) for (const frame of was.pixels) asked.pixels.add(frame);
+  else if (was && was.file === file) asked.pixels = null;
+  following.waiting = asked;
+  if (!following.running) following.running = catchUp();
+}
+async function catchUp() {
+  while (following.waiting) {
+    const next = following.waiting;
+    following.waiting = null;
+    try {
+      // A file the list has not seen yet is one this turn made: list it so it can be opened.
+      if (!app.files.some((entry) => entry.name === next.file)) await loadFiles();
+      const full = following.owed.has(next.file);
+      await open(next.file, true, { pixels: full ? null : next.pixels });
+      if (full && doc.file === next.file) following.owed.delete(next.file);
+      // The frame pictures under the stage are renders too, and count as part of this
+      // refresh: the next one does not start until they are in.
+      await doc.reel;
+    } catch (problem) { /* the next refresh, or the final one, tries again */ }
+  }
+  following.running = null;
+}
+async function settle() {
+  const left = following.waiting;
+  following.waiting = null;
+  if (following.running) await following.running;
+  following.owed.clear();            // the full refresh that follows settles every debt
+  return left ? left.file : doc.file;
 }
 function looksLikeKey(text) { return /sk-ant-[A-Za-z0-9_-]{16,}/.test(text); }
 async function send(text) {
@@ -912,9 +1008,11 @@ async function send(text) {
     }
   } catch (problem) { render({ type: "error", text: "Lost the connection to the studio part way through the turn." }, true); }
   setBusy(false);
+  const last = await settle();
   await refresh();
   await loadFiles();
-  if (doc.file) await open(doc.file, true);
+  // In full, whatever the turn did: anything skipped while it ran is caught up here.
+  if (last) await open(last, true);
   $("input").focus();
 }
 
@@ -960,6 +1058,7 @@ async function refresh() {
     ? "Use a key made only for the studio, with a low monthly limit set in the Anthropic console. It is kept in this computer's keychain: other accounts and web pages cannot read it, but programs you run can. The studio never shows it again."
     : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY before starting the studio instead.";
   $("undo").disabled = state.busy || !state.can_undo;
+  $("redo").disabled = state.busy || !state.can_redo;
   $("review").value = String(state.review_passes);
   showChips(state.attached);
   showSpend(state.usage);
@@ -1034,16 +1133,28 @@ async function manual(path, body, done) {
   await refresh();
   return result;
 }
-async function undo() {
-  const moved = await queued(() => call("/api/undo", {}));
+// Undo and redo are writes like any other, so they wait their turn behind the strokes
+// still being saved: an undo that overtook a stroke would take back the wrong change.
+// Not named `history`: a function declared at the top of a page script replaces the
+// browser's own `history`, which signing in uses to take the ticket out of the address.
+async function stepBack(kind) {
+  const moved = await queued(() => call("/api/" + kind, {}));
   if (!moved.ok) { toast(moved.error, true); return; }
   const count = moved.restored.length + moved.removed.length;
-  toast(count ? "Undone" : "Nothing to undo");
+  toast(kind === "undo" ? (count ? "Undone" : "Nothing to undo") : (count ? "Redone" : "Nothing to redo"));
   const files = await loadFiles();
-  if (doc.file && !files.some((file) => file.name === doc.file)) close("That sprite was made by the change you undid.");
+  if (doc.file && !files.some((file) => file.name === doc.file)) close(kind === "undo" ? "That sprite was made by the change you undid." : "That sprite was taken away by the change you redid.");
   else if (doc.file) await open(doc.file, true);
+  else if (kind === "redo" && moved.restored.length) {
+    // A redo can bring back the sprite an undo took off the stage.
+    const root = app.state ? app.state.workspace.replace(/\\/g, "/").replace(/\/$/, "") + "/" : "";
+    const back = files.find((file) => moved.restored.some((path) => path.replace(/\\/g, "/") === root + file.name));
+    if (back) await open(back.name);
+  }
   await refresh();
 }
+const undo = () => stepBack("undo");
+const redo = () => stepBack("redo");
 $("composer").onsubmit = (event) => {
   event.preventDefault();
   const text = $("input").value.trim();
@@ -1054,6 +1165,7 @@ $("composer").onsubmit = (event) => {
 $("input").onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("composer").requestSubmit(); } };
 $("stop").onclick = () => api("/api/stop", {});
 $("undo").onclick = undo;
+$("redo").onclick = redo;
 $("refresh").onclick = () => loadFiles();
 $("find").oninput = showFiles;
 $("reset").onclick = async () => { const done = await call("/api/reset", {}); if (done.ok) await replay(); else toast(done.error, true); };
@@ -1201,10 +1313,11 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Shift") return;
   if (drag.on && !drag.pan) return;        // a stroke is under way: it keeps its tool until it ends
   const command = event.ctrlKey || event.metaKey, letter = event.key.toLowerCase();
-  if (command && letter === "z") {
+  if (command && (letter === "z" || letter === "y")) {
     event.preventDefault();
-    if (event.shiftKey) toast("There is no redo yet. Undo steps back one change at a time.");
-    else if (!app.busy) undo();
+    if (app.busy) return;
+    if (letter === "y" || event.shiftKey) redo();
+    else undo();
     return;
   }
   // Copy and paste belong to the stage only when something is selected there and no
@@ -1246,7 +1359,7 @@ async function signIn() {
   const ticket = new URLSearchParams(location.search).get("t");
   try { TOKEN = sessionStorage.getItem("studio") || ""; } catch (problem) { TOKEN = ""; }
   if (ticket) {
-    history.replaceState(null, "", "/");
+    window.history.replaceState(null, "", "/");
     const reply = await fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ticket }) });
     if (reply.ok) TOKEN = (await reply.json()).token;
     try { sessionStorage.setItem("studio", TOKEN); } catch (problem) { /* a reload will need a new launch */ }
@@ -1263,8 +1376,13 @@ async function signIn() {
   if (!state) { document.body.replaceChildren(el("p", "empty", "The studio is not answering. Start it again from the terminal.")); return; }
   await replay();
   const files = await loadFiles();
-  const first = files.find((file) => file.width);
-  if (first) await open(first.name);
+  // The sprite and frame that were open last time, unless the file has gone since; the
+  // server checked it exists, and the list says whether the stage can show it.
+  const last = state.last_open;
+  const again = last && files.find((file) => file.name === last.file);
+  if (again) kept.said = JSON.stringify({ file: last.file, frame: last.frame });
+  const first = again || files.find((file) => file.width);
+  if (first) await open(first.name, false, again ? { frame: last.frame } : {});
   if (state.busy) {      // a turn survived a reload: follow it until it ends
     setBusy(true);
     const timer = setInterval(async () => {

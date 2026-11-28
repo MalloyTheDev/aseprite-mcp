@@ -243,6 +243,78 @@ uv run --locked pytest -rs tests/test_ramp_tools.py
 On Windows, a temporary-directory cleanup message can appear after pytest finishes. The
 summary line is what says how many passed, failed or skipped.
 
+## Working on the studio
+
+Aseprite Studio is the desktop app in [`src/aseprite_mcp/studio/`](../src/aseprite_mcp/studio/).
+Its user guide is [STUDIO.md](STUDIO.md); this section is for changing it. The MCP server
+never imports it, and the Claude SDK it needs is an optional extra:
+
+```bash
+uv sync --locked --extra studio
+```
+
+### Working on it for free
+
+`scripts/studio_demo.py` starts the real server, page, `Session` and tools against a
+scripted stand-in for Claude. It needs no API key and no network, and nothing is sent to
+Anthropic, so you can build the interface without spending anything. It does need a real
+Aseprite, because the tools drive it, and it exits with a message if there is none.
+
+```bash
+uv run --locked --extra studio python scripts/studio_demo.py
+uv run --no-sync python scripts/studio_demo.py --browser --port 8765
+```
+
+It opens the app window (or the browser, if `pywebview` is missing or you pass
+`--browser`); `--no-open` prints the one-time link instead. The scripted model writes some
+text, makes one tool call that works and one that the server refuses (an argument the tool
+does not have), asks for a preview, says it is done, and starts over for the next message.
+The script is the `SCRIPT` list at the top of [`studio_demo.py`](../scripts/studio_demo.py);
+change it to show the page something else. The demo uses a throwaway workspace seeded with
+two small sprites and deletes it on exit. `--workspace PATH` uses a folder of your own, and
+refuses to draw its samples into a folder that already has files in it unless you also pass
+`--seed`. Its key store reports no keychain, so it never reads or writes a real one.
+
+### Where things live
+
+| Module | What it owns |
+| --- | --- |
+| [`agent.py`](../src/aseprite_mcp/studio/agent.py) | `Session`: the hand-written conversation loop, spend cap, events for the page, and `manual`, the door for edits made by hand |
+| [`toolbox.py`](../src/aseprite_mcp/studio/toolbox.py) | The registered MCP tools offered to the Messages API and run in this process through `mcp.call_tool`, so validation and refusals are the server's own |
+| [`checkpoints.py`](../src/aseprite_mcp/studio/checkpoints.py) | Undo: a file is copied aside once per turn before a tool writes to it; nothing is deleted |
+| [`project.py`](../src/aseprite_mcp/studio/project.py) | The conversation kept in `.studio/conversation.json` in the workspace, and the desktop shortcut |
+| [`keys.py`](../src/aseprite_mcp/studio/keys.py) | Where the API key comes from, the only place it is written (the keychain), and the redaction of key-shaped text |
+| [`web.py`](../src/aseprite_mcp/studio/web.py) | The page and its HTTP API on loopback only, with the Host check, one-time launch ticket and session token |
+| [`window.py`](../src/aseprite_mcp/studio/window.py) | The app window, the system web view pointed at the same loopback page |
+| [`__main__.py`](../src/aseprite_mcp/studio/__main__.py) | The `aseprite-studio` command and its options |
+| [`static/`](../src/aseprite_mcp/studio/static/) | The page: `index.html`, `studio.css` and `studio.js` |
+
+### Testing it
+
+```bash
+uv run --locked pytest tests/test_studio.py tests/test_studio_demo.py -q
+```
+
+Both files are in the pure tier: Claude is scripted, the keychain is a dict and there is
+no display, so they need no Aseprite, key or network. Add the file for a new studio test
+module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py).
+
+### Three rules
+
+- The page builds every node with `textContent` and loads nothing from the network. It
+  shows model output and file names, so markup injection is the risk, and the
+  Content-Security-Policy allows only the page's own script and style. A test in
+  [`test_studio.py`](../tests/test_studio.py)
+  (`test_the_page_loads_nothing_from_the_network_and_writes_no_markup`) pins this; do not
+  add a CDN script, a web font or an `innerHTML`.
+- The API key never enters a conversation or a log. It goes from the page to the keychain
+  and no route returns it. Anything shown to the page or saved passes through `redact` in
+  [`keys.py`](../src/aseprite_mcp/studio/keys.py), and a new log line or route must not
+  carry it.
+- Every write is an undo step. A change to a sprite goes through `Session.manual` (by
+  hand) or the tool loop (by Claude), both of which take the checkpoint before the tool
+  runs. Do not call a drawing function directly from a route.
+
 ## Local release gate
 
 Use this for the full local check on a machine with Aseprite installed.

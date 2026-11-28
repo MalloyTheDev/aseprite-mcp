@@ -23,8 +23,10 @@ All notable changes to this project are documented here. The format is based on
   A stroke is saved to the file through the same
   `draw_pixels` tool the model uses, so the file on disk is always the drawing. Undo
   takes back a stroke or a whole turn by restoring the files it changed and moving aside
-  the ones it created, deleting nothing, and the model is told what changed by hand
-  before its next turn.
+  the ones it created, deleting nothing; redo puts it back; and the model is told what
+  changed by hand before its next turn. While the model draws, the page refreshes at
+  most one sprite at a time instead of once per tool call, and on the next start the
+  stage reopens the sprite and frame that were on it.
 
   Three things are there to make the drawings better. A picture can be attached,
   pasted or dropped as a reference: it is decoded and written out again as a PNG, shown
@@ -67,6 +69,10 @@ All notable changes to this project are documented here. The format is based on
   own script. The Claude SDK, the window and the keychain library are an optional extra
   (`uv sync --locked --extra studio`); the MCP server imports none of them. There is no
   installer yet. See `docs/STUDIO.md`.
+
+  For working on the studio itself, `scripts/studio_demo.py` runs the real app against a
+  scripted stand-in for the model, with no API key and nothing sent anywhere, in a
+  throwaway workspace.
 
 ### Changed
 

@@ -208,6 +208,19 @@ _NOT_DRAWING = frozenset({
 })
 
 
+# Tools that change the pixels of one existing layer on one existing frame and nothing
+# else: no layer, frame, size or palette change. They all go through the shared draw
+# path in tools/drawing.py, which refuses a layer or frame that is not already there.
+# The page redraws the stage after one of these without asking again for the layers
+# and palette, which is two Aseprite launches saved per call. A tool not listed here is
+# assumed to change anything, which costs time but never shows a stale sprite.
+_PIXELS_ONLY = frozenset({
+    "draw_pixels", "draw_pixel_map", "draw_line", "draw_polyline", "draw_curve",
+    "draw_rectangle", "draw_ellipse", "draw_ellipse_in_box", "fill_area", "fill_layer",
+    "clear_layer",
+})
+
+
 def _draws(tool: str) -> bool:
     return not tool.startswith(("export_", "validate_")) and tool not in _NOT_DRAWING
 
@@ -387,6 +400,24 @@ class Session:
                     f"gone: {', '.join(moved['removed']) or 'none'}."
                 )
                 self._record({"type": "notice", "text": "Undid the last change."})
+            return moved
+        finally:
+            self._busy.release()
+
+    def redo(self) -> dict[str, list[str]]:
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            moved = self.checkpoints.redo()
+            if moved["restored"] or moved["removed"]:
+                # Told for the same reason as an undo: the model last heard that this
+                # work was gone, and would otherwise draw it again or work around it.
+                self._since.append(
+                    "I redid the change I had undone. These files are back as that change "
+                    f"left them: {', '.join(moved['restored']) or 'none'}. These files are "
+                    f"gone again: {', '.join(moved['removed']) or 'none'}."
+                )
+                self._record({"type": "notice", "text": "Redid the change."})
             return moved
         finally:
             self._busy.release()
@@ -865,5 +896,9 @@ class Session:
                     and filename.lower().endswith((".aseprite", ".ase")):
                 frame = arguments.get("frame")
                 self._wrote.append((filename, frame if isinstance(frame, int) and frame > 0 else 1))
-            emit({"type": "files", "filename": filename if isinstance(filename, str) else None})
+            frame = arguments.get("frame") if isinstance(arguments, dict) else None
+            emit({"type": "files", "filename": filename if isinstance(filename, str) else None,
+                  "pixels_only": block.name in _PIXELS_ONLY,
+                  "frame": frame if isinstance(frame, int) and not isinstance(frame, bool)
+                  and frame > 0 else 1})
         return _tool_result(block.id, outcome.content, is_error=outcome.is_error)

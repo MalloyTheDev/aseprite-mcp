@@ -103,7 +103,8 @@ nothing to sync: open the file in Aseprite and it is already there.
   corner. **Dither** draws every other pixel in a checker, for blending two colours.
 - Frames can be added, duplicated, deleted and retimed under the stage.
 - **Undo** (or Ctrl+Z) takes back the last change, whether it was a stroke of yours or a
-  whole turn of Claude's.
+  whole turn of Claude's, and **Redo** (Ctrl+Shift+Z or Ctrl+Y) puts it back. As in any
+  editor, making a new change ends what can be redone.
 - Claude is told what you changed by hand at the start of its next turn, so it does not
   draw over a picture that has moved.
 - While Claude is drawing, the stage is read-only. Stop the turn to take over.
@@ -124,7 +125,8 @@ nothing to sync: open the file in Aseprite and it is already there.
 | `,` and `.` | Previous frame, next frame |
 | Enter | Play or pause the animation |
 | `#`, O, V | Pixel grid, onion skin, check views |
-| Ctrl+Z | Undo the last change (there is no redo yet) |
+| Ctrl+Z | Undo the last change |
+| Ctrl+Shift+Z or Ctrl+Y | Redo what was undone |
 | `?` | Show the shortcuts |
 
 **Check views** shows the frame in colour, in value and as a silhouette side by side:
@@ -163,7 +165,7 @@ still the editor for those, and it opens the same files.
 finish, and anything Claude asked for after it is not run.
 
 **Undo** puts back every file the last change touched and takes away the files it
-created. Nothing is deleted: a file that is taken away is moved to a temporary folder,
+created, and **Redo** reverses that. Nothing is deleted: a file that is taken away is moved to a temporary folder,
 where it stays until your system clears its temporary files. Undo does not cover files written under a name the request did not spell out,
 which is how the multi-file exports name their frames. Those are always new files.
 
@@ -179,8 +181,13 @@ Claude picks up its side of the conversation only when the model, and the studio
 instructions and tool list, are exactly what they were. After you update the studio, or
 change the model (between runs or in the middle of one), the conversation is still
 shown, but Claude starts fresh, and the window says so. A very long conversation
-eventually becomes too large to keep saving; the window says when that happens. The file is plain text in your workspace: it holds what was said and
-drawn, and never the API key. The undo history is not kept between runs.
+eventually becomes too large to keep saving; the window says when that happens.
+
+The file is plain text in your workspace: it holds what was said and drawn, and never
+the API key. The undo history is not kept between runs.
+
+The studio also remembers which sprite and frame were on the stage, in
+`.studio/opened.json`, and opens there next time.
 
 ## What it costs
 
@@ -257,7 +264,7 @@ Built and tested:
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
   unknown argument or a wrong type is refused by name and never run;
-- undo for a turn or a stroke;
+- undo and redo for a turn or a stroke;
 - on-demand tool loading, caching, token counting and the spending limit.
 
 Not built yet:

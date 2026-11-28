@@ -52,6 +52,7 @@ from ..core import asefile
 from ..tools.common import resolve_path
 from .agent import EFFORTS, MODELS, Busy, Session
 from .keys import KeyStore, looks_like_key, redact
+from .project import FOLDER, OPENED, LastOpened
 
 HOST = "127.0.0.1"
 _MAX_BODY = 2_000_000
@@ -468,9 +469,10 @@ class _Server(ThreadingHTTPServer):
 
 
 def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
-                keys: KeyStore | None = None):
+                keys: KeyStore | None = None, opened: LastOpened | None = None):
     """A server for `session` on a free loopback port (`port` is for the tests)."""
     keys = keys or KeyStore()
+    opened = opened or LastOpened(config.workspace() / FOLDER / OPENED)
     previews = _Previews()
     # A style file somebody made too long by hand is ignored, not fatal.
     with contextlib.suppress(ValueError):
@@ -538,6 +540,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "aseprite": _aseprite_status(),
                 "busy": session.busy,
                 "can_undo": session.checkpoints.can_undo(),
+                "can_redo": session.checkpoints.can_redo(),
+                # What to put back on the stage at start, if it is still there.
+                "last_open": opened.load(),
                 "usage": session.usage.as_event(),
             }
 
@@ -651,6 +656,15 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._json(200, {"ok": True})
             elif path == "/api/undo":
                 self._json(200, session.undo())
+            elif path == "/api/redo":
+                self._json(200, session.redo())
+            elif path == "/api/opened":
+                file, frame = payload.get("file"), payload.get("frame")
+                if not opened.can_reopen(file, frame):
+                    raise Refused("That is not a file and frame in the workspace, so it was not remembered.")
+                # A save that failed is already in the log, and costs only where the
+                # stage opens next time: not worth interrupting the person over.
+                self._json(200, {"ok": opened.save(file, frame)})
             elif path == "/api/reset":
                 session.reset()
                 self._json(200, {"ok": True})

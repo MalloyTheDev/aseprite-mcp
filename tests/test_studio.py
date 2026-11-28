@@ -331,7 +331,40 @@ def test_only_a_tool_that_writes_is_checkpointed_and_announced(tmp_path):
     _, events = _run(session)
 
     assert session.checkpoints.seen == [{"filename": "p.aseprite"}]
-    assert [e for e in events if e["type"] == "files"] == [{"type": "files", "filename": "p.aseprite"}]
+    assert [e for e in events if e["type"] == "files"] == [
+        {"type": "files", "filename": "p.aseprite", "pixels_only": False, "frame": 1}]
+
+
+def test_the_page_is_told_when_a_call_changed_only_pixels_and_on_which_frame(tmp_path):
+    """The page redraws the stage after a pixels-only call without asking Aseprite for
+    the sprite's layers and palette again, so the event has to say which kind it was."""
+    session, _ = _session(
+        tmp_path,
+        _reply(_use("a", "draw_pixels", filename="p.aseprite", frame=3),
+               _use("b", "draw_rectangle", filename="p.aseprite"),
+               _use("c", "add_layer", filename="p.aseprite", frame=2), stop="tool_use"),
+        _reply(_text("Done.")),
+    )
+
+    _, events = _run(session)
+
+    assert [e for e in events if e["type"] == "files"] == [
+        {"type": "files", "filename": "p.aseprite", "pixels_only": True, "frame": 3},
+        {"type": "files", "filename": "p.aseprite", "pixels_only": True, "frame": 1},
+        {"type": "files", "filename": "p.aseprite", "pixels_only": False, "frame": 2},
+    ]
+
+
+def test_every_tool_said_to_change_only_pixels_is_a_drawing_tool_that_exists():
+    """A renamed tool would quietly fall back to a full refresh, which is safe; a tool
+    put on the list that can add a layer or a frame would leave the stage stale."""
+    from aseprite_mcp.tools import drawing
+
+    registered = {tool["name"] for tool in toolbox.definitions()}
+    assert not agent._PIXELS_ONLY - registered, "every one is a registered tool"
+    for name in agent._PIXELS_ONLY:
+        source = inspect.getsource(getattr(drawing, name))
+        assert "_draw(" in source or "_write_map(" in source, f"{name} goes through the shared draw path"
 
 
 def test_a_refused_request_runs_nothing_and_leaves_no_trace_in_the_history(tmp_path):
@@ -1078,6 +1111,88 @@ def test_the_shortcut_runs_this_installation_without_a_console(monkeypatch, tmp_
         project.make_shortcut()
 
 
+def _opened(tmp_path):
+    from aseprite_mcp.studio.project import LastOpened
+
+    return LastOpened(tmp_path / ".studio" / "opened.json")
+
+
+def test_the_sprite_and_frame_on_the_stage_are_remembered_and_read_back(tmp_path):
+    sprite = config.workspace() / "opened_kept.aseprite"
+    sprite.write_bytes(b"sprite")
+    kept = _opened(tmp_path)
+
+    assert kept.load() is None, "nothing remembered yet"
+    assert kept.save("opened_kept.aseprite", 3)
+
+    assert kept.load() == {"file": "opened_kept.aseprite", "frame": 3}
+    assert not kept.path.with_suffix(".tmp").exists()
+    assert kept.save("opened_kept.aseprite", 1) and kept.load()["frame"] == 1
+    sprite.unlink()
+
+
+def test_a_remembered_sprite_that_was_deleted_or_renamed_is_not_reopened(tmp_path):
+    sprite = config.workspace() / "opened_gone.aseprite"
+    sprite.write_bytes(b"sprite")
+    kept = _opened(tmp_path)
+    kept.save("opened_gone.aseprite", 2)
+
+    sprite.rename(sprite.with_name("opened_renamed.aseprite"))
+    assert kept.load() is None
+    sprite.with_name("opened_renamed.aseprite").unlink()
+    assert kept.load() is None
+    assert kept.path.is_file(), "the record is left alone; it simply names nothing now"
+
+
+def test_a_damaged_record_or_one_pointing_outside_the_workspace_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.delenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", raising=False)
+    outside = tmp_path / "outside.aseprite"
+    outside.write_bytes(b"not ours")
+    kept = _opened(tmp_path)
+    kept.path.parent.mkdir(parents=True)
+
+    for record in ["{ not json", json.dumps([1, 2]), json.dumps({"version": 99, "file": "a", "frame": 1}),
+                   json.dumps({"version": 1, "file": str(outside), "frame": 1}),
+                   json.dumps({"version": 1, "file": "../outside.aseprite", "frame": 1})]:
+        kept.path.write_text(record, encoding="utf-8")
+        assert kept.load() is None, record
+    assert not kept.save(str(outside), 1) and not kept.save("../outside.aseprite", 1)
+
+
+@pytest.mark.parametrize("file, frame", [("opened_bad.aseprite", 0), ("opened_bad.aseprite", True),
+                                         ("opened_bad.aseprite", "2"), ("", 1), (None, 1),
+                                         ("no_such_sprite.aseprite", 1)])
+def test_what_cannot_be_reopened_is_not_remembered(tmp_path, file, frame):
+    sprite = config.workspace() / "opened_bad.aseprite"
+    sprite.write_bytes(b"sprite")
+    kept = _opened(tmp_path)
+
+    assert not kept.save(file, frame) and not kept.path.exists()
+    sprite.unlink()
+
+
+def test_the_page_says_what_is_open_and_is_given_it_back_at_start(tmp_path):
+    sprite = config.workspace() / "opened_route.aseprite"
+    sprite.write_bytes(b"sprite")
+    session, _ = _session(tmp_path)
+    server = _serve(session, opened=_opened(tmp_path))
+    try:
+        assert json.loads(_http(server, "/api/state")[1])["last_open"] is None
+
+        status, _, _ = _http(server, "/api/opened", body={"file": "opened_route.aseprite", "frame": 4})
+        assert status == 200
+        assert json.loads(_http(server, "/api/state")[1])["last_open"] == {
+            "file": "opened_route.aseprite", "frame": 4}
+
+        status, body, _ = _http(server, "/api/opened", body={"file": "../elsewhere.aseprite", "frame": 1})
+        assert status == 400 and "not remembered" in json.loads(body)["error"]
+        sprite.unlink()
+        assert json.loads(_http(server, "/api/state")[1])["last_open"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # --- undo -----------------------------------------------------------------------------
 
 
@@ -1150,6 +1265,285 @@ def test_the_model_is_told_when_its_work_was_undone(tmp_path):
 
     assert "I undid the last change" in claude.requests[0]["messages"][0]["content"]
     target.unlink()
+
+
+# --- redo -----------------------------------------------------------------------------
+
+
+def _one_turn(points, target, before, after):
+    """A turn that changed `target` from `before` to `after`."""
+    target.write_bytes(before)
+    points.begin_turn()
+    points.before_write({"filename": target.name})
+    target.write_bytes(after)
+
+
+def test_redo_after_an_undo_puts_back_the_later_content_byte_for_byte(tmp_path):
+    target = config.workspace() / "redo_bytes.aseprite"
+    later = bytes(range(256)) * 3
+    points = Checkpoints(tmp_path / "undo")
+    _one_turn(points, target, b"earlier", later)
+
+    points.undo()
+    assert target.read_bytes() == b"earlier" and points.can_redo()
+    moved = points.redo()
+
+    assert target.read_bytes() == later
+    assert moved == {"restored": [str(target)], "removed": []}
+    assert points.can_undo() and not points.can_redo()
+    target.unlink()
+
+
+def test_undo_and_redo_can_go_back_and_forth_across_several_turns(tmp_path):
+    target = config.workspace() / "redo_many.aseprite"
+    points = Checkpoints(tmp_path / "undo")
+    _one_turn(points, target, b"one", b"two")
+    points.begin_turn()
+    points.before_write({"filename": target.name})
+    target.write_bytes(b"three")
+
+    points.undo()
+    points.undo()
+    assert target.read_bytes() == b"one"
+    points.redo()
+    assert target.read_bytes() == b"two"
+    points.redo()
+    assert target.read_bytes() == b"three"
+    points.undo()
+    assert target.read_bytes() == b"two"
+    points.redo()
+    assert target.read_bytes() == b"three" and not points.can_redo()
+    target.unlink()
+
+
+def test_redo_of_a_turn_that_made_a_file_brings_the_file_back(tmp_path):
+    created = config.workspace() / "redo_created.aseprite"
+    created.unlink(missing_ok=True)
+    points = Checkpoints(tmp_path / "undo")
+    points.begin_turn()
+    points.before_write({"filename": created.name})
+    created.write_bytes(b"made by the turn")
+
+    assert points.undo()["removed"] == [str(created)] and not created.exists()
+    assert points.redo() == {"restored": [str(created)], "removed": []}
+
+    assert created.read_bytes() == b"made by the turn"
+    points.undo()
+    assert not created.exists(), "and undoing again takes it away again"
+    assert sum(p.read_bytes() == b"made by the turn" for p in (tmp_path / "undo").iterdir()) >= 2, \
+        "every file taken away is moved aside, never deleted"
+
+
+def test_a_new_write_after_an_undo_ends_the_redo_history(tmp_path):
+    target = config.workspace() / "redo_cleared.aseprite"
+    points = Checkpoints(tmp_path / "undo")
+    _one_turn(points, target, b"one", b"two")
+    points.undo()
+
+    points.begin_turn()
+    assert points.can_redo(), "a turn that has written nothing yet leaves redo alone"
+    points.before_write({"filename": target.name})
+    target.write_bytes(b"something else")
+
+    assert not points.can_redo()
+    assert points.redo() == {"restored": [], "removed": []}
+    assert target.read_bytes() == b"something else", "the newer work is not overwritten"
+    target.unlink()
+
+
+def test_a_stroke_the_tool_refused_after_an_undo_keeps_the_redo(tmp_path):
+    class Refusing(_Tools):
+        def call(self, name, arguments):
+            super().call(name, arguments)
+            return Outcome(content=[], is_error=True, text="No such layer.")
+
+    target = config.workspace() / "redo_refused.aseprite"
+    session, _ = _session(tmp_path, tools=Refusing())
+    _one_turn(session.checkpoints, target, b"one", b"two")
+    session.undo()
+
+    session.manual("paint", {"filename": target.name}, "I drew.")
+
+    assert session.checkpoints.can_redo(), "nothing was written, so there is nothing newer to lose"
+    session.redo()
+    assert target.read_bytes() == b"two"
+    target.unlink()
+
+
+def test_redo_with_nothing_to_redo_changes_nothing_and_tells_nobody(tmp_path):
+    target = config.workspace() / "redo_nothing.aseprite"
+    session, claude = _session(tmp_path, _reply(_text("Fine.")))
+    _one_turn(session.checkpoints, target, b"one", b"two")
+    copies = sorted((tmp_path / "undo").iterdir())
+
+    assert session.redo() == {"restored": [], "removed": []}
+
+    assert target.read_bytes() == b"two" and session.checkpoints.can_undo()
+    assert sorted((tmp_path / "undo").iterdir()) == copies
+    assert session.events == []
+    _run(session, "hello")
+    assert claude.requests[0]["messages"][0]["content"] == "hello"
+    target.unlink()
+
+
+def test_a_redo_that_fails_part_way_can_be_finished_by_redoing_again(tmp_path, monkeypatch):
+    from aseprite_mcp.studio import checkpoints
+
+    first = config.workspace() / "redo_retry_a.aseprite"
+    second = config.workspace() / "redo_retry_b.aseprite"
+    first.write_bytes(b"a1")
+    second.write_bytes(b"b1")
+    points = Checkpoints(tmp_path / "undo")
+    points.begin_turn()
+    points.before_write({"filename": first.name, "output": second.name})
+    first.write_bytes(b"a2")
+    second.write_bytes(b"b2")
+    points.undo()
+
+    real = checkpoints.shutil.copy2
+
+    def fails_putting_the_second_back(source, target):
+        # Named by where it writes, not by how many copies came before it: redo also
+        # copies each file aside first, and those copies are not the ones under test.
+        if str(target) == str(second):
+            raise PermissionError("locked")
+        return real(source, target)
+
+    monkeypatch.setattr(checkpoints.shutil, "copy2", fails_putting_the_second_back)
+    with pytest.raises(PermissionError):
+        points.redo()
+    assert first.read_bytes() == b"a2" and second.read_bytes() == b"b1", "it stopped part way"
+    assert points.can_redo() and not points.can_undo(), "the step is still there to redo"
+
+    monkeypatch.setattr(checkpoints.shutil, "copy2", real)
+    points.redo()
+    assert (first.read_bytes(), second.read_bytes()) == (b"a2", b"b2")
+    points.undo()
+    assert (first.read_bytes(), second.read_bytes()) == (b"a1", b"b1"), "and it undoes cleanly"
+    first.unlink()
+    second.unlink()
+
+
+def test_an_undo_retried_after_failing_part_way_still_redoes_to_the_later_content(tmp_path, monkeypatch):
+    """The later content is taken before the undo touches anything. Taken again on the
+    retry, it would record the file the first attempt had already put back."""
+    from aseprite_mcp.studio import checkpoints
+
+    first = config.workspace() / "redo_undo_retry_a.aseprite"
+    second = config.workspace() / "redo_undo_retry_b.aseprite"
+    first.write_bytes(b"a1")
+    second.write_bytes(b"b1")
+    points = Checkpoints(tmp_path / "undo")
+    points.begin_turn()
+    points.before_write({"filename": first.name, "output": second.name})
+    first.write_bytes(b"a2")
+    second.write_bytes(b"b2")
+
+    real = checkpoints.shutil.copy2
+    restores = []
+
+    def fails_on_the_second_restore(source, target):
+        if checkpoints.Path(target) in (first, second):
+            if restores:
+                raise PermissionError("locked")
+            restores.append(target)
+        return real(source, target)
+
+    monkeypatch.setattr(checkpoints.shutil, "copy2", fails_on_the_second_restore)
+    with pytest.raises(PermissionError):
+        points.undo()
+    assert first.read_bytes() == b"a1" and second.read_bytes() == b"b2"
+
+    monkeypatch.setattr(checkpoints.shutil, "copy2", real)
+    points.undo()
+    points.redo()
+    assert (first.read_bytes(), second.read_bytes()) == (b"a2", b"b2")
+    first.unlink()
+    second.unlink()
+
+
+def test_the_model_is_told_when_undone_work_was_redone(tmp_path):
+    target = config.workspace() / "redo_told.aseprite"
+    session, claude = _session(tmp_path, _reply(_text("Understood.")))
+    _one_turn(session.checkpoints, target, b"one", b"two")
+
+    session.undo()
+    session.redo()
+    _run(session, "carry on")
+
+    said = claude.requests[0]["messages"][0]["content"]
+    assert said.index("I undid the last change") < said.index("I redid the change I had undone")
+    assert str(target) in said.split("I redid")[1]
+    assert [e["text"] for e in session.events if e["type"] == "notice"] == [
+        "Undid the last change.", "Redid the change."]
+    target.unlink()
+
+
+def test_redo_waits_for_a_running_turn_like_undo(tmp_path):
+    session, _ = _session(tmp_path)
+    session._busy.acquire()
+    try:
+        with pytest.raises(Busy):
+            session.redo()
+    finally:
+        session._busy.release()
+
+
+def test_the_page_can_redo_and_is_told_when_there_is_something_to_redo(studio):
+    session, server = studio
+    target = config.workspace() / "redo_route.aseprite"
+    _one_turn(session.checkpoints, target, b"one", b"two")
+
+    assert json.loads(_http(server, "/api/state")[1])["can_redo"] is False
+    assert _http(server, "/api/undo", body={})[0] == 200
+    assert json.loads(_http(server, "/api/state")[1])["can_redo"] is True
+
+    status, body, _ = _http(server, "/api/redo", body={})
+
+    assert status == 200 and json.loads(body) == {"restored": [str(target)], "removed": []}
+    assert target.read_bytes() == b"two"
+    assert json.loads(_http(server, "/api/state")[1])["can_redo"] is False
+    assert json.loads(_http(server, "/api/redo", body={})[1]) == {"restored": [], "removed": []}
+    target.unlink()
+
+
+def test_redo_keeps_a_copy_of_what_it_writes_over(tmp_path):
+    """Between an undo and a redo the same file can be saved from Aseprite itself. Redo
+    still puts the turn back, but that outside edit must not be the one thing lost."""
+    target = config.workspace() / "redo_outside.aseprite"
+    target.write_bytes(b"before the turn")
+    points = Checkpoints(tmp_path / "undo")
+    points.begin_turn()
+    points.before_write({"filename": target.name})
+    target.write_bytes(b"after the turn")
+    points.undo()
+    target.write_bytes(b"edited in aseprite meanwhile")
+
+    points.redo()
+
+    assert target.read_bytes() == b"after the turn"
+    kept = [copy.read_bytes() for copy in (tmp_path / "undo").iterdir()]
+    assert b"edited in aseprite meanwhile" in kept
+    target.unlink()
+
+
+def test_the_page_script_does_not_take_over_a_name_the_browser_owns():
+    """A function declared at the top level of a page script replaces the global of the
+    same name. One called `history` broke signing in on every launch, and neither a
+    syntax check nor any test here could see it."""
+    import re
+
+    script = web.page().decode()
+    declared = set(re.findall(r"^(?:async )?function (\w+)\(", script, re.M))
+    declared |= set(re.findall(r"^(?:const|let|var) (\w+)\b", script, re.M))
+    owned = {"history", "location", "navigator", "document", "window", "screen", "performance",
+             "event", "name", "status", "top", "parent", "self", "frames", "length", "origin",
+             "caches", "crypto", "indexedDB", "localStorage", "sessionStorage", "fetch", "focus",
+             "blur", "print", "stop", "find", "scroll", "alert", "confirm", "prompt", "postMessage"}
+    # `open`, `close` and `origin` are replaced on purpose; nothing in the page uses the
+    # browser's versions of them.
+    assert declared & owned <= {"origin"}, sorted(declared & owned)
+    assert "window.history.replaceState" in script
 
 
 # --- the API key ----------------------------------------------------------------------
@@ -1325,8 +1719,8 @@ def _http(server, path, *, token=None, host=None, body=None, content_type="appli
         return error.code, error.read(), error.headers
 
 
-def _serve(session, store=None):
-    server = make_server(session, keys=store or _Keys())
+def _serve(session, store=None, opened=None):
+    server = make_server(session, keys=store or _Keys(), opened=opened)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     signed = _http(server, "/api/session", token="", body={"ticket": server.studio_ticket})
     server.test_token = json.loads(signed[1])["token"]

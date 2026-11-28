@@ -24,8 +24,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
+
+from ..tools.common import resolve_path
 
 FOLDER = ".studio"
 NAME = "conversation.json"
@@ -98,6 +101,68 @@ class ConversationFile:
     def forget(self) -> None:
         with contextlib.suppress(OSError):
             self.path.unlink()
+
+
+# -- what was on the stage --------------------------------------------------------------
+
+OPENED = "opened.json"
+_MAX_FRAME = 100_000
+
+
+class LastOpened:
+    """The sprite and frame on the stage, so the studio reopens where the person left it.
+
+    It is its own small file and not part of the conversation, because a new chat, a
+    conversation too large to save or `--fresh` should not lose it. What it names may
+    have been deleted or renamed since, so `load` checks the file is still there and the
+    page falls back to the first sprite when it is not.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def can_reopen(self, file: Any, frame: Any) -> bool:
+        """Whether `file` names a file in the workspace and `frame` is a frame number."""
+        if not isinstance(file, str) or not file or len(file) > 260 or "\n" in file:
+            return False
+        if isinstance(frame, bool) or not isinstance(frame, int) or not 1 <= frame <= _MAX_FRAME:
+            return False
+        # Resolved the way the tools resolve a name, so one edited by hand to point
+        # outside the workspace is not reopened.
+        try:
+            return resolve_path(file).is_file()
+        except Exception:
+            return False
+
+    def save(self, file: Any, frame: Any) -> bool:
+        """Remember `file` at `frame`. Never raises; refuses what it could not reopen."""
+        if not self.can_reopen(file, frame):
+            return False
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # A name of its own: two requests saving at once would otherwise write the
+            # same temporary file and trip over each other moving it into place.
+            waiting = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
+            waiting.write_text(json.dumps({"version": VERSION, "file": file, "frame": frame}),
+                               encoding="utf-8")
+            os.replace(waiting, self.path)
+            return True
+        except OSError as exc:
+            print(f"aseprite-studio: what was open was not remembered ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+            return False
+
+    def load(self) -> dict[str, Any] | None:
+        """{file, frame} as last saved, or None when there is nothing that can be reopened."""
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(saved, dict) or saved.get("version") != VERSION:
+            return None
+        if not self.can_reopen(saved.get("file"), saved.get("frame")):
+            return None
+        return {"file": saved["file"], "frame": saved["frame"]}
 
 
 # -- a shortcut, so the studio starts from an icon -------------------------------------------
