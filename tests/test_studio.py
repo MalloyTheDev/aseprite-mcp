@@ -674,6 +674,122 @@ def test_only_so_many_references_can_wait_and_one_can_be_taken_back(tmp_path):
     assert len(session.attached) == agent.MAX_ATTACHMENTS - 1
 
 
+# --- kept between runs ----------------------------------------------------------------
+
+
+def _kept(tmp_path):
+    from aseprite_mcp.studio.project import ConversationFile
+
+    return ConversationFile(tmp_path / ".studio" / "conversation.json")
+
+
+def test_a_conversation_is_picked_up_where_it_was_left(tmp_path):
+    first, _ = _session(
+        tmp_path,
+        _reply(_text("Painting."), _use("a", "paint", filename="p.aseprite"), stop="tool_use"),
+        _reply(_text("Done.")),
+        store=_kept(tmp_path),
+    )
+    _run(first, "paint it")
+
+    second, claude = _session(tmp_path, _reply(_text("Still here.")), store=_kept(tmp_path))
+    assert second.restore() == "all"
+    _run(second, "and now?")
+
+    assert [e["type"] for e in second.events if e["type"] != "usage"][:3] == ["user", "text", "tool_call"]
+    sent = claude.requests[0]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "user", "assistant", "user"]
+    assert sent[1]["content"][1] == {"type": "tool_use", "id": "a", "name": "paint",
+                                     "input": {"filename": "p.aseprite"}}
+    assert sent[2]["content"][0]["tool_use_id"] == "a" and sent[-1]["content"] == "and now?"
+    json.dumps(sent)    # what is restored is plain data, ready to be sent again
+
+
+def test_a_history_made_under_another_model_is_shown_but_not_replayed(tmp_path):
+    """The thinking in a history is bound to the request it was made under, so a history
+    is only sent back to the model, prompt and tools that produced it."""
+    first, _ = _session(tmp_path, _reply(_text("Hello.")), store=_kept(tmp_path))
+    _run(first, "hi")
+
+    second, claude = _session(tmp_path, _reply(_text("Hello again.")), store=_kept(tmp_path),
+                              model="claude-sonnet-5-5")
+    assert second.restore() == "transcript"
+    _run(second, "hi again")
+
+    assert second.events[0] == {"type": "user", "text": "hi"}
+    assert any(e["type"] == "notice" and "starts fresh" in e["text"] for e in second.events)
+    assert [m["content"] for m in claude.requests[0]["messages"]] == ["hi again"]
+
+
+def test_a_crash_part_way_through_a_turn_loses_only_the_round_in_flight(tmp_path):
+    store = _kept(tmp_path)
+    session, _ = _session(
+        tmp_path,
+        _reply(_use("a", "paint", filename="p.aseprite"), stop="tool_use"),
+        KeyboardInterrupt(),
+        store=store,
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        _run(session, "paint it")
+
+    saved = store.load()
+    assert [m["role"] for m in saved["messages"]] == ["user", "assistant", "user"]
+    assert saved["messages"][2]["content"][0]["tool_use_id"] == "a", "a history the API will accept"
+    assert not session.busy
+
+
+def test_a_new_chat_forgets_the_saved_one_and_nothing_restores_from_an_empty_or_broken_file(tmp_path):
+    store = _kept(tmp_path)
+    session, _ = _session(tmp_path, _reply(_text("Hello.")), store=store)
+    _run(session, "hi")
+    assert store.path.is_file() and not store.path.with_suffix(".tmp").exists()
+
+    session.reset()
+    assert not store.path.exists()
+    assert _session(tmp_path, store=store)[0].restore() == "none"
+
+    store.path.write_text("{ this is not json", encoding="utf-8")
+    assert _session(tmp_path, store=store)[0].restore() == "none"
+    store.path.write_text(json.dumps({"version": 99, "messages": [], "events": [{}]}), encoding="utf-8")
+    assert _session(tmp_path, store=store)[0].restore() == "none"
+
+
+def test_a_save_that_fails_does_not_fail_the_turn(tmp_path, capsys):
+    from aseprite_mcp.studio.project import ConversationFile
+
+    blocked = tmp_path / "a-file-where-a-folder-should-be"
+    blocked.write_text("x", encoding="utf-8")
+    session, _ = _session(tmp_path, _reply(_text("Hello.")), store=ConversationFile(blocked / "c.json"))
+
+    assert _run(session, "hi")[0] == "end"
+    assert "was not saved" in capsys.readouterr().err
+
+
+def test_the_shortcut_runs_this_installation_without_a_console(monkeypatch, tmp_path):
+    from aseprite_mcp.studio import project
+
+    ran = {}
+
+    def run(command, **options):
+        ran["command"], ran["env"] = command, options["env"]
+        return NS(returncode=0, stdout=str(tmp_path / "Aseprite Studio.lnk") + "\n", stderr="")
+
+    monkeypatch.setattr(project.sys, "platform", "win32")
+    monkeypatch.setattr(project.subprocess, "run", run)
+
+    made = project.make_shortcut(str(tmp_path))
+
+    assert made.endswith("Aseprite Studio.lnk")
+    assert ran["env"]["STUDIO_SHORTCUT_FOLDER"] == str(tmp_path)
+    assert ran["env"]["STUDIO_SHORTCUT_TARGET"] == project.windowless_python()
+    script = ran["command"][-1]
+    assert str(tmp_path) not in script and "Bypass" not in script, "paths travel in the environment"
+    monkeypatch.setattr(project.sys, "platform", "linux")
+    with pytest.raises(OSError, match="Windows only"):
+        project.make_shortcut()
+
+
 # --- undo -----------------------------------------------------------------------------
 
 

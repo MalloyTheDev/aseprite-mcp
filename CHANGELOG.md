@@ -34,6 +34,13 @@ All notable changes to this project are documented here. The format is based on
   with a further pass only if the last one changed the drawing. And style notes kept in
   `studio-style.txt` are given to the model at the start of each conversation.
 
+  The conversation is saved in the workspace after every round of a turn and picked up
+  on the next start, so closing the window or a crash does not end it. The history the
+  model is sent is restored only when the model, the prompt and the tool list are
+  exactly what they were; otherwise the transcript is shown and the model starts fresh.
+  `aseprite-studio --shortcut` puts a desktop shortcut on Windows that starts the studio
+  without a terminal.
+
   The studio calls the tools through the same door an MCP client uses, so an unknown
   argument or a wrong type is refused by name and never run. To keep a session cheap,
   26 everyday tools are loaded and the other 139 are found with the tool search tool,
@@ -52,7 +59,7 @@ All notable changes to this project are documented here. The format is based on
   traded for, and the page is served with a Content-Security-Policy that allows only its
   own script. The Claude SDK, the window and the keychain library are an optional extra
   (`uv sync --locked --extra studio`); the MCP server imports none of them. There is no
-  installer yet and conversations are not saved between runs. See `docs/STUDIO.md`.
+  installer yet. See `docs/STUDIO.md`.
 
 ### Changed
 

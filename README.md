@@ -1232,8 +1232,9 @@ src/aseprite_mcp/
                   batch, gui, health (+ common.py)
   studio/         Aseprite Studio (beta), the desktop app: toolbox (the tools, for
                   the Messages API), agent (the conversation loop), checkpoints
-                  (undo), keys (the keychain), web (the loopback server), window
-                  (the app window) and static/ (the page and its pixel editor)
+                  (undo), keys (the keychain), project (the saved conversation),
+                  web (the loopback server), window (the app window) and static/
+                  (the page and its pixel editor)
 docs/TOOLS.md     full auto-generated tool reference, every registered tool
 docs/STUDIO.md    running the studio, what it costs, and how it is secured
 docs/CLIENTS.md   per-client setup, transports, and what to do when a client

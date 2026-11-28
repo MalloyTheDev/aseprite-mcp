@@ -41,11 +41,17 @@ and the studio does not ask.
 `python -m aseprite_mcp.studio` is the same command, for an environment where the
 console script is not on the path.
 
+To start it from an icon afterwards, run `uv run --no-sync aseprite-studio --shortcut`
+once. It puts a shortcut on your desktop that opens the studio with no terminal window.
+The shortcut points at this clone, so it works for as long as the clone stays where it is.
+
 | Option | What it does | Default |
 | --- | --- | --- |
 | `--model ID` | Claude model id. Also `ASEPRITE_STUDIO_MODEL`, and the picker in the window. | `claude-opus-5-5` |
 | `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`, and the picker. | `medium` |
 | `--max-spend DOLLARS` | The session's spending limit. Also `ASEPRITE_STUDIO_MAX_SPEND`, and the cost meter. | `5` |
+| `--fresh` | Start a new conversation instead of picking up the saved one. | off |
+| `--shortcut` | Put an Aseprite Studio shortcut on the desktop (Windows) and exit. | off |
 | `--browser` | Open in your default browser, not the app window. | off |
 | `--no-open` | Open nothing; print the link and serve until Ctrl+C. | off |
 
@@ -156,6 +162,18 @@ which is how the multi-file exports name their frames. Those are always new file
 
 **New chat** starts a fresh conversation. Files stay as they are.
 
+### Closing and coming back
+
+The conversation is saved in the workspace, in `.studio/conversation.json`, after every
+round of a turn. Open the studio again and it is where you left it, and a crash costs at
+most the round that was in flight.
+
+Claude picks up its side of the conversation only when the model, and the studio's own
+instructions and tool list, are exactly what they were. After you change the model or
+update the studio, the conversation is still shown, but Claude starts fresh, and the
+window says so. The file is plain text in your workspace: it holds what was said and
+drawn, and never the API key. The undo history is not kept between runs.
+
 ## What it costs
 
 You pay Anthropic for the tokens, at the API rates for the model you chose. The studio
@@ -222,6 +240,7 @@ Built and tested:
 - the app window, with a browser fallback;
 - hand editing on the stage: drawing, shapes, shading, selections, layers and frames;
 - reference images, review passes and house style notes;
+- conversations saved in the workspace and picked up on the next start;
 - key entry, stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 165 tools, called through the same validation an MCP client goes through, so an
@@ -231,10 +250,10 @@ Built and tested:
 
 Not built yet:
 
-- **An installer.** The studio starts from a clone with one command. A download that
-  installs it with an icon, with no Python or uv to set up, is the next step.
-- **Keeping a conversation.** It lives in memory. Closing the studio ends it, and so
-  does the undo history. The sprite files are on disk and stay.
+- **An installer.** The studio starts from a clone, with a desktop shortcut if you ask
+  for one. A download that needs no Python or uv to set up is the next step.
+- **Undo across runs.** The undo history ends when the studio closes. The sprite files
+  and the conversation stay.
 - **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps, tags.
 - **More than one conversation at once.** One studio, one conversation, one person.
 

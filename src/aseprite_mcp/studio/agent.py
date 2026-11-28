@@ -23,6 +23,7 @@ from ..app import INSTRUCTIONS
 from . import toolbox as default_toolbox
 from .checkpoints import Checkpoints
 from .keys import redact
+from .project import fingerprint
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
@@ -205,6 +206,7 @@ class Session:
         spend_cap: float | None = DEFAULT_SPEND_CAP,
         tool_loading: str | None = None,
         review_passes: int = DEFAULT_REVIEW_PASSES,
+        store: Any = None,
     ) -> None:
         self._client_factory = client_factory
         self._client: Any = None
@@ -234,6 +236,8 @@ class Session:
         # Reference images waiting to go with the next message.
         self._attached: list[dict[str, Any]] = []
         self._wrote: list[str] = []
+        # Where the conversation is kept between runs, if anywhere.
+        self._store = store
         # What the person did by hand since the model last looked, told to it once at
         # the start of its next turn so it does not build on a picture that has moved.
         self._since: list[str] = []
@@ -258,8 +262,39 @@ class Session:
             self.messages.clear()
             self.events.clear()
             self._styled = False
+            self._answered = False
+            if self._store is not None:
+                self._store.forget()
         finally:
             self._busy.release()
+
+    def save(self) -> None:
+        """Keep the conversation as it stands. Called after every round of a turn."""
+        if self._store is not None:
+            self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
+                             events=self.events)
+
+    def restore(self) -> str:
+        """Bring back the saved conversation. Returns `none`, `all` or `transcript`.
+
+        The transcript always comes back. The history Claude is sent comes back only
+        when it was produced under this exact model, prompt and tool list; see
+        `project.py` for why.
+        """
+        saved = self._store.load() if self._store is not None else None
+        if not saved or not saved["events"]:
+            return "none"
+        self.events[:] = saved["events"]
+        if saved.get("fingerprint") == fingerprint(self._request()):
+            self.messages[:] = saved["messages"]
+            self._answered = self._styled = bool(self.messages)
+            return "all"
+        self._record({"type": "notice", "text": (
+            "This conversation was saved under a different model or a different version of "
+            "the studio, so Claude does not remember it and starts fresh. Your files are as "
+            "you left them."
+        )})
+        return "transcript"
 
     def forget_client(self) -> None:
         """Drop the client so the next turn builds one with whatever key is current."""
@@ -427,6 +462,7 @@ class Session:
             emit({"type": "done", "reason": reason})
             return reason
         finally:
+            self.save()
             self._busy.release()
 
     def _turn(self, text: str, emit: Emit) -> str:
@@ -630,6 +666,9 @@ class Session:
             # Every result goes back in one message: splitting them teaches the model to
             # stop asking for several things at once.
             self.messages.append({"role": "user", "content": results})
+            # The history is whole again here, so this is the point a crash can lose
+            # nothing before.
+            self.save()
             if stopped:
                 emit({"type": "notice", "text": "Stopped."})
                 return "stopped"

@@ -12,6 +12,7 @@ from .. import config
 from . import window
 from .agent import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_SPEND_CAP, EFFORTS, MAX_SPEND_CAP, Session
 from .keys import KeyStore, quiet_the_logs
+from .project import FOLDER, NAME, ConversationFile, make_shortcut
 from .web import make_server, url_for
 
 _INSTALL = (
@@ -63,12 +64,23 @@ def main(argv: list[str] | None = None) -> None:
                         help=f"stop asking Claude for more once a session's estimated cost "
                              f"reaches this (default {DEFAULT_SPEND_CAP:.0f}, or "
                              "ASEPRITE_STUDIO_MAX_SPEND)")
+    parser.add_argument("--fresh", action="store_true",
+                        help="start a new conversation instead of picking up the saved one")
+    parser.add_argument("--shortcut", action="store_true",
+                        help="put an Aseprite Studio shortcut on the desktop (Windows) and exit")
     how = parser.add_mutually_exclusive_group()
     how.add_argument("--browser", action="store_true",
                      help="open in the default browser instead of the app window")
     how.add_argument("--no-open", action="store_true",
                      help="open nothing; print the link and serve until Ctrl+C")
     args = parser.parse_args(argv)
+
+    if args.shortcut:
+        try:
+            print(f"Created {make_shortcut()}")
+        except OSError as exc:
+            raise SystemExit(str(exc)) from None
+        return
 
     try:
         import anthropic  # noqa: F401
@@ -90,9 +102,13 @@ def main(argv: list[str] | None = None) -> None:
         in_window, args.browser = False, True
 
     keys = KeyStore()
+    store = ConversationFile(config.workspace() / FOLDER / NAME)
+    if args.fresh:
+        store.forget()
     session = Session(_client_factory(keys), model=args.model, effort=args.effort,
-                      spend_cap=DEFAULT_SPEND_CAP if cap is None else cap)
+                      spend_cap=DEFAULT_SPEND_CAP if cap is None else cap, store=store)
     server = make_server(session, keys=keys)
+    restored = session.restore()
 
     url = url_for(server)
     print("Aseprite Studio (beta)")
@@ -104,10 +120,14 @@ def main(argv: list[str] | None = None) -> None:
     except Exception as exc:
         print(f"  aseprite     NOT FOUND: {exc}")
     print(f"  api key      {keys.source() or 'not set yet; the studio will ask for it'}")
+    if restored != "none":
+        print("  conversation picked up where it was left" if restored == "all"
+              else "  conversation shown from last time; Claude starts fresh (different model or version)")
     if args.no_open:
         print(f"\n  {url}\n")
         print("The link works once, for the first page that opens it. Ctrl+C stops the studio.")
-    sys.stdout.flush()
+    if sys.stdout is not None:      # there is none when started from the shortcut
+        sys.stdout.flush()
 
     try:
         if in_window:
