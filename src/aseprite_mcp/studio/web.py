@@ -52,6 +52,7 @@ from ..core import asefile
 from ..core.errors import AsepriteMCPError
 from ..tools.common import resolve_path
 from . import keys as key_checks
+from . import launch
 from .agent import EFFORTS, MODELS, Busy, Session
 from .keys import KeyStore, check_shape, looks_like_key, redact
 from .project import FOLDER, OPENED, LastOpened
@@ -709,6 +710,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
         def _state(self) -> dict[str, Any]:
             return {
                 "version": __version__,
+                # What is running, for the page and for a bug report: the packaged app or
+                # an install of the package.
+                "packaged": launch.packaged(),
                 "model": session.model,
                 "effort": session.effort,
                 "models": list(MODELS),

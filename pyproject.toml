@@ -51,6 +51,11 @@ Issues = "https://github.com/MalloyTheDev/aseprite-mcp/issues"
 aseprite-mcp = "aseprite_mcp.server:main"
 aseprite-studio = "aseprite_mcp.studio.__main__:main"
 
+# The same entry point as a Windows GUI-subsystem launcher: no console window opens
+# behind the app. On other platforms the installer treats it as an ordinary script.
+[project.gui-scripts]
+aseprite-studio-app = "aseprite_mcp.studio.__main__:main"
+
 [dependency-groups]
 dev = [
     "pytest>=9.2.0", "hypothesis>=6", "ruff>=0.17.6",
@@ -58,6 +63,10 @@ dev = [
     # the `studio` extra is not installed.
     "anthropic>=2.14.0",
 ]
+# Only for building the packaged Windows app (scripts/build_studio.py). Not part of the
+# default groups, so a plain `uv sync` and CI never install it. Pinned exactly: the
+# frozen app is whatever this version produces, so it moves by a reviewed change.
+package = ["pyinstaller==6.22.3"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

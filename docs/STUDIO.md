@@ -66,6 +66,36 @@ folder it works in and `ASEPRITE_PATH` chooses the Aseprite it drives.
 The window needs a system web view (WebView2 on Windows, which Windows 11 includes).
 Where the window library is not installed, the studio opens in the browser and says so.
 
+### Started from an icon
+
+Started from the shortcut there is no terminal, so nothing the studio prints can be
+seen. Two things stand in for it:
+
+- **A message box** says why, whenever the studio stops before its window opens:
+  Aseprite's workspace cannot be used, the studio is already open there, the local
+  port is blocked, a setting cannot be read. It is the same sentence a terminal would
+  have shown.
+- **A log** holds everything else. On Windows it is
+  `%LOCALAPPDATA%\aseprite-mcp\logs\studio.log`, and the message box gives the path.
+  It is kept to two small files, about a megabyte in all, and your API key and the
+  window's one-time link are taken out of every line before it is written.
+
+`--no-open` and `--browser` need a terminal: the first prints a link there, and the
+second leaves the studio running with nothing but Ctrl+C to stop it. From an icon both
+are refused, with a message box saying so.
+
+### One studio per workspace
+
+A second studio started on a workspace that already has one open is refused, and the
+message names the one that is running. Two would overwrite each other's conversation.
+The check ends with the studio that made it, however it ends, so a crash never leaves
+a workspace locked. To run two at once, give the second a different workspace with
+`ASEPRITE_MCP_WORKSPACE`.
+
+If the workspace's `.studio` folder is a link to another folder, the studio stops and
+says so, because it would otherwise save the conversation wherever the link leads.
+That matters for a workspace you were sent or cloned: delete the link and start again.
+
 ## The window
 
 - **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, ellipse, shade,
@@ -262,6 +292,14 @@ conversation that saves again. Your sprite files are not affected either way.
 The file is plain text in your workspace: it holds what was said and drawn, and never
 the API key. The undo history is not kept between runs.
 
+Undo works from copies in a folder of the studio's own, named `aseprite_studio_` and
+some letters, in your temporary folder. When the studio closes, that folder is removed
+if nothing was undone or redone in the session. If something was, the folder is kept,
+with a `KEPT-README.txt` inside saying why: it may hold the only copy of a file that
+an undo took away. Delete the whole folder when you are sure you need nothing in it.
+A folder left by a studio that crashed is removed at the next start, unless it is one
+of those.
+
 The studio also remembers which sprite and frame were on the stage, in
 `.studio/opened.json`, and opens there next time.
 
@@ -379,7 +417,10 @@ Built and tested:
 Not built yet:
 
 - **An installer.** The studio starts from a clone, with a desktop shortcut if you ask
-  for one. A download that needs no Python or uv to set up is the next step.
+  for one. A folder that runs without Python or uv can be built from a clone
+  (`scripts/build_studio.py`, described in [DEVELOPMENT.md](DEVELOPMENT.md)), but none
+  is published yet, and one built that way is unsigned, so Windows warns before
+  running it.
 - **Undo across runs.** The undo history ends when the studio closes. The sprite files
   and the conversation stay.
 - **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps.

@@ -10,6 +10,7 @@ so the loop can be tested against a scripted client on a machine with no SDK and
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
@@ -395,6 +396,23 @@ class Session:
     def stop(self) -> None:
         """Ask the running turn to end at the next safe point."""
         self._cancel.set()
+
+    def close(self, wait: float = 5.0) -> None:
+        """At exit: end the running turn, then tidy away the undo folder. Never raises.
+
+        The folder is only touched once no turn, undo or stroke is running, since one
+        could be copying into it or moving a file aside. One that does not stop within
+        `wait` seconds leaves the folder where it is; the next start removes it once
+        this process has gone. The session is not released afterwards: nothing more is
+        to be written through it.
+        """
+        self.stop()
+        if not self._busy.acquire(timeout=wait):
+            return
+        # Tidying up is never a reason not to exit; a stand-in history in a test, or a
+        # surprise, ends here.
+        with contextlib.suppress(Exception):
+            self.checkpoints.close()
 
     def reset(self) -> None:
         """Start a new conversation. Spend and undo history carry over."""

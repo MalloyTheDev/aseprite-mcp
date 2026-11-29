@@ -16,20 +16,59 @@ after the undo would overwrite that work with the older picture.
 Nothing is deleted. Undoing moves a file the turn created into the session folder
 instead of removing it, and every copy is kept until the studio exits, so an undo or a
 redo that was itself a mistake can be recovered by hand.
+
+When the studio exits, the folder goes, unless an undo or a redo was ever taken in it.
+Until then every copy in it is an older state of a file that is still in the workspace,
+and the undo history is only for the session. From the first undo on, the folder can
+hold the only copy of something: a file that was taken away, or the work an undo
+replaced. Telling those apart from the plain copies would mean trusting bookkeeping to
+decide what to destroy, so the whole folder is kept instead, with a note in it saying
+what it is, until the system clears its temporary files.
+
+A folder this studio made carries a lock file, held for as long as the studio runs (see
+`locks`). That is what lets a later start remove folders left by a studio that crashed:
+one with the lock file, no note, and a lock nobody holds is provably this app's and
+provably finished with. Anything else in the temporary folder is left alone.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
+import stat
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ..tools.common import resolve_path
+from . import locks
 
 # Deep enough for an asset spec or an operation batch, shallow enough to stop.
 _MAX_DEPTH = 6
+
+PREFIX = "aseprite_studio_"
+# Held by the running studio; its first line is what marks the folder as this app's.
+OWNER = "owner.lock"
+_MARK = "aseprite-studio undo folder"
+# Written before the first undo or redo touches a file, for the person who finds the
+# folder. The decision to keep it is also a line in the owner file (`_KEPT_LINE`), so
+# that deleting this note alone does not turn the folder into one to sweep away.
+KEPT = "KEPT-README.txt"
+_KEPT_LINE = "kept"
+_KEPT_TEXT = (
+    "Aseprite Studio kept this folder when it closed, because an undo or a redo was\n"
+    "taken in that session. It may hold the only copy of a file that undo took away, or\n"
+    "of work that an undo replaced. Files are numbered in the order they were copied;\n"
+    "each keeps its original extension. Delete the whole folder once you are sure you do\n"
+    "not need anything in it; the studio will not delete it.\n"
+)
+
+
+def scratch_parent() -> Path:
+    """Where the undo folders are made: the system temporary folder."""
+    return Path(tempfile.gettempdir())
 
 
 def named_files(arguments: Any) -> list[Path]:
@@ -86,8 +125,23 @@ class Checkpoints:
     """The undo history, newest last, and the turns undone since the last write."""
 
     def __init__(self, root: Path | None = None) -> None:
-        self._root = Path(root) if root else Path(tempfile.mkdtemp(prefix="aseprite_studio_"))
-        self._root.mkdir(parents=True, exist_ok=True)
+        """`root` is a folder the caller owns, which is never removed. Without one, a
+        folder of the studio's own is made, held, and removed at `close`."""
+        self._held: locks.Held | None = None
+        self._owned = not root
+        self._closed = False
+        self._kept = False
+        if root:
+            self._root = Path(root)
+            self._root.mkdir(parents=True, exist_ok=True)
+        else:
+            self._root = Path(tempfile.mkdtemp(prefix=PREFIX, dir=scratch_parent()))
+            try:
+                self._held = locks.try_hold(self._root / OWNER, f"{_MARK}\npid {os.getpid()}\n")
+            except OSError:
+                # Undo still works. Without the mark the folder is simply never taken
+                # for a crashed run's, and `close` still removes it.
+                self._held = None
         self._turns: list[_Turn] = []
         self._undone: list[_Turn] = []
         self._copies = 0
@@ -95,6 +149,49 @@ class Checkpoints:
     @property
     def root(self) -> Path:
         return self._root
+
+    @property
+    def kept(self) -> bool:
+        """Whether the folder may hold the only copy of something, and so stays."""
+        return self._kept
+
+    def _keep(self) -> None:
+        """Mark the folder as one to keep, before anything that makes it one.
+
+        Raises if the note cannot be written, so the undo stops before it has touched
+        a file: a crashed run's folder without the note would be removed at the next
+        start, taken-away files and all.
+        """
+        already, self._kept = self._kept, True
+        if self._owned:
+            if self._held is not None and not already:
+                self._held.note(f"{_MARK}\npid {os.getpid()}\n{_KEPT_LINE}\n")
+            note = self._root / KEPT
+            if not note.is_file():
+                note.write_text(_KEPT_TEXT, encoding="utf-8")
+
+    def close(self) -> bool:
+        """At exit: remove the folder unless it is one to keep. Returns whether it went.
+
+        Never raises, because a failure to tidy up must not stop the studio exiting.
+        A folder the caller gave is never removed.
+        """
+        if not self._owned or self._closed:
+            return False
+        self._closed = True
+        held, self._held = self._held, None
+        keep = self._kept or _marked_kept(self._root)
+        if held is not None:
+            held.release()
+        if keep:
+            return False
+        try:
+            shutil.rmtree(self._root)
+        except OSError:
+            # Something still has a file open (an antivirus scan, another studio's
+            # sweep). What is left has the mark and no lock, so a later start removes it.
+            return False
+        return True
 
     def begin_turn(self) -> None:
         self._turns.append(_Turn(before={}))
@@ -181,6 +278,7 @@ class Checkpoints:
         # touched, and kept on the turn: a retry that took it again would record a file
         # it had already put back as the turn's own work, and redo would lose that work.
         turn = self._turns[-1]
+        self._keep()
         if turn.after is None:
             turn.after = self._snapshot(turn.before)
         moved = self._put(turn.before)
@@ -203,6 +301,7 @@ class Checkpoints:
         # As with undo, the step is only taken off once every file is back, so a redo
         # that fails part way is finished by redoing again.
         turn = self._undone[-1]
+        self._keep()
         if turn.overwritten is None:
             turn.overwritten = self._snapshot(list(turn.after or {}))
         moved = self._put(turn.after or {})
@@ -213,3 +312,81 @@ class Checkpoints:
         turn.cleared = None
         self._turns.append(turn)
         return moved
+
+
+# -- what crashed runs left behind --------------------------------------------------------
+
+
+def _only_plain_files(folder: Path) -> bool:
+    """Whether everything in `folder` is an ordinary file: no folder, link or junction.
+
+    The studio puts nothing else in its folders, so anything else means the folder is
+    not one of them, and deleting through a link could reach somewhere that is not.
+    """
+    with os.scandir(folder) as entries:
+        return all(entry.is_file(follow_symlinks=False) for entry in entries)
+
+
+def _marked_kept(folder: Path) -> bool:
+    """Whether the folder says to keep it: by its note, or by the line in its owner file."""
+    if (folder / KEPT).exists():
+        return True
+    return _KEPT_LINE in locks.note_of(folder / OWNER).splitlines()
+
+
+def _ours(folder: Path) -> bool:
+    """Whether `folder` is a real folder of this user's, marked as a studio undo folder."""
+    try:
+        status = os.lstat(folder)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(status.st_mode) or locks.is_link(folder):
+        return False
+    if sys.platform != "win32" and status.st_uid != os.getuid():
+        # The temporary folder is shared between accounts there; another's is not ours.
+        return False
+    owner = folder / OWNER
+    if locks.is_link(owner) or not owner.is_file():
+        return False
+    return locks.note_of(owner).startswith(_MARK)
+
+
+def sweep(parent: Path | None = None) -> list[Path]:
+    """Remove undo folders left by studios that stopped without closing. Never raises.
+
+    A folder goes only if it is marked as this app's, holds nothing but ordinary files,
+    has no note saying to keep it, and its lock can be taken, which the system allows
+    only once the studio that held it has ended. The lock is held while the folder is
+    emptied, so the check and the removal are about the same moment.
+    """
+    removed: list[Path] = []
+    parent = Path(parent) if parent is not None else scratch_parent()
+    try:
+        candidates = sorted(parent.glob(PREFIX + "*"))
+    except OSError:
+        return removed
+    for folder in candidates:
+        try:
+            if not _ours(folder) or _marked_kept(folder) or not _only_plain_files(folder):
+                continue
+            owner = folder / OWNER
+            held = locks.try_hold(owner)
+            if held is None:
+                continue                    # a studio that is running now
+            try:
+                # Looked at again under the lock: the note could have been written by
+                # the owner just before it ended.
+                if _marked_kept(folder) or not _only_plain_files(folder):
+                    continue
+                for item in folder.iterdir():
+                    if item.name != OWNER:
+                        item.unlink()
+            finally:
+                held.release()
+            owner.unlink()
+            folder.rmdir()
+            removed.append(folder)
+        except OSError:
+            # A folder that could not be looked at or emptied is left for next time.
+            continue
+    return removed

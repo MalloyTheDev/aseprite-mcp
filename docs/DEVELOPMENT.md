@@ -337,6 +337,70 @@ timeout, and shut its server down in a fixture teardown.
   hand) or the tool loop (by Claude), both of which take the checkpoint before the tool
   runs. Do not call a drawing function directly from a route.
 
+### Building the packaged app
+
+For people without Python, the studio can be frozen into a folder of its own: a
+[PyInstaller](https://pyinstaller.org/) one-folder build with the interpreter and every
+dependency inside. It is **Windows only for now**; the script refuses to run anywhere else
+and says so. Nothing is published yet, so [STUDIO.md](STUDIO.md) still tells people to run
+the studio from a source checkout.
+
+```bash
+uv sync --locked --extra studio --group package
+uv run --no-sync python scripts/build_studio.py
+```
+
+The `package` dependency group holds PyInstaller, pinned to one exact version in
+[`pyproject.toml`](../pyproject.toml) and recorded in `uv.lock`. It is not a default
+group, so a plain `uv sync` and CI's tests never install it, and the build never fetches
+an unpinned copy. The script refuses to start if the installed PyInstaller is not the
+pinned one, or if the studio extra is missing. The build takes about a minute.
+
+What `scripts/build_studio.py` does, stopping at the first step that fails:
+
+1. Builds from [`studio.spec`](../packaging/studio.spec) and
+   [`studio_launcher.py`](../packaging/studio_launcher.py) into `build/studio` and
+   `dist/studio/AsepriteStudio`. Both folders are git-ignored. UPX is not used (it raises
+   antivirus false positives) and there is no icon yet.
+2. Scans the folder. Both executables and the page must be there, and nothing from
+   outside the dependencies: no `aseprite` executable or library, no `.env` or key file,
+   no `workspace/`, `tests/` or `.git`.
+3. Starts the built console executable with `--no-open` against a throwaway workspace,
+   with no API key in its environment and the keychain turned off. It reads the link the
+   executable prints, requests `/`, and requires the page to be byte for byte what
+   `aseprite_mcp.studio.web.page()` returns from source, with the same
+   Content-Security-Policy. It then stops the executable and everything it started. No
+   window is opened, ever.
+4. Writes `dist/aseprite-studio-<version>-windows-x64.zip` and a `.sha256` file beside
+   it, and prints the folder size, the zip size, the file count, the hash and the time.
+
+`--skip-build` checks and zips the folder already in `dist/studio`, and `--keep` keeps
+the throwaway workspace for a look. There is no option to skip the checks. The folder
+holds two executables that share every library: `Aseprite Studio.exe`, with no console,
+which is what a person starts, and `aseprite-studio.exe`, with one, which shows a
+traceback and takes `--help`, `--no-open` and `--browser`. The second costs about 15 MB and
+is also what the build checks, since the first has nowhere to print. The pure-tier tests in
+[`test_build_studio.py`](../tests/test_build_studio.py) cover the scan, the zip and its
+hash, the platform refusal and the options without running PyInstaller. A source install
+also gets `aseprite-studio-app`, the same entry point as a windowless launcher.
+
+The workflow [`studio-build.yml`](../.github/workflows/studio-build.yml) runs the same
+script on a Windows runner and keeps the zip and its hash as a workflow artifact. It
+starts only when a maintainer runs it by hand, has read-only permissions, and creates no
+release: publishing the binary is a separate decision.
+
+Two things to know before anyone downloads the result:
+
+- **It is unsigned.** Windows SmartScreen will warn that it is an unrecognised app, and
+  the person has to choose "More info" and then "Run anyway". Smart App Control, which
+  some Windows 11 machines run in enforcement mode, blocks unsigned programs outright
+  with no way to continue. Code signing is a decision that has not been made, and until it
+  is, the published hash is how someone checks what they downloaded.
+- **Aseprite is never bundled.** It is paid software that people install themselves, and
+  the packaged studio finds it the way the source install does (`ASEPRITE_PATH`, the
+  usual install folders). The scan fails the build if anything named for the editor is in
+  the folder.
+
 ## Local release gate
 
 Use this for the full local check on a machine with Aseprite installed.

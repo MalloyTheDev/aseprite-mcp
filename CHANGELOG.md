@@ -53,6 +53,20 @@ All notable changes to this project are documented here. The format is based on
   `aseprite-studio --shortcut` puts a desktop shortcut on Windows that starts the studio
   without a terminal.
 
+  Started without a terminal, the studio no longer fails in silence: a reason for
+  stopping is shown in a message box, and its output goes to a small log with the API
+  key and the window's one-time link taken out. A second studio on a workspace that
+  already has one open is refused, by a lock the system drops when its holder ends, so
+  a crash leaves nothing locked. The lock file is never opened through a symbolic
+  link, a junction or a hard link, and a `.studio` folder that is a link stops the
+  start, so a workspace obtained from someone else cannot aim the studio's writes at a
+  file outside it. The undo folder is removed at exit unless an undo or a redo was
+  taken, in which case it is kept with a note, and folders left by a crashed studio
+  are removed at the next start. `scripts/build_studio.py` builds a folder that runs
+  without Python (PyInstaller, one folder, unsigned), checks what went into it, starts
+  it, and compares the page it serves with the source; a manually started workflow does
+  the same on a Windows runner. No build is published.
+
   Each message tells the model which file, frame, layer and selected box are on the
   stage. The loop handles what the live API sends that a stand-in does not: a reply cut
   off before it closed is not kept or run, an empty reply ends the turn without entering

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..tools.common import resolve_path
+from . import launch, locks
 
 FOLDER = ".studio"
 NAME = "conversation.json"
@@ -174,7 +175,7 @@ $link = Join-Path $folder 'Aseprite Studio.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($link)
 $shortcut.TargetPath = $env:STUDIO_SHORTCUT_TARGET
-$shortcut.Arguments = '-m aseprite_mcp.studio'
+$shortcut.Arguments = [string]$env:STUDIO_SHORTCUT_ARGS
 $shortcut.WorkingDirectory = $env:STUDIO_SHORTCUT_START
 $shortcut.Description = 'Aseprite Studio (beta)'
 $shortcut.Save()
@@ -182,25 +183,42 @@ Write-Output $link
 """
 
 
+# The packaged app's windowed executable. The packaged folder also holds a console one,
+# for --help and for debugging, and a shortcut made from that should still open the
+# windowed one, as a shortcut made from python.exe runs pythonw.exe.
+APP_EXE = "Aseprite Studio.exe"
+
+
 def windowless_python() -> str:
-    """The interpreter that runs without a console window, where there is one."""
+    """What a shortcut runs: the program that starts without a console window.
+
+    From an install of the package, that is this installation's pythonw.exe. In the
+    packaged app there is no interpreter to name: the program is the app itself.
+    """
     here = Path(sys.executable)
-    quiet = here.with_name("pythonw.exe")
+    quiet = here.with_name(APP_EXE if launch.packaged() else "pythonw.exe")
     return str(quiet if quiet.is_file() else here)
+
+
+def shortcut_arguments() -> str:
+    """What the shortcut passes to `windowless_python()`: none to the packaged app."""
+    return "" if launch.packaged() else "-m aseprite_mcp.studio"
 
 
 def make_shortcut(folder: str | None = None) -> str:
     """Put an Aseprite Studio shortcut on the desktop (Windows). Returns where it is.
 
-    The shortcut runs this installation's own interpreter, so it keeps working as long
-    as the clone and its environment stay where they are. Everything it needs is passed
-    through the environment, not written into the script, so a path with a quote or a
-    dollar sign in it cannot change what the script does.
+    The shortcut runs this installation's own interpreter, or the packaged app itself,
+    so it keeps working as long as the clone and its environment, or the app's folder,
+    stay where they are. Everything it needs is passed through the environment, not
+    written into the script, so a path with a quote or a dollar sign in it cannot change
+    what the script does.
     """
     if sys.platform != "win32":
         raise OSError("Shortcuts are made on Windows only for now. Start the studio with "
                       "`aseprite-studio` from a terminal.")
     env = {**os.environ, "STUDIO_SHORTCUT_TARGET": windowless_python(),
+           "STUDIO_SHORTCUT_ARGS": shortcut_arguments(),
            "STUDIO_SHORTCUT_START": str(Path.home())}
     if folder:
         env["STUDIO_SHORTCUT_FOLDER"] = folder
@@ -211,3 +229,54 @@ def make_shortcut(folder: str | None = None) -> str:
     if done.returncode != 0 or not done.stdout.strip():
         raise OSError(f"Windows did not create the shortcut: {done.stderr.strip() or 'no reason given'}")
     return done.stdout.strip().splitlines()[-1]
+
+
+# -- one studio per workspace -------------------------------------------------------------
+
+LOCK = "studio.lock"
+
+
+class WorkspaceRefused(Exception):
+    """The studio will not start on this workspace. The message says what to do."""
+
+
+class WorkspaceInUse(WorkspaceRefused):
+    """Another studio is running on this workspace."""
+
+
+def claim_workspace(workspace: Path) -> locks.Held | None:
+    """Hold `workspace` for this studio until `release`, or until the process ends.
+
+    Two studios on one workspace would each overwrite the other's conversation and
+    record of what was open, so a second is refused. The lock is the system's (see
+    `locks`), so a studio that crashed holds nothing and a new one starts as usual. Two
+    studios on different workspaces never meet.
+
+    Returns None when the workspace's file system cannot lock at all (some network
+    drives): the studio then runs unguarded rather than not at all, because this guards
+    against an accident, not an attacker.
+    """
+    path = Path(workspace) / FOLDER / LOCK
+    if locks.is_link(path.parent):
+        # The conversation and the record of what was open are written in that folder.
+        # A workspace from someone else could point it at a folder of the person's own.
+        raise WorkspaceRefused(
+            f"The {FOLDER} folder in this workspace is a link to somewhere else, so the "
+            f"studio will not write through it: {path.parent}. Delete the link (not what "
+            "it points to) and start the studio again; it makes a new folder.")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        held = locks.try_hold(path, f"pid {os.getpid()}\n")
+    except OSError as exc:
+        print(f"aseprite-studio: could not check for another studio on this workspace "
+              f"({type(exc).__name__}: {exc}); carrying on without the check.", file=sys.stderr)
+        return None
+    if held is None:
+        said = locks.note_of(path).split()
+        which = f" (process {said[1]})" if len(said) >= 2 and said[0] == "pid" and said[1].isdigit() else ""
+        raise WorkspaceInUse(
+            f"Aseprite Studio is already open on this workspace{which}: {workspace}. "
+            "Switch to that window, or close it and start the studio again. To run a second "
+            "studio at the same time, give it a different workspace by setting "
+            "ASEPRITE_MCP_WORKSPACE.")
+    return held

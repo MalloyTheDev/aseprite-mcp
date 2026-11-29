@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
 import pathlib
 import subprocess
 import sys
@@ -22,9 +23,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from aseprite_mcp import config
+from aseprite_mcp import __version__, config
 from aseprite_mcp.core import runner
-from aseprite_mcp.studio import agent, keys, toolbox, web
+from aseprite_mcp.studio import agent, checkpoints, keys, launch, locks, project, toolbox, web
 from aseprite_mcp.studio.agent import Busy, Session, Usage
 from aseprite_mcp.studio.checkpoints import Checkpoints, named_files
 from aseprite_mcp.studio.keys import ACCOUNT, SERVICE, KeyStore
@@ -32,6 +33,8 @@ from aseprite_mcp.studio.toolbox import Outcome
 from aseprite_mcp.studio.web import make_server, url_for
 
 _A_KEY = "sk-ant-test-0123456789abcdef"
+# The real one, kept before the fixture below points every test's log somewhere else.
+_REAL_LOG_PATH = launch.log_path
 TESTS = pathlib.Path(__file__).resolve().parent
 
 # --- a scripted Claude ----------------------------------------------------------------
@@ -142,6 +145,25 @@ def _answered(messages) -> bool:
         if wanted and [b["tool_use_id"] for b in messages[index + 1]["content"]] != wanted:
             return False
     return True
+
+
+@pytest.fixture(autouse=True)
+def desktop(tmp_path, monkeypatch):
+    """Where a start-up would reach outside the test, pointed inside it.
+
+    The undo folders a studio makes go under the test's own folder instead of the
+    system's temporary one, so no test leaves one behind or sweeps up a real one; the
+    log goes there too; and a message box is recorded instead of shown, because a test
+    must never open a real dialog.
+    """
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    dialogs: list[tuple[str, str]] = []
+    monkeypatch.setattr(checkpoints, "scratch_parent", lambda: scratch)
+    monkeypatch.setattr(launch, "log_path", lambda: tmp_path / "logs" / "studio.log")
+    monkeypatch.setattr(launch, "show_message",
+                        lambda text, title=launch.TITLE: dialogs.append((title, text)))
+    return NS(scratch=scratch, dialogs=dialogs, log=tmp_path / "logs" / "studio.log")
 
 
 # --- the tool bridge ------------------------------------------------------------------
@@ -1378,6 +1400,7 @@ def test_the_shortcut_runs_this_installation_without_a_console(monkeypatch, tmp_
     assert made.endswith("Aseprite Studio.lnk")
     assert ran["env"]["STUDIO_SHORTCUT_FOLDER"] == str(tmp_path)
     assert ran["env"]["STUDIO_SHORTCUT_TARGET"] == project.windowless_python()
+    assert ran["env"]["STUDIO_SHORTCUT_ARGS"] == "-m aseprite_mcp.studio"
     script = ran["command"][-1]
     assert str(tmp_path) not in script and "Bypass" not in script, "paths travel in the environment"
     monkeypatch.setattr(project.sys, "platform", "linux")
@@ -2996,3 +3019,763 @@ def test_the_app_falls_back_to_the_browser_when_there_is_no_window(monkeypatch, 
 
     assert opened == ["http://127.0.0.1:1/?t=tick"]
     assert "opening in the browser instead" in capsys.readouterr().out
+
+
+# --- starting without a console -------------------------------------------------------
+#
+# What these can prove: that every way `main` stops reaches the message box when there
+# is no console, with the same sentence a console would have printed; that the log is
+# written, bounded and scrubbed; that a console start is unchanged. What they cannot:
+# that a real windowless process really has None streams (a packaged build
+# showed it), or that the real MessageBoxW appears, which no test may open.
+
+
+def _windowless(monkeypatch):
+    """A start from an icon: no console, and nothing to print to."""
+    monkeypatch.setattr(launch, "has_console", lambda: False)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+
+def _ready_to_start(monkeypatch, tmp_path):
+    """Everything `main` needs, short of the reason a case gives it to stop."""
+    from aseprite_mcp.studio import __main__ as app
+
+    monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.delenv("ASEPRITE_STUDIO_MAX_SPEND", raising=False)
+    monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    monkeypatch.setattr(app, "KeyStore", _Keys)
+    monkeypatch.setattr(app.window, "available", lambda: True)
+
+    def window_run(_url):
+        raise AssertionError("this start should have stopped before the window")
+
+    monkeypatch.setattr(app.window, "run", window_run)
+    return app
+
+
+def _stop_shortcut(monkeypatch, app, tmp_path, later):
+    def refuse():
+        raise OSError("Windows did not create the shortcut: access is denied")
+    monkeypatch.setattr(app, "make_shortcut", refuse)
+    return ["--shortcut"], "did not create the shortcut"
+
+
+def _stop_no_open(monkeypatch, app, tmp_path, later):
+    return ["--no-open"], "no console to print it to"
+
+
+def _stop_browser(monkeypatch, app, tmp_path, later):
+    return ["--browser"], "no window to close"
+
+
+def _stop_sdk(monkeypatch, app, tmp_path, later):
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    return [], "uv sync --locked --extra studio"
+
+
+def _stop_spend(monkeypatch, app, tmp_path, later):
+    monkeypatch.setenv("ASEPRITE_STUDIO_MAX_SPEND", "lots")
+    return [], "ASEPRITE_STUDIO_MAX_SPEND give a number of dollars"
+
+
+def _stop_window(monkeypatch, app, tmp_path, later):
+    monkeypatch.setattr(app.window, "available", lambda: False)
+    return [], "needs pywebview"
+
+
+def _stop_workspace(monkeypatch, app, tmp_path, later):
+    from aseprite_mcp.core.errors import WorkspaceError
+
+    def unusable():
+        raise WorkspaceError("Cannot use 'Q:\\\\nowhere' as the workspace: no such drive.")
+    monkeypatch.setattr(app.config, "workspace", unusable)
+    return [], "Cannot use 'Q:"
+
+
+def _stop_in_use(monkeypatch, app, tmp_path, later):
+    later.append(project.claim_workspace(tmp_path / "ws").release)
+    return [], "already open on this workspace"
+
+
+def _stop_effort(monkeypatch, app, tmp_path, later):
+    monkeypatch.setenv("ASEPRITE_STUDIO_EFFORT", "extreme")
+    return [], "ASEPRITE_STUDIO_EFFORT"
+
+
+def _stop_port(monkeypatch, app, tmp_path, later):
+    def blocked(*_a, **_k):
+        raise OSError("[WinError 10013] An attempt was made to access a socket in a way forbidden")
+    monkeypatch.setattr(app, "make_server", blocked)
+    return [], "could not open its local port"
+
+
+# One per `raise SystemExit(...)` in the start-up, in the order they are reached.
+_EVERY_STOP = [_stop_shortcut, _stop_no_open, _stop_browser, _stop_sdk, _stop_spend, _stop_window,
+               _stop_workspace, _stop_in_use, _stop_effort, _stop_port]
+
+
+def test_every_reason_the_start_up_stops_for_is_one_of_the_cases_below():
+    from aseprite_mcp.studio import __main__ as app
+
+    source = "".join(inspect.getsource(f) for f in (app._run, app._serve, app._show))
+
+    assert source.count("raise SystemExit(") == len(_EVERY_STOP), \
+        "a new way to stop needs a case in _EVERY_STOP, so it is shown without a console too"
+
+
+@pytest.mark.parametrize("stop", _EVERY_STOP, ids=lambda f: f.__name__)
+def test_without_a_console_every_reason_for_stopping_is_shown_in_a_box_and_logged(
+        monkeypatch, tmp_path, desktop, stop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    later = []
+    argv, said = stop(monkeypatch, app, tmp_path, later)
+    _windowless(monkeypatch)
+
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            app.main(argv)
+    finally:
+        for undo in later:
+            undo()
+
+    assert stopped.value.code == 1
+    (title, text), = desktop.dialogs
+    assert title == "Aseprite Studio" and said in text
+    assert f"The log is at {desktop.log}" in text
+    assert said in desktop.log.read_text(encoding="utf-8")
+    assert sys.stdout is None and sys.stderr is None, "the streams are put back as they were"
+
+
+@pytest.mark.parametrize("stop", [_stop_spend, _stop_in_use, _stop_port], ids=lambda f: f.__name__)
+def test_with_a_console_a_reason_for_stopping_is_printed_as_before_and_no_box_is_shown(
+        monkeypatch, tmp_path, desktop, stop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    later = []
+    argv, said = stop(monkeypatch, app, tmp_path, later)
+    monkeypatch.setattr(launch, "has_console", lambda: True)
+
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            app.main(argv)
+    finally:
+        for undo in later:
+            undo()
+
+    assert isinstance(stopped.value.code, str) and said in stopped.value.code
+    assert desktop.dialogs == [] and not desktop.log.exists()
+
+
+def test_without_a_console_options_it_cannot_read_are_still_reported(monkeypatch, tmp_path, desktop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    _windowless(monkeypatch)
+
+    with pytest.raises(SystemExit) as stopped:
+        app.main(["--colour", "red"])
+
+    assert stopped.value.code == 1
+    (_, text), = desktop.dialogs
+    assert "stopped before it could open" in text
+    assert "unrecognized arguments: --colour" in desktop.log.read_text(encoding="utf-8")
+
+
+def test_without_a_console_an_unexpected_error_is_shown_and_its_traceback_logged(
+        monkeypatch, tmp_path, desktop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the socket layer fell over")
+
+    monkeypatch.setattr(app, "make_server", broken)
+    _windowless(monkeypatch)
+
+    with pytest.raises(SystemExit):
+        app.main([])
+
+    (_, text), = desktop.dialogs
+    assert "unexpected error (RuntimeError: the socket layer fell over)" in text
+    logged = desktop.log.read_text(encoding="utf-8")
+    assert "Traceback" in logged and "the socket layer fell over" in logged
+
+
+def test_without_a_console_the_start_is_logged_and_the_ticket_and_keys_are_not(
+        monkeypatch, tmp_path, desktop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    seen = {}
+
+    def window_run(url):
+        seen["ticket"] = url.split("?t=", 1)[1]
+        # What a careless library might print: the link, and a key in an error.
+        print(f"opening {url}")
+        print(f"request failed for {_A_KEY}", file=sys.stderr)
+
+    monkeypatch.setattr(app.window, "run", window_run)
+    _windowless(monkeypatch)
+
+    app.main([])
+
+    logged = desktop.log.read_text(encoding="utf-8")
+    assert "spend limit" in logged and f"version      {__version__}" in logged
+    assert seen["ticket"] not in logged and _A_KEY not in logged
+    assert "opening http://127.0.0.1:" in logged, "the line is kept with the ticket taken out"
+    assert desktop.dialogs == [], "a studio that ran and closed has nothing to report"
+
+
+def test_the_log_is_kept_to_two_small_files_however_much_is_written(monkeypatch, tmp_path):
+    monkeypatch.setattr(launch, "MAX_LOG", 1000)
+    log = launch.LogFile(tmp_path / "studio.log")
+    for _ in range(500):
+        log.write("x" * 99 + "\n")
+    log.close()
+    again = launch.LogFile(tmp_path / "studio.log")
+    again.write("the next start\n")
+    again.close()
+
+    sizes = sorted(p.stat().st_size for p in tmp_path.glob("studio.log*"))
+    assert len(sizes) == 2 and sizes[-1] <= 1000 + 100
+
+
+def test_whether_there_is_a_console_is_decided_by_how_the_process_started(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "__stderr__", None)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(launch, "log_path", lambda: tmp_path / "studio.log")
+
+    assert not launch.has_console()
+    log = launch.to_log()
+    try:
+        assert sys.stdout is log and sys.stderr is log
+        assert not launch.has_console(), "sending the output to the log does not make a console"
+    finally:
+        log.close()
+
+
+def test_the_log_is_in_the_per_user_data_folder_and_never_beside_the_program():
+    from aseprite_mcp.core import config as core_config
+
+    expected = core_config._per_user_workspace().parent / "logs" / "studio.log"
+
+    assert _REAL_LOG_PATH() == expected
+    assert pathlib.Path(sys.executable).parent not in expected.parents
+
+
+# --- a packaged build ------------------------------------------------------------------
+#
+# What these can prove: that each place that behaves differently when packaged asks the
+# one function, and does the right thing for either answer. What they cannot: that
+# PyInstaller sets `sys.frozen` (a packaged build showed it does), or that a real
+# shortcut to the packaged app starts it, which needs a real build.
+
+
+def test_a_packaged_build_is_recognised_in_one_place(monkeypatch):
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    assert not launch.packaged()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert launch.packaged()
+
+
+def test_the_shortcut_of_a_packaged_app_runs_the_windowed_app_with_no_arguments(monkeypatch, tmp_path):
+    ran = {}
+
+    def run(command, **options):
+        ran["command"], ran["env"] = command, options["env"]
+        return NS(returncode=0, stdout=str(tmp_path / "Aseprite Studio.lnk") + "\n", stderr="")
+
+    app_folder = tmp_path / "AsepriteStudio"
+    app_folder.mkdir()
+    (app_folder / "aseprite-studio.exe").write_bytes(b"")
+    (app_folder / project.APP_EXE).write_bytes(b"")
+    # Started as the console executable, as `--shortcut` from a terminal would be.
+    monkeypatch.setattr(project.sys, "executable", str(app_folder / "aseprite-studio.exe"))
+    monkeypatch.setattr(launch, "packaged", lambda: True)
+    monkeypatch.setattr(project.sys, "platform", "win32")
+    monkeypatch.setattr(project.subprocess, "run", run)
+
+    project.make_shortcut(str(tmp_path))
+
+    assert ran["env"]["STUDIO_SHORTCUT_TARGET"] == str(app_folder / project.APP_EXE)
+    assert ran["env"]["STUDIO_SHORTCUT_ARGS"] == ""
+    script = ran["command"][-1]
+    assert str(app_folder) not in script and "aseprite_mcp" not in script
+
+
+def test_a_packaged_app_missing_a_part_says_to_download_it_again_not_to_install_anything(
+        monkeypatch, tmp_path, capsys):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    monkeypatch.setattr(launch, "packaged", lambda: True)
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+
+    with pytest.raises(SystemExit) as stopped:
+        app.main([])
+
+    assert "Download Aseprite Studio again" in stopped.value.code
+    assert "uv sync" not in stopped.value.code
+
+
+def test_a_packaged_app_without_its_window_falls_back_without_mentioning_uv(monkeypatch, capsys):
+    from aseprite_mcp.studio import __main__ as app
+
+    monkeypatch.setattr(launch, "packaged", lambda: True)
+    monkeypatch.setattr(app, "KeyStore", _Keys)
+    monkeypatch.setattr(app.window, "available", lambda: False)
+    monkeypatch.setattr(app.webbrowser, "open", lambda _url: None)
+    monkeypatch.setattr(app, "make_server", lambda *a, **k: NS(
+        server_address=("127.0.0.1", 1), studio_ticket="tick",
+        serve_forever=lambda: None, shutdown=lambda: None, server_close=lambda: None))
+
+    app.main([])
+
+    printed = capsys.readouterr().out
+    assert "incomplete or damaged" in printed and "opening in the browser instead" in printed
+    assert "uv sync" not in printed and "(packaged)" in printed
+
+
+def test_the_state_says_which_version_is_running_and_whether_it_is_packaged(studio, monkeypatch):
+    _, server = studio
+
+    state = json.loads(_http(server, "/api/state")[1])
+    assert state["version"] == __version__ and state["packaged"] is False
+    monkeypatch.setattr(launch, "packaged", lambda: True)
+    assert json.loads(_http(server, "/api/state")[1])["packaged"] is True
+
+
+# --- the undo folder after the session ---------------------------------------------------
+#
+# What these can prove: when a folder goes and when it stays, that one held by a live
+# studio is never taken, and, with a real second process that is killed, that a crash
+# leaves nothing held. What they cannot: that an antivirus scanner never holds a copy
+# open at exit (that case is only shown not to raise).
+
+
+def _children(folder):
+    return sorted(p.name for p in folder.iterdir())
+
+
+def test_a_clean_exit_removes_the_undo_folder_when_nothing_was_undone(desktop):
+    target = config.workspace() / "tidy_plain.aseprite"
+    points = Checkpoints()
+    _one_turn(points, target, b"before", b"after")
+    assert points.root.parent == desktop.scratch and len(_children(points.root)) == 2
+
+    assert points.close() is True
+    assert not points.root.exists()
+    target.unlink()
+
+
+def test_a_folder_that_undo_used_is_kept_at_exit_with_a_note_saying_what_it_is(desktop):
+    made = config.workspace() / "tidy_made.aseprite"
+    made.unlink(missing_ok=True)
+    points = Checkpoints()
+    points.begin_turn()
+    points.before_write({"filename": made.name})
+    made.write_bytes(b"the only copy")
+    points.undo()
+
+    assert points.close() is False
+    assert points.kept and points.root.is_dir()
+    assert (points.root / checkpoints.KEPT).is_file()
+    assert b"the only copy" in [p.read_bytes() for p in points.root.iterdir()]
+    assert checkpoints.sweep() == [], "a kept folder is not swept up at the next start either"
+
+
+def test_a_folder_the_caller_gave_is_never_removed(tmp_path):
+    points = Checkpoints(tmp_path / "mine")
+
+    assert points.close() is False
+    assert (tmp_path / "mine").is_dir()
+
+
+def test_a_folder_that_cannot_be_removed_does_not_stop_the_exit(monkeypatch, desktop):
+    points = Checkpoints()
+
+    def stuck(_path):
+        raise PermissionError("in use by another process")
+
+    real = checkpoints.shutil.rmtree
+    monkeypatch.setattr(checkpoints.shutil, "rmtree", stuck)
+
+    assert points.close() is False
+    assert points.close() is False, "closing again does nothing"
+    monkeypatch.setattr(checkpoints.shutil, "rmtree", real)
+    assert checkpoints.sweep(desktop.scratch) == [points.root], "what was left goes at the next start"
+
+
+def test_a_session_tidies_its_undo_folder_only_once_no_turn_is_running(desktop):
+    busy = Session(lambda: None, checkpoints=Checkpoints())
+    busy._busy.acquire()
+    busy.close(wait=0.05)
+    assert busy.checkpoints.root.is_dir(), "a turn that will not stop could still be writing there"
+    busy._busy.release()
+
+    idle = Session(lambda: None, checkpoints=Checkpoints())
+    idle.close(wait=0.05)
+    assert not idle.checkpoints.root.exists()
+
+
+def test_the_app_removes_its_undo_folder_and_frees_the_workspace_when_its_window_closes(
+        monkeypatch, tmp_path, desktop):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    seen = {}
+
+    def window_run(_url):
+        seen["folders"] = list(desktop.scratch.iterdir())
+        with pytest.raises(project.WorkspaceInUse):
+            project.claim_workspace(tmp_path / "ws")
+        seen["held"] = True
+
+    monkeypatch.setattr(app.window, "run", window_run)
+
+    app.main([])
+
+    assert len(seen["folders"]) == 1 and seen["held"]
+    assert list(desktop.scratch.iterdir()) == []
+    again = project.claim_workspace(tmp_path / "ws")
+    assert again is not None, "a clean exit lets the next studio in"
+    again.release()
+
+
+def _crashed(points):
+    """What a studio that died leaves: its folder, its mark, and no lock held."""
+    points._held.release()
+    return points.root
+
+
+def test_start_up_removes_only_folders_provably_left_by_a_studio_that_crashed(desktop):
+    target = config.workspace() / "tidy_crash.aseprite"
+    crashed = Checkpoints()
+    _one_turn(crashed, target, b"a", b"b")
+    gone = _crashed(crashed)
+    running = Checkpoints()
+    _one_turn(running, target, b"c", b"d")
+    running_held = _children(running.root)
+    kept = Checkpoints()
+    kept._keep()
+    _crashed(kept)
+    unmarked = desktop.scratch / (checkpoints.PREFIX + "from_an_older_version")
+    unmarked.mkdir()
+    (unmarked / "00001.aseprite").write_bytes(b"x")
+    nested = Checkpoints()
+    (nested.root / "a folder").mkdir()
+    _crashed(nested)
+    elsewhere = desktop.scratch / "someone_else"
+    elsewhere.mkdir()
+    (elsewhere / checkpoints.OWNER).write_text("aseprite-studio undo folder\n", encoding="utf-8")
+
+    assert checkpoints.sweep() == [gone]
+
+    assert not gone.exists()
+    for left in (running.root, kept.root, unmarked, nested.root, elsewhere):
+        assert left.is_dir(), left
+    # The folder alone is not enough: on Windows the running studio's open lock file
+    # would keep it standing even if everything else in it had been deleted.
+    assert _children(running.root) == running_held, "nothing is taken from a running studio"
+    running.close()
+    target.unlink()
+
+
+def _child(code, *args):
+    """A second Python process running `code`, which prints one line when it is ready.
+
+    It ends itself after a minute whatever happens, so a test that goes wrong cannot
+    leave it running.
+    """
+    guard = ("import os, sys, threading\n"
+             "timer = threading.Timer(60, os._exit, (3,))\n"
+             "timer.daemon = True\n"
+             "timer.start()\n")
+    child = subprocess.Popen([sys.executable, "-c", guard + code, *map(str, args)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+    ready = child.stdout.readline().strip()
+    if not ready:
+        child.kill()
+        raise AssertionError(f"the second process did not start: {child.communicate(timeout=30)[1]}")
+    return child, ready
+
+
+def _end(child):
+    child.kill()
+    child.wait(timeout=30)
+
+
+def _eventually(attempt, seconds=10.0):
+    """`attempt()` until it gives something, for a lock the system frees a moment late."""
+    import time
+
+    deadline = time.monotonic() + seconds
+    while True:
+        found = attempt()
+        if found or time.monotonic() > deadline:
+            return found
+        time.sleep(0.05)
+
+
+def test_a_folder_held_by_a_running_studio_is_left_and_taken_once_that_studio_is_killed(desktop):
+    code = ("from pathlib import Path\n"
+            "from aseprite_mcp.studio import checkpoints\n"
+            "checkpoints.scratch_parent = lambda: Path(sys.argv[1])\n"
+            "points = checkpoints.Checkpoints()\n"
+            "print(points.root, flush=True)\n"
+            "sys.stdin.readline()\n")
+    child, root = _child(code, desktop.scratch)
+    try:
+        copy = pathlib.Path(root) / "00001.aseprite"
+        copy.write_bytes(b"an undo copy")
+        assert checkpoints.sweep() == []
+        assert copy.read_bytes() == b"an undo copy", "nothing is taken from a running studio"
+    finally:
+        _end(child)
+
+    assert _eventually(checkpoints.sweep) == [pathlib.Path(root)]
+
+
+# --- one studio per workspace ------------------------------------------------------------
+#
+# What these can prove: a second claim is refused while the first is held, in this
+# process and from another one; a lock file left by a process that is gone, or by one
+# that was killed, does not block; two workspaces are independent; a clean exit lets
+# the next one in. What they cannot: a workspace on a network drive with unusual locking,
+# which is only shown to run unguarded rather than not at all.
+
+
+def test_a_second_studio_on_the_same_workspace_is_refused_while_the_first_runs(tmp_path):
+    first = project.claim_workspace(tmp_path)
+    try:
+        with pytest.raises(project.WorkspaceInUse) as refused:
+            project.claim_workspace(tmp_path)
+    finally:
+        first.release()
+
+    said = str(refused.value)
+    assert f"(process {os.getpid()})" in said and str(tmp_path) in said
+    assert "ASEPRITE_MCP_WORKSPACE" in said
+
+
+def test_a_lock_left_by_a_process_that_is_gone_does_not_block(tmp_path):
+    left = tmp_path / ".studio" / project.LOCK
+    left.parent.mkdir()
+    left.write_text("pid 999999\n", encoding="utf-8")
+
+    held = project.claim_workspace(tmp_path)
+
+    assert held is not None
+    held.release()
+
+
+def test_a_studio_that_was_killed_does_not_keep_its_workspace(tmp_path):
+    code = ("from aseprite_mcp.studio import project\n"
+            "held = project.claim_workspace(sys.argv[1])\n"
+            # Its own number: the venv's python.exe can be a launcher with another one.
+            "print(os.getpid(), flush=True)\n"
+            "sys.stdin.readline()\n")
+    child, pid = _child(code, tmp_path)
+    try:
+        with pytest.raises(project.WorkspaceInUse, match=f"process {pid}"):
+            project.claim_workspace(tmp_path)
+    finally:
+        _end(child)
+
+    def claim():
+        try:
+            return project.claim_workspace(tmp_path)
+        except project.WorkspaceInUse:
+            return None
+
+    held = _eventually(claim)
+    assert held is not None
+    held.release()
+
+
+def test_studios_on_different_workspaces_do_not_block_each_other(tmp_path):
+    one = project.claim_workspace(tmp_path / "one")
+    two = project.claim_workspace(tmp_path / "two")
+
+    assert one is not None and two is not None
+    one.release()
+    two.release()
+
+
+def test_a_workspace_that_cannot_be_locked_runs_unguarded_and_says_so(monkeypatch, tmp_path, capsys):
+    import errno
+
+    def unsupported(*_a, **_k):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(locks, "try_hold", unsupported)
+
+    assert project.claim_workspace(tmp_path) is None
+    assert "carrying on without the check" in capsys.readouterr().err
+
+
+# --- a workspace that came from someone else --------------------------------------------
+#
+# A workspace can arrive in an archive or a clone, with anything planted under the names
+# the studio writes to. What these prove: a planted link is not written through. What
+# they cannot: a swap made in the instant between the check and the write, which the
+# check narrows and does not close.
+
+
+def _link_folder(link, target):
+    """A junction on Windows, which needs no privilege; a symbolic link elsewhere."""
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_a_lock_file_that_is_another_files_second_name_is_never_written(tmp_path, capsys):
+    """The note used to be written into whatever the name led to. A hard link needs no
+    privilege to plant, and leads to a file anywhere on the same drive."""
+    precious = tmp_path / "precious.txt"
+    precious.write_text("the only copy of something", encoding="utf-8")
+    folder = tmp_path / "ws" / ".studio"
+    folder.mkdir(parents=True)
+    os.link(precious, folder / project.LOCK)
+
+    with pytest.raises(locks.NotALockFile):
+        locks.try_hold(folder / project.LOCK, "pid 1\n")
+    assert project.claim_workspace(tmp_path / "ws") is None
+
+    assert precious.read_text(encoding="utf-8") == "the only copy of something"
+    assert "carrying on without the check" in capsys.readouterr().err
+
+
+def test_a_lock_file_that_is_a_symbolic_link_is_never_followed(tmp_path):
+    precious = tmp_path / "precious.txt"
+    precious.write_text("the only copy of something", encoding="utf-8")
+    lock = tmp_path / "studio.lock"
+    try:
+        os.symlink(precious, lock)
+    except OSError:
+        pytest.skip("this account cannot make symbolic links")
+
+    with pytest.raises(OSError):
+        locks.try_hold(lock, "pid 1\n")
+    os.symlink(tmp_path / "nowhere", tmp_path / "dangling.lock")
+    with pytest.raises(OSError):
+        locks.try_hold(tmp_path / "dangling.lock", "pid 1\n")
+
+    assert precious.read_text(encoding="utf-8") == "the only copy of something"
+    assert not (tmp_path / "nowhere").exists(), "a link to nothing is not made into a file"
+
+
+def test_an_ordinary_lock_file_left_from_before_is_still_taken_and_its_note_replaced(tmp_path):
+    lock = tmp_path / "studio.lock"
+    lock.write_text("pid 999999 and a good deal more than the new note holds\n", encoding="utf-8")
+
+    held = locks.try_hold(lock, "pid 7\n")
+
+    assert held is not None and locks.note_of(lock) == "pid 7\n"
+    assert locks.try_hold(lock) is None, "and it is held"
+    held.release()
+
+
+def test_a_studio_folder_that_is_a_link_is_not_written_through(tmp_path):
+    """The conversation is saved in that folder, so a link there would put it, and
+    overwrite one of the same name, wherever the link leads."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _link_folder(workspace / ".studio", elsewhere)
+
+    with pytest.raises(project.WorkspaceRefused, match="is a link to somewhere else"):
+        project.claim_workspace(workspace)
+
+    assert list(elsewhere.iterdir()) == []
+    assert not issubclass(project.WorkspaceRefused, project.WorkspaceInUse)
+
+
+def test_a_linked_studio_folder_stops_the_start_with_what_to_do(monkeypatch, tmp_path, capsys):
+    app = _ready_to_start(monkeypatch, tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "ws").mkdir()
+    _link_folder(tmp_path / "ws" / ".studio", tmp_path / "elsewhere")
+
+    with pytest.raises(SystemExit) as stopped:
+        app.main([])
+
+    assert "Delete the link" in str(stopped.value.code)
+
+
+def test_an_undo_folder_that_is_a_link_is_not_taken_for_a_leftover(tmp_path):
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / checkpoints.OWNER).write_text("aseprite-studio undo folder\npid 1\n", encoding="utf-8")
+    (real / "0001.aseprite").write_bytes(b"not ours to delete")
+    _link_folder(tmp_path / (checkpoints.PREFIX + "planted"), real)
+
+    assert checkpoints.sweep(tmp_path) == []
+    assert (real / "0001.aseprite").read_bytes() == b"not ours to delete"
+
+
+def test_deleting_only_the_note_does_not_get_a_kept_folder_swept(desktop):
+    """The note is for a person, who may tidy it away. The folder may still hold the
+    only copy of a file that undo took away, so the decision to keep it cannot rest on
+    the note alone."""
+    made = config.workspace() / "note_gone.aseprite"
+    made.unlink(missing_ok=True)
+    points = Checkpoints()
+    points.begin_turn()
+    points.before_write({"filename": made.name})
+    made.write_bytes(b"the only copy")
+    points.undo()
+    (points.root / checkpoints.KEPT).unlink()
+
+    assert checkpoints.sweep(desktop.scratch) == [], "while the studio that kept it still runs"
+    assert points.close() is False
+    assert checkpoints.sweep(desktop.scratch) == [], "and after it has closed"
+    assert b"the only copy" in [p.read_bytes() for p in points.root.iterdir()]
+
+
+def test_a_studio_that_crashed_after_an_undo_leaves_a_folder_that_is_kept(desktop):
+    """Killed, it never reaches `close`. The line in the owner file is all that is left
+    to say so once the note has been deleted."""
+    code = ("from pathlib import Path\n"
+            "from aseprite_mcp.studio import checkpoints\n"
+            "checkpoints.scratch_parent = lambda: Path(sys.argv[1])\n"
+            "points = checkpoints.Checkpoints()\n"
+            "points._keep()\n"
+            "(points.root / checkpoints.KEPT).unlink()\n"
+            "print(points.root, flush=True)\n"
+            "sys.stdin.readline()\n")
+    child, root = _child(code, desktop.scratch)
+    _end(child)
+    root = pathlib.Path(root)
+
+    def swept():
+        return checkpoints.sweep(root.parent) == [] and locks.try_hold(root / checkpoints.OWNER)
+
+    held = _eventually(swept)
+    assert held, "the lock is free once the process is gone, and the folder was still not swept"
+    held.release()
+    assert root.is_dir() and root.parent == desktop.scratch
+
+
+def test_the_log_stays_small_while_two_studios_write_to_it(monkeypatch, tmp_path):
+    """Windows will not rename a file another process has open, so the rollover failed
+    for both and the file grew without limit."""
+    monkeypatch.setattr(launch, "MAX_LOG", 1000)
+    one = launch.LogFile(tmp_path / "studio.log")
+    two = launch.LogFile(tmp_path / "studio.log")
+    for _ in range(500):
+        one.write("1" * 99 + "\n")
+        two.write("2" * 99 + "\n")
+    one.close()
+    two.close()
+
+    assert sum(p.stat().st_size for p in tmp_path.glob("studio.log*")) <= 2 * 1000 + 400
+
+
+def test_a_log_that_cannot_be_placed_leaves_the_start_to_carry_on(monkeypatch):
+    def lost():
+        raise RuntimeError("no home folder and no LOCALAPPDATA")
+
+    monkeypatch.setattr(launch, "log_path", lost)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    assert launch.to_log() is None
+    assert sys.stdout is None and sys.stderr is None

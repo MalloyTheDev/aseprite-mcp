@@ -52,7 +52,7 @@ PURE_PYTHON_TESTS = (
     "test_frameops", "test_spritediff", "test_indexed", "test_lighting",
     "test_inbetween", "test_style", "test_metadata", "test_quantization",
     "test_test_tiers", "test_release_gate", "test_verify_showcase", "test_studio",
-    "test_studio_demo",
+    "test_studio_demo", "test_build_studio",
 )
 
 # Test files in which every test drives a real Aseprite. They run only under
