@@ -91,8 +91,10 @@ select.field { padding: 4px 6px; cursor: pointer; }
 .tool.on { background: var(--lantern); color: var(--lantern-ink); }
 .tool:disabled { opacity: .35; cursor: default; }
 #rail hr { width: 24px; border: 0; border-top: 1px solid var(--ridge); margin: 5px 0; }
-#ink { width: 30px; height: 30px; border-radius: var(--r-m); border: 2px solid var(--moon); padding: 0; cursor: pointer;
+#ink { display: block; width: 30px; height: 30px; border-radius: var(--r-m); border: 2px solid var(--moon); padding: 0; cursor: pointer;
        background-color: #000; position: relative; overflow: hidden; }
+/* The colour input inside is invisible, so the ring goes on the box around it. */
+#ink:focus-within { outline: 2px solid var(--iris); outline-offset: 1px; }
 #ink input { position: absolute; inset: -6px; width: 200%; height: 200%; opacity: 0; cursor: pointer; }
 #size { width: 34px; text-align: center; padding: 3px 0; }
 
@@ -143,15 +145,19 @@ select.field { padding: 4px 6px; cursor: pointer; }
                         linear-gradient(45deg, #5a5f85 25%, #383d63 25%, #383d63 75%, #5a5f85 75%);
       background-size: 6px 6px; background-position: 0 0, 3px 3px; position: relative; overflow: hidden; }
 .sw i { position: absolute; inset: 0; }
-.sw.on { outline: 2px solid var(--moon); outline-offset: 1px; }
+/* A ring drawn with a shadow, not an outline, so the focus outline still shows on it. */
+.sw.on { box-shadow: 0 0 0 1px var(--night), 0 0 0 3px var(--moon); }
 #swatches span { color: var(--haze); font-size: 11.5px; margin-right: 4px; white-space: nowrap; }
 #reel { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#span { max-width: 150px; }
+#frameops { display: flex; flex-wrap: wrap; gap: 2px 4px; }
 #frames { display: flex; gap: 4px; overflow-x: auto; flex: 1; padding: 2px; }
 .cell { flex: none; width: 46px; height: 46px; border-radius: var(--r-s); border: 1px solid var(--ridge);
         background: var(--night); cursor: pointer; padding: 0; display: grid; place-items: center; position: relative; }
 .cell img { max-width: 40px; max-height: 40px; image-rendering: pixelated; }
 .cell b { position: absolute; left: 3px; bottom: 1px; font: 10px var(--mono); color: var(--haze); font-weight: 400; }
 .cell.on { border-color: var(--lantern); box-shadow: 0 0 0 1px var(--lantern) inset; }
+.cell.intag { border-bottom: 3px solid var(--iris); }
 
 /* side */
 #side { border-left: 1px solid var(--ridge); }
@@ -196,6 +202,8 @@ details.step.think pre { font-family: var(--ui); }
 #keybox small { display: block; margin-top: 7px; color: var(--mist); line-height: 1.5; }
 #composer { border-top: 1px solid var(--ridge); padding: 10px 12px; display: grid; gap: 8px; }
 #input { resize: none; height: 68px; width: 100%; border-radius: var(--r-l); line-height: 1.45; }
+#blocked { margin: 0; padding: 7px 10px; border: 1px solid #6b4a1c; border-left: 3px solid var(--lantern);
+           border-radius: var(--r-m); background: #2c2414; line-height: 1.5; }
 #composer .row { display: flex; gap: 8px; align-items: center; }
 #composer .row span { flex: 1; color: var(--haze); font-size: 11.5px; }
 #chips { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -225,11 +233,19 @@ dialog#styledlg { width: min(560px, 94vw); }
 .rowwrap.gap { margin-top: 8px; }
 .layer .eye { width: 22px; text-align: center; color: var(--mist); border-radius: 3px; }
 .layer .eye:hover { background: var(--ridge); color: var(--moon); }
-.layer.off span.name { color: var(--haze); text-decoration: line-through; }
-.layer .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The parts of a row are buttons, so they can be reached and pressed from the keyboard,
+   dressed down to look like the plain text they replaced. */
+.layer button { background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: left; color: inherit; }
+.layer.off .name { color: var(--haze); text-decoration: line-through; }
+.layer .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer .nudge { color: var(--haze); padding: 0 4px; border-radius: 3px; }
 .layer .nudge:hover { background: var(--ridge); color: var(--moon); }
 #rail { overflow-y: auto; }
+.aside { color: var(--haze); font-size: 12px; margin: 0 0 6px; line-height: 1.5; }
+#palpicked { margin: 6px 0 0; }
+#palette { display: grid; grid-template-columns: repeat(16, 16px); gap: 2px; }
+.sw.pal { width: 16px; height: 16px; }
+.sw.pal.picked { box-shadow: 0 0 0 1px var(--night), 0 0 0 3px var(--lantern); }
 #readings { font: 12px/1.5 var(--mono); color: var(--mist); white-space: pre-wrap; overflow-wrap: anywhere;
             background: var(--night); border: 1px solid var(--ridge); border-radius: var(--r-m); padding: 8px 10px;
             max-height: 320px; overflow: auto; margin: 0; }

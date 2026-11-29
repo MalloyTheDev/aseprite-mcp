@@ -28,6 +28,16 @@ All notable changes to this project are documented here. The format is based on
   most one sprite at a time instead of once per tool call, and on the next start the
   stage reopens the sprite and frame that were on it.
 
+  The Inspect tab also edits the sprite's palette and its animation tags. A palette entry
+  can be chosen to draw with, changed, removed, or the whole palette sorted or rebuilt
+  from the art; on an indexed sprite a changed entry recolours the art and removal and
+  rebuilding are not offered, and on an RGB sprite a changed entry leaves drawn pixels
+  alone. A frame can be moved one place earlier or later. A tag can be added over a range
+  of frames with a direction, renamed and removed, and Play can loop one tag's frames in
+  its direction (until paused; the tag's repeat count is ignored). Send stays disabled,
+  with the reason shown, until Aseprite is found and a key is set. The layer, palette and
+  tag lists work from the keyboard.
+
   Three things are there to make the drawings better. A picture can be attached,
   pasted or dropped as a reference: it is decoded and written out again as a PNG, shown
   to the model and saved under `references/`. After a turn that drew a sprite, the
@@ -95,6 +105,18 @@ All notable changes to this project are documented here. The format is based on
   looping; counts above one warn that the animation plays only once. On re-export,
   non-forward tags and finite repeats therefore produce different frame lists or loop
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
+
+### Docs
+
+- **Every release gate step has a time limit.** A test once waited on a server that never
+  stopped and the editor step sat at 93% for eighteen hours without failing, because a hang
+  looks like progress. `scripts/release_gate.py` now stops a step that runs past its limit
+  (an hour for the editor tier, 20 minutes for the pure tier, 10 for the build, 30 for the
+  showcase, 5 for the rest), kills the step's whole process tree, reports it as failed with
+  the last lines of its output, and exits 124. `--step-timeout SECONDS` and
+  `--timeout-scale FACTOR` change the limits and neither can switch them off. The editor
+  step also has pytest print the stack of any test that runs over five minutes. A new
+  test, `tests/test_studio_live.py`, drives the studio over HTTP against a real Aseprite.
 
 ## [0.11.0] - 2026-11-26
 

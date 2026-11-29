@@ -81,10 +81,10 @@ Where the window library is not installed, the studio opens in the browser and s
   marked red and shows the refusal, which is also what Claude reads to correct itself.
   A picture in the conversation is one Claude rendered to look at.
 - **Inspect**, beside the conversation: the sprite's size and frames; its layers, which
-  you can add, hide, reorder, rename, duplicate, clear and delete (click one to draw on
-  it); replacing one colour with another; export to PNG, GIF or a sprite sheet, at
-  actual size or scaled up; and **Measure this frame**, which runs the same assessment
-  Claude uses on its own work.
+  you can add, hide, reorder, rename, duplicate, clear and delete (choose one to draw on
+  it); its [palette](#the-palette); its [animation tags](#frames-and-tags); replacing one
+  colour with another; export to PNG, GIF or a sprite sheet, at actual size or scaled up;
+  and **Measure this frame**, which runs the same assessment Claude uses on its own work.
 - **The top bar**: the model, the effort, the cost meter and its limit.
 
 ### Drawing by hand
@@ -102,7 +102,9 @@ nothing to sync: open the file in Aseprite and it is already there.
   is selected, the other tools only draw inside it.
 - The **pixel-perfect pencil** takes out the doubled pixel a freehand line leaves at each
   corner. **Dither** draws every other pixel in a checker, for blending two colours.
-- Frames can be added, duplicated, deleted and retimed under the stage.
+- Frames can be added, duplicated, moved earlier or later, retimed and deleted under the
+  stage, and a range of them can be named as an animation tag; see
+  [Frames and tags](#frames-and-tags).
 - **Undo** (or Ctrl+Z) takes back the last change, whether it was a stroke of yours or a
   whole turn of Claude's, and **Redo** (Ctrl+Shift+Z or Ctrl+Y) puts it back. As in any
   editor, making a new change ends what can be redone.
@@ -124,6 +126,7 @@ nothing to sync: open the file in Aseprite and it is already there.
 | M | Mirror strokes left to right |
 | `+`, `-`, 0 | Zoom in, zoom out, fit |
 | `,` and `.` | Previous frame, next frame |
+| Arrow keys, Home, End | In the palette: move between entries (up and down move a row of 16) |
 | Enter | Play or pause the animation |
 | `#`, O, V | Pixel grid, onion skin, check views |
 | Ctrl+Z | Undo the last change |
@@ -133,9 +136,75 @@ nothing to sync: open the file in Aseprite and it is already there.
 **Check views** shows the frame in colour, in value and as a silhouette side by side:
 the same sheet Claude is told to check its own work with.
 
+The layer, palette and tag lists in **Inspect** are made of buttons, so Tab reaches each
+of them and Space or Enter presses it, with no mouse. The palette is a single Tab stop:
+Tab enters it at the chosen entry (or the first), and the arrow keys, Home and End move
+within it. Choosing an entry with Space or Enter makes it the drawing colour. The frame,
+tag and palette buttons have no shortcuts of their own beyond the ones in the table.
+
 The editor covers drawing, shading and arranging a small sprite. It has no free-form or
-magic-wand selection, no rotation or scaling, no tilemaps and no tag editing; Aseprite is
-still the editor for those, and it opens the same files.
+magic-wand selection, no rotation or scaling and no tilemaps; Aseprite is still the
+editor for those, and it opens the same files.
+
+### The palette
+
+**Inspect** shows the sprite's palette as a grid of its entries, up to 256. Click an
+entry, or move to it with the arrow keys and press Space, to choose it; that also makes
+it the drawing colour (an entry that is see-through can be chosen to change it, but is
+not a colour to draw with). The buttons under the grid then act on it:
+
+- **Add drawing colour** puts the current drawing colour on the end of the palette and
+  chooses it.
+- **Change colour** asks for a new colour for the chosen entry.
+- **Remove** takes the chosen entry out, after asking. The studio only does it if that
+  entry still holds the colour the page showed: if Claude changed the palette in the
+  meantime, nothing is removed and the window says to look again. A palette keeps at
+  least one colour.
+- **Sort** puts the palette in order by lightness, hue, saturation or brightness.
+- **Rebuild from the art** replaces the palette with at most the number of colours you
+  give (2 to 256), chosen from the colours the art uses. The pixels are not changed.
+
+What a change does to the drawing depends on the sprite's colour mode, and the panel says
+which applies:
+
+- On an **RGB sprite**, a pixel holds its colour itself, so changing a palette entry
+  changes the palette only: pixels already drawn in the old colour keep it. **Replace a
+  colour** is the control that changes pixels.
+- On an **indexed sprite**, a pixel holds a position in the palette, so changing an
+  entry recolours everything drawn with it, on every frame and layer. Sorting keeps the
+  art looking the same. **Remove** and **Rebuild from the art** are not offered there,
+  because removing an entry would shift every entry after it and a new palette would
+  change what the pixels show.
+
+Every palette change is an undo step, like any other change you make by hand.
+
+### Frames and tags
+
+Under the stage, **Move earlier** and **Move later** shift the frame on the stage one
+place, next to Add frame, Duplicate, Timing and Delete. The frame stays on the stage at
+its new number. They are not offered at the first and last positions. A tag keeps its
+frame numbers, not its drawings, so when a move changes what a tag covers, the studio
+names the tags it affects.
+
+An **animation tag** names a range of frames and says which way it plays. **Inspect** lists
+the sprite's tags with their range and direction. **Add tag** asks for a name (one line,
+up to 100 characters), a first and last frame, and a direction: forward, reverse,
+ping-pong, or ping-pong starting from the end. Choose a tag in the list to **Rename** or
+**Delete** it; deleting a tag leaves its frames as they are.
+
+The picker beside **Play** chooses what plays: all the frames, or one tag's frames, which
+is also what choosing a tag in the list does. A tag plays in its own direction, and a
+ping-pong turns at each end without showing the end frame twice. Play loops until you
+pause it, and it ignores the tag's repeat count.
+
+### When Send is unavailable
+
+**Send** is disabled, with a line above the message box saying why, until the studio has
+what it needs. There are two reasons, and both are given if both apply: Aseprite was not
+found (set `ASEPRITE_PATH` to the Aseprite program and start the studio again), and there
+is no API key (add one in the key box, or, where this computer has no keychain the studio
+can use, set `ANTHROPIC_API_KEY` and start it again). The message box stays open, so
+what you type before the key is saved is still there afterwards.
 
 ### Getting better drawings from Claude
 
@@ -295,7 +364,8 @@ The studio also does the following, so the key does not leak by accident:
 Built and tested:
 
 - the app window, with a browser fallback;
-- hand editing on the stage: drawing, shapes, shading, selections, layers and frames;
+- hand editing on the stage: drawing, shapes, shading, selections, layers, frames, the
+  palette and animation tags;
 - reference images, review passes and house style notes;
 - conversations saved in the workspace and picked up on the next start;
 - key entry, checked with Anthropic when saved and stored in the system keychain;
@@ -312,7 +382,7 @@ Not built yet:
   for one. A download that needs no Python or uv to set up is the next step.
 - **Undo across runs.** The undo history ends when the studio closes. The sprite files
   and the conversation stay.
-- **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps, tags.
+- **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps.
 - **More than one conversation at once.** One studio, one conversation, one person.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are

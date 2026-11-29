@@ -27,6 +27,22 @@ is fine. `--no-sync` is for that case.
 Without --skip-aseprite, a missing editor fails the gate before any step runs, and the
 editor step fails if any editor test was skipped for want of one. Exits 0 only if every
 run step passes; the summary says plainly when the editor tier was not run.
+
+Every step has a time limit, because a step that hangs looks exactly like one that is
+making progress: an editor-tier test once waited on a server that never stopped, and the
+gate sat at 93% for eighteen hours. The defaults (see STEP_LIMITS) leave generous room
+over what each step takes on a slow machine; the editor tier, which takes about 23
+minutes, gets one hour. When a step runs past its limit the gate kills the step's whole
+process tree (`taskkill /T /F` on Windows, the step's process group elsewhere), reports
+the step as FAILED with the last lines of its output, and exits 124. Two options change
+the limits, and neither can switch them off (a limit must be 1 second to 24 hours):
+
+    --step-timeout SECONDS    every step gets this limit instead of its own
+    --timeout-scale FACTOR    multiply each step's own limit (for a slow machine)
+
+The editor step also passes `-o faulthandler_timeout=300`, so pytest prints the stack of
+any one test that runs longer than five minutes. That names the hanging test; it does not
+stop it, which is what the step limit is for.
 """
 
 from __future__ import annotations
@@ -34,11 +50,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +69,22 @@ INTEGRATION = "integration (pytest --run-aseprite)"
 # Skip reasons tests/conftest.py gives an editor test that did not run for want of an
 # editor. Seeing one in the editor step means that step tested nothing it exists for.
 EDITOR_SKIP_REASONS = ("needs --run-aseprite", "Aseprite was not found")
+
+# How long each step may run, in seconds, before the gate kills it. Chosen for generous
+# headroom over a slow or busy machine rather than to catch a slowdown: the point is that
+# a hang is stopped within the hour instead of running all night.
+#   editor tier   ~23 min measured on this project's machine; 60 min allows 2.6x
+#   pure tier     about a minute; 20 min
+#   build         seconds once the build backend is cached; 10 min covers a cold download
+#   showcase      regenerates the README art, "minutes"; 30 min
+#   lint, docs    seconds; 5 min
+STEP_LIMITS = {"editor": 3600, "pure": 1200, "build": 600, "showcase": 1800, "quick": 300}
+MIN_LIMIT, MAX_LIMIT = 1.0, 86400.0     # a limit under a second or over a day is not one
+MAX_SCALE = 100.0
+TIMEOUT_EXIT = 124                      # what timeout(1) exits with
+TAIL_LINES = 15                         # how much of a killed step's output is reported
+# pytest prints the stack of a single test running longer than this (it does not stop it).
+FAULTHANDLER_SECONDS = 300
 
 # Run inside the target environment, so it reports the package and the editor that the
 # steps will see rather than the ones this script's own interpreter would.
@@ -74,6 +109,7 @@ class StepResult:
     elapsed: float
     counts: str = ""  # a pytest step's summary line, e.g. "1731 passed, 837 skipped"
     notes: list[str] = field(default_factory=list)
+    timed_out: bool = False
 
 
 def _uv_run(no_sync: bool) -> list[str]:
@@ -107,7 +143,11 @@ def _steps(skip_aseprite: bool, no_sync: bool = False,
     if not skip_aseprite:
         # -rs lists every skip with its reason: two expected ones on a healthy run, and
         # the evidence when editor tests were skipped instead of run.
-        steps.append((INTEGRATION, [*run, "pytest", "--run-aseprite", "-rs"]))
+        # The faulthandler option comes first so the command still ends in the two flags
+        # that make it the editor tier.
+        steps.append((INTEGRATION, [*run, "pytest", "-o",
+                                    f"faulthandler_timeout={FAULTHANDLER_SECONDS}",
+                                    "--run-aseprite", "-rs"]))
     steps += [
         ("docs sync (gen_tool_docs --check)",
          [*run, "python", "scripts/gen_tool_docs.py", "--check"]),
@@ -192,23 +232,158 @@ def _editor_skips(lines: list[str]) -> int:
     return total
 
 
-def _run(cmd: list[str]) -> tuple[int, list[str]]:
-    """Run a step, streaming its output and keeping a copy to read the summary from."""
+class StepTimedOut(Exception):
+    """A step ran past its limit and was stopped.
+
+    `orphaned` is true when the step's own process had already exited and something it
+    started was still holding its output. On Windows that leftover cannot be reached
+    from the step's pid, so it may still be running.
+    """
+
+    def __init__(self, lines: list[str], orphaned: bool = False) -> None:
+        super().__init__("step timed out")
+        self.lines = lines
+        self.orphaned = orphaned
+
+
+def _step_limit(name: str, cmd: list[str], override: float | None = None,
+                scale: float = 1.0) -> float:
+    """Seconds this step may run: `override` if given, else its default times `scale`."""
+    if override is not None:
+        return override
+    if name == INTEGRATION:
+        base = STEP_LIMITS["editor"]
+    elif "pytest" in cmd:
+        base = STEP_LIMITS["pure"]
+    elif "build" in cmd:
+        base = STEP_LIMITS["build"]
+    elif any("verify_showcase" in arg for arg in cmd):
+        base = STEP_LIMITS["showcase"]
+    else:
+        base = STEP_LIMITS["quick"]
+    return min(MAX_LIMIT, max(MIN_LIMIT, base * scale))
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill `proc` and everything it started.
+
+    `proc.kill()` alone ends only the direct child: a killed `uv run` leaves its python
+    and pytest running, and they carry on holding the step's pipe and the editor.
+    """
+    if os.name == "nt":
+        # /T follows the parent links down from the pid, /F does not ask the processes.
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=60)
+    else:
+        # The step was started as the leader of its own session and process group, so
+        # the group is the step and everything under it.
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def _run(cmd: list[str], timeout: float | None = None) -> tuple[int, list[str]]:
+    """Run a step, streaming its output and keeping a copy to read the summary from.
+
+    Raises StepTimedOut, after killing the step's process tree, if it (or anything it
+    started that still holds its output) runs past `timeout` seconds.
+    """
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     lines: list[str] = []
-    with subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                          errors="replace") as proc:
-        assert proc.stdout is not None
-        for line in proc.stdout:
+    # A new session on POSIX, so the whole step can be signalled as one group. Not on
+    # Windows, where a new process group would also keep Ctrl+C from reaching the step.
+    group = {} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(cmd, cwd=PROJECT_ROOT, env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                            errors="replace", **group)
+    assert proc.stdout is not None
+    stream = proc.stdout
+
+    def pump() -> None:
+        # Ends when every holder of the pipe has exited, grandchildren included.
+        for line in stream:
             sys.stdout.write(line)
             lines.append(line.rstrip("\n"))
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    expired = False
+    try:
+        # Short joins, so Ctrl+C is heard (a bare join is not interruptible on Windows).
+        while reader.is_alive():
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                expired = True
+                break
+            reader.join(0.25 if left is None else min(0.25, left))
+        if not expired:
+            try:
+                # The output has ended, so the step is finishing. It gets a moment to
+                # exit even at the very end of its limit: a step that closed its output
+                # in time has not hung.
+                proc.wait(timeout=None if deadline is None
+                          else max(5.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                expired = True
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    if expired:
+        orphaned = proc.poll() is not None
+        _kill_tree(proc)
+        reader.join(5)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=10)
+        raise StepTimedOut(lines, orphaned=orphaned and os.name == "nt")
+    stream.close()
     return proc.returncode, lines
 
 
-def _run_step(name: str, cmd: list[str]) -> tuple[int, StepResult]:
+_TEST_FRAME = re.compile(r'File "([^"]*[\\/]tests[\\/]test_\w+\.py)", line (\d+),? in (\w+)')
+
+
+def _test_frames(lines: list[str]) -> list[str]:
+    """Test frames named in a faulthandler dump, newest last, no repeats: the hanging test."""
+    seen: list[str] = []
+    for line in lines:
+        m = _TEST_FRAME.search(line)
+        if m:
+            where = f"{Path(m.group(1)).name}:{m.group(2)} in {m.group(3)}"
+            if where in seen:
+                seen.remove(where)
+            seen.append(where)
+    return seen[-5:]
+
+
+def _run_step(name: str, cmd: list[str],
+              timeout: float | None = None) -> tuple[int, StepResult]:
     start = time.perf_counter()
-    code, lines = _run(cmd)
+    try:
+        code, lines = _run(cmd, timeout)
+    except StepTimedOut as stopped:
+        result = StepResult(name, False, time.perf_counter() - start, timed_out=True)
+        if stopped.orphaned:
+            # Said plainly, because the opposite claim would send someone looking in
+            # the wrong place for whatever is still holding the editor or the venv.
+            result.notes.append(
+                f"stopped waiting after {timeout:g} seconds: the step itself had exited, but "
+                "something it started was still holding its output and could not be reached "
+                "to stop it. It may still be running: look for a leftover python, pytest or "
+                "Aseprite process (--step-timeout or --timeout-scale changes the limit)")
+        else:
+            result.notes.append(
+                f"stopped after {timeout:g} seconds: the step ran past its limit and its "
+                "process tree was killed (--step-timeout or --timeout-scale changes the limit)")
+        frames = _test_frames(stopped.lines)
+        if frames:
+            result.notes.append("tests in the stack dump: " + "; ".join(frames))
+        tail = [line for line in stopped.lines if line.strip()][-TAIL_LINES:]
+        result.notes.append("last output:" if tail else "it printed nothing")
+        result.notes.extend(f"  | {line}" for line in tail)
+        return TIMEOUT_EXIT, result
     result = StepResult(name, code == 0, time.perf_counter() - start)
     if "pytest" in cmd:
         result.counts = _pytest_summary(lines)
@@ -225,6 +400,30 @@ def _run_step(name: str, cmd: list[str]) -> tuple[int, StepResult]:
             result.ok = False
             result.notes.append("no test passed, so the editor tier tested nothing")
     return code, result
+
+
+def _seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds") from None
+    if not math.isfinite(value) or not MIN_LIMIT <= value <= MAX_LIMIT:
+        raise argparse.ArgumentTypeError(
+            f"{text} is not a usable limit: it must be from {MIN_LIMIT:g} second to "
+            f"{MAX_LIMIT:g} seconds (24 hours). A limit that is off or never reached "
+            "would put back the hang it exists to stop.")
+    return value
+
+
+def _factor(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not math.isfinite(value) or not 0 < value <= MAX_SCALE:
+        raise argparse.ArgumentTypeError(
+            f"{text} is not a usable factor: it must be above 0 and at most {MAX_SCALE:g}.")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -245,6 +444,21 @@ def main(argv: list[str] | None = None) -> int:
         "--showcase", action="store_true",
         help="Also run scripts/verify_showcase.py, which regenerates the README images "
              "and compares them with the committed ones (needs Aseprite; minutes).",
+    )
+    limits = parser.add_mutually_exclusive_group()
+    limits.add_argument(
+        "--step-timeout", type=_seconds, default=None, metavar="SECONDS",
+        help="Give every step this time limit instead of its own default (from 1 to "
+             f"{MAX_LIMIT:g} seconds; it cannot be switched off). A step that runs past it "
+             "has its whole process tree killed and the gate fails.",
+    )
+    limits.add_argument(
+        "--timeout-scale", type=_factor, default=1.0, metavar="FACTOR",
+        help="Multiply each step's own default limit by FACTOR, for a slow machine "
+             "(above 0, up to 100). Defaults per step: editor tier "
+             f"{STEP_LIMITS['editor']}s, pure tier {STEP_LIMITS['pure']}s, build "
+             f"{STEP_LIMITS['build']}s, showcase {STEP_LIMITS['showcase']}s, "
+             f"everything else {STEP_LIMITS['quick']}s.",
     )
     args = parser.parse_args(argv)
     if args.showcase and args.skip_aseprite:
@@ -296,14 +510,19 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     for i, (name, cmd) in enumerate(steps, 1):
-        print(f"==> [{i}/{len(steps)}] {name}\n    $ {' '.join(cmd)}")
-        code, result = _run_step(name, cmd)
+        limit = _step_limit(name, cmd, args.step_timeout, args.timeout_scale)
+        print(f"==> [{i}/{len(steps)}] {name}\n    $ {' '.join(cmd)}\n    limit: {limit:g}s")
+        code, result = _run_step(name, cmd, limit)
         results.append(result)
         if not result.ok:
-            print(f"\nrelease-gate: FAILED at '{name}' (exit {code}).")
+            if result.timed_out:
+                print(f"\nrelease-gate: FAILED at '{name}': TIMED OUT after {limit:g} "
+                      f"seconds (exit {code}).")
+            else:
+                print(f"\nrelease-gate: FAILED at '{name}' (exit {code}).")
             for note in result.notes:
                 print(f"release-gate: {note}")
-            if not args.no_sync and code != 0:
+            if not args.no_sync and code != 0 and not result.timed_out:
                 # The most likely cause on this project, and the one that reports a
                 # lint failure when lint is fine, so it is worth naming rather than
                 # leaving the reader to doubt the step.

@@ -75,6 +75,7 @@ const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
   buf: null, under: null, version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
   loading: 0, opening: 0, used: [],
+  mode: "", tags: [], entry: -1, tag: null,   // colour mode, tags, the chosen palette entry and tag
 };
 const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true };
 const sel = { rect: null, clip: null, moving: null };   // the selected area, what was copied, a move in progress
@@ -94,12 +95,21 @@ function setInk(colour) {
   pen.ink = colour.slice(0, 7);
   $("ink").style.backgroundColor = pen.ink;
   $("inkpick").value = pen.ink;
-  for (const swatch of $("swatches").querySelectorAll(".sw")) swatch.classList.toggle("on", swatch.dataset.colour === pen.ink);
+  markSwatches();
+}
+function markSwatches() {
+  for (const node of $("swatches").querySelectorAll(".sw")) {
+    const on = node.dataset.colour === pen.ink;
+    node.classList.toggle("on", on);
+    node.setAttribute("aria-pressed", String(on));
+  }
 }
 function swatch(colour) {
   const node = el("button", "sw");
+  node.type = "button";
   node.dataset.colour = colour.slice(0, 7);
   node.title = colour;
+  node.setAttribute("aria-label", "Draw with " + colourWords(colour));
   const fill = el("i");
   fill.style.backgroundColor = colour;
   node.append(fill);
@@ -124,9 +134,9 @@ function showSwatches() {
   const extra = doc.palette.filter((colour) => !counts.has(colour.slice(0, 7)) && !colour.endsWith("00")).slice(0, 32);
   if (extra.length > 1) {
     box.append(el("span", "", "  Palette"));
-    for (const colour of extra) box.append(swatch(colour.length === 9 && colour.endsWith("ff") ? colour.slice(0, 7) : colour));
+    for (const colour of extra) box.append(swatch(opaque(colour)));
   }
-  for (const node of box.querySelectorAll(".sw")) node.classList.toggle("on", node.dataset.colour === pen.ink);
+  markSwatches();
 }
 
 // ---- loading a sprite ------------------------------------------------------------------
@@ -163,7 +173,8 @@ async function showFrame(frame) {
   doc.buf = buf; doc.under = under;
   $("hint").hidden = !problem;
   if (problem) $("hint").firstElementChild.textContent = problem.message;
-  for (const cell of $("frames").children) cell.classList.toggle("on", Number(cell.dataset.frame) === doc.frame);
+  markCells();
+  showFrameButtons();
   showSwatches();
   if (cam.sheet) showSheet();
   draw();
@@ -194,22 +205,42 @@ function arrived(img) {
 }
 function showReel() {
   const box = $("frames");
-  box.replaceChildren();
   const loading = [];
-  doc.frames.forEach((info, index) => {
-    const cell = el("button", "cell" + (index + 1 === doc.frame ? " on" : ""));
-    cell.dataset.frame = String(index + 1);
-    cell.title = "Frame " + (index + 1) + ", " + Math.round(info.duration * 1000) + " ms";
-    const img = el("img");
-    loading.push(arrived(img));
-    img.src = previewUrl(doc.file, index + 1);
-    img.alt = "";
-    cell.append(img, el("b", "", String(index + 1)));
-    cell.onclick = () => { stopPlaying(); showFrame(index + 1); };
-    box.append(cell);
+  keepFocus(box, () => {
+    box.replaceChildren();
+    doc.frames.forEach((info, index) => {
+      const cell = el("button", "cell");
+      cell.type = "button";
+      cell.dataset.frame = cell.dataset.key = String(index + 1);
+      cell.title = "Frame " + (index + 1) + ", " + Math.round(info.duration * 1000) + " ms";
+      cell.setAttribute("aria-label", cell.title);
+      const img = el("img");
+      loading.push(arrived(img));
+      img.src = previewUrl(doc.file, index + 1);
+      img.alt = "";
+      cell.append(img, el("b", "", String(index + 1)));
+      cell.onclick = () => { stopPlaying(); showFrame(index + 1); };
+      box.append(cell);
+    });
   });
-  $("play").disabled = doc.frames.length < 2;
+  markCells();
+  showFrameButtons();
   return Promise.all(loading);
+}
+// Which cell is the frame on the stage, and which frames the chosen tag covers.
+function markCells() {
+  const tag = chosenTag();
+  for (const cell of $("frames").children) {
+    const number = Number(cell.dataset.frame);
+    cell.classList.toggle("on", number === doc.frame);
+    cell.setAttribute("aria-pressed", String(number === doc.frame));
+    cell.classList.toggle("intag", Boolean(tag) && number >= tag.from && number <= tag.to);
+  }
+}
+function showFrameButtons() {
+  $("frameearlier").disabled = app.busy || !doc.file || doc.frame <= 1;
+  $("framelater").disabled = app.busy || !doc.file || doc.frame >= doc.frames.length;
+  $("play").disabled = !doc.playing && playOrder().length < 2;
 }
 function showInspector(info) {
   const facts = $("facts");
@@ -219,25 +250,52 @@ function showInspector(info) {
                 ["Tags", (info.tags || []).map((tag) => tag.name).join(", ") || "none"]];
   for (const [name, value] of rows) facts.append(el("dt", "", name), el("dd", "", value));
   const box = $("layers");
-  box.replaceChildren();
   const drawable = leaves(doc.layers);
-  for (const layer of [...drawable].reverse()) {
-    const row = el("div", "layer" + (layer.name === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
-    const eye = el("span", "eye", layer.isVisible ? "o" : "-");
-    eye.title = layer.isVisible ? "Hide this layer" : "Show this layer";
-    eye.onclick = (event) => { event.stopPropagation(); layerAction({ action: "visible", layer: layer.name, value: !layer.isVisible }); };
-    const up = el("span", "nudge", "^"), down = el("span", "nudge", "v");
-    up.title = "Move up"; down.title = "Move down";
-    // A position is counted among the top-level entries, groups included, which is how
-    // the server counts it. A layer inside a group is reordered in Aseprite.
-    up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(doc.layers.length, layer.stackIndex + 1) }); };
-    down.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.max(1, layer.stackIndex - 1) }); };
-    row.append(eye, el("span", "name", layer.name), el("small", "", Math.round(layer.opacity / 2.55) + "%"));
-    if (!layer.nested) row.append(up, down);
-    row.onclick = () => { doc.layer = layer.name; showInspector(info); toast("Drawing on " + layer.name); };
-    box.append(row);
-  }
+  // Each part of a row is a button of its own, so the keyboard reaches all of them. The
+  // name is the one that chooses the layer; a click anywhere else on the row does too.
+  keepFocus(box, () => {
+    box.replaceChildren();
+    for (const layer of [...drawable].reverse()) {
+      const row = el("div", "layer" + (layer.name === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
+      const eye = control("eye", layer.isVisible ? "o" : "-", "eye\n" + layer.name, (layer.isVisible ? "Hide " : "Show ") + layer.name);
+      eye.title = layer.isVisible ? "Hide this layer" : "Show this layer";
+      eye.onclick = (event) => { event.stopPropagation(); layerAction({ action: "visible", layer: layer.name, value: !layer.isVisible }); };
+      const up = control("nudge", "^", "up\n" + layer.name, "Move " + layer.name + " up");
+      const down = control("nudge", "v", "down\n" + layer.name, "Move " + layer.name + " down");
+      up.title = "Move up"; down.title = "Move down";
+      // A position is counted among the top-level entries, groups included, which is how
+      // the server counts it. A layer inside a group is reordered in Aseprite.
+      up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(doc.layers.length, layer.stackIndex + 1) }); };
+      down.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.max(1, layer.stackIndex - 1) }); };
+      const name = control("name", layer.name, "name\n" + layer.name, "Draw on " + layer.name);
+      name.title = "Draw on this layer";
+      name.setAttribute("aria-pressed", String(layer.name === doc.layer));
+      row.append(eye, name, el("small", "", Math.round(layer.opacity / 2.55) + "%"));
+      if (!layer.nested) row.append(up, down);
+      row.onclick = () => { doc.layer = layer.name; showInspector(info); toast("Drawing on " + layer.name); };
+      box.append(row);
+    }
+  });
   $("readings").hidden = true;
+  showPalette();
+  showTags();
+}
+// A button inside a list row. `key` names it across a rebuild of the list.
+function control(cls, text, key, label) {
+  const node = el("button", cls, text);
+  node.type = "button";
+  node.dataset.key = key;
+  node.setAttribute("aria-label", label);
+  return node;
+}
+// A list rebuilt under the focus would drop it to the page. The control with the same
+// key in the new list takes it back, so someone on the keyboard stays where they were.
+function keepFocus(box, build) {
+  const had = box.contains(document.activeElement) ? document.activeElement.dataset.key : undefined;
+  build();
+  if (had === undefined) return;
+  const again = [...box.querySelectorAll("[data-key]")].find((node) => node.dataset.key === had);
+  if (again) again.focus();
 }
 function leaves(layers, nested) {       // every layer that can be drawn on, groups opened up
   const found = [];
@@ -266,6 +324,9 @@ async function open(file, keep, how) {
   doc.frames = info.frames || [{ duration: 0.1 }];
   doc.layers = info.layers || [];
   doc.palette = info.palette || [];
+  doc.mode = info.colorMode || "";
+  doc.tags = info.tags || [];
+  if (!same) { doc.entry = -1; doc.tag = null; }
   const drawable = leaves(doc.layers);
   if (!same || !drawable.some((layer) => layer.name === doc.layer)) doc.layer = drawable.length ? drawable[drawable.length - 1].name : null;
   if (!same) doc.frame = 1;
@@ -296,6 +357,9 @@ async function redrawPixels(frames) {
   // all of them when one is drawn on, and the event names only the one.
   await showFrame(doc.frame);
 }
+// After a change the sprite is read again, but only if it is still the one on the stage:
+// the change was made to the file it was asked for, whatever the stage shows now.
+async function reopen(file) { if (doc.file === file) await open(file, true); }
 function close(message) {
   doc.file = null; doc.buf = null;
   $("deck").hidden = true;
@@ -422,6 +486,7 @@ async function showSheet() {
   const sheet = $("sheet");
   sheet.hidden = !cam.sheet;
   $("check").classList.toggle("on", cam.sheet);
+  $("check").setAttribute("aria-pressed", String(cam.sheet));
   if (!cam.sheet || !doc.file) return;
   sheet.firstElementChild.src = "/api/preview?" + new URLSearchParams({ file: doc.file, frame: String(doc.frame), scale: "8", views: "color,value,silhouette", v: String(doc.version), s: TOKEN });
 }
@@ -759,7 +824,10 @@ const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Li
                      shade: "Shade (Shift for lighter)", select: "Select", picker: "Colour picker", hand: "Move the view" };
 function setTool(tool) {
   pen.tool = tool;
-  for (const button of document.querySelectorAll(".tool[data-tool]")) button.classList.toggle("on", button.dataset.tool === tool);
+  for (const button of document.querySelectorAll(".tool[data-tool]")) {
+    button.classList.toggle("on", button.dataset.tool === tool);
+    button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
+  }
   for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect]]) {
     $(id).classList.toggle("on", on);
     $(id).setAttribute("aria-pressed", String(on));
@@ -778,16 +846,35 @@ function stopPlaying() {
   $("play").textContent = "Play";
   remember();
 }
+// The frames Play steps through, in order: every frame, or the chosen tag's frames in the
+// tag's own direction. A tag's repeat count is not followed; Play loops until paused.
+function playOrder() {
+  const tag = chosenTag();
+  if (!tag) return doc.frames.map((_, index) => index + 1);
+  const first = clamp(tag.from, 1, doc.frames.length), last = clamp(tag.to, first, doc.frames.length);
+  const run = [];
+  for (let frame = first; frame <= last; frame++) run.push(frame);
+  const back = [...run].reverse();
+  // A ping-pong turns at each end without showing the end frame twice.
+  if (tag.aniDir === "reverse") return back;
+  if (tag.aniDir === "pingpong") return run.concat(back.slice(1, -1));
+  if (tag.aniDir === "pingpong_reverse") return back.concat(run.slice(1, -1));
+  return run;
+}
 async function play() {
   if (doc.playing) { stopPlaying(); return; }
-  if (doc.frames.length < 2) return;
+  const order = playOrder();
+  if (order.length < 2) return;
+  // From the frame on the stage if it is part of what plays, otherwise from the start.
+  let at = order.indexOf(doc.frame);
   $("play").textContent = "Pause";
   const tick = async () => {
-    const next = doc.frame % doc.frames.length + 1;
+    at = (at + 1) % order.length;
+    const next = order[at];
     await showFrame(next);
-    if (doc.playing) doc.playing = setTimeout(tick, Math.max(20, doc.frames[next - 1].duration * 1000));
+    if (doc.playing) doc.playing = setTimeout(tick, Math.max(20, (doc.frames[next - 1] || { duration: 0.1 }).duration * 1000));
   };
-  doc.playing = setTimeout(tick, Math.max(20, doc.frames[doc.frame - 1].duration * 1000));
+  doc.playing = setTimeout(tick, at < 0 ? 0 : Math.max(20, doc.frames[doc.frame - 1].duration * 1000));
 }
 
 // ---- the conversation ------------------------------------------------------------------
@@ -920,12 +1007,38 @@ async function replay() {
   for (const node of $("log").querySelectorAll(".step.run")) node.classList.remove("run");
   $("log").scrollTop = $("log").scrollHeight;
 }
+// Why a message cannot be sent yet, or "" when it can. Without the editor nothing can be
+// drawn or shown, and without a key the message could only fail once it had been sent;
+// either way it is said before anything is spent. Both reasons are given when both hold.
+function sendBlocked() {
+  const state = app.state;
+  if (!state) return "";
+  const why = [];
+  if (!state.aseprite.found) why.push("Aseprite was not found, so Claude cannot draw yet. Set ASEPRITE_PATH to the Aseprite program and start the studio again.");
+  if (state.needs_key) {
+    why.push(state.key.can_store ? "Add your Anthropic API key in the box above, then send."
+      : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY and start the studio again.");
+  }
+  return why.join(" ");
+}
+// The one place Send is enabled or disabled, so that ending a turn, or any other path
+// that touches it, cannot let a message through what is still missing. The message box
+// stays open for typing: what is written before the key is saved is still there after.
+function showSendable() {
+  const why = sendBlocked();
+  $("send").disabled = Boolean(why);
+  $("send").title = why;
+  $("blocked").textContent = why;
+  $("blocked").hidden = !why;
+}
 function setBusy(busy) {
   app.busy = busy;
   $("send").hidden = busy; $("stop").hidden = !busy;
+  showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
   $("stage").classList.toggle("busy", busy);
   for (const id of ["undo", "redo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo)) || (id === "redo" && !(app.state && app.state.can_redo));
+  showFrameButtons();
 }
 // ---- following Claude while it draws ----------------------------------------------------
 // Every tool call that writes sends a `files` event. Answering each with a full reload
@@ -1042,16 +1155,13 @@ async function refresh() {
   fillSelect($("model"), state.models, state.model);
   fillSelect($("effort"), state.efforts, state.effort);
   $("place").textContent = state.aseprite.found ? state.workspace : "Aseprite was not found";
-  // Without the editor nothing can be drawn or shown, and a message would only spend
-  // the key on tool calls that fail.
-  $("send").disabled = !state.aseprite.found;
   if (!state.aseprite.found && !doc.file) {
     $("hint").hidden = false;
     $("hint").firstElementChild.textContent = "Aseprite was not found, so the studio cannot draw or show anything yet. " + state.aseprite.error + " Set ASEPRITE_PATH to the Aseprite program and start the studio again.";
   }
   $("place").title = state.workspace;
   $("forget").hidden = state.key.source !== "keychain";
-  $("keybox").hidden = Boolean(state.key.source);
+  $("keybox").hidden = !state.needs_key;
   $("savekey").disabled = !state.key.can_store;
   $("key").disabled = !state.key.can_store;
   $("keynote").textContent = state.key.can_store
@@ -1062,6 +1172,7 @@ async function refresh() {
   $("review").value = String(state.review_passes);
   showChips(state.attached);
   showSpend(state.usage);
+  showSendable();
   return state;
 }
 async function setting(change) {
@@ -1121,18 +1232,24 @@ function ask(title, label, value, numeric) {
     $("askvalue").select();
   });
 }
-async function layerAction(change, done) {
-  if (!doc.file) return;
-  if (await manual("/api/layer", Object.assign({ file: doc.file, frame: doc.frame }, change), done)) await open(doc.file, true);
+async function layerAction(change, done, target) {
+  target = target || { file: doc.file, frame: doc.frame };
+  if (!target.file) return;
+  if (await manual("/api/layer", Object.assign({ file: target.file, frame: target.frame }, change), done)) await reopen(target.file);
 }
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
   const result = await queued(() => call(path, body));
   if (!result.ok) { toast(result.error, true); return null; }
   if (done) toast(done);
+  // A tool that did what it was asked can still have something to say about the result,
+  // such as a palette entry that can no longer be drawn with.
+  const said = parsed(result.text);
+  if (said && Array.isArray(said.warnings) && said.warnings.length) toast(String(said.warnings[0]), true);
   await refresh();
   return result;
 }
+function parsed(text) { try { return JSON.parse(text); } catch (problem) { return null; } }
 // Undo and redo are writes like any other, so they wait their turn behind the strokes
 // still being saved: an undo that overtook a stroke would take back the wrong change.
 // Not named `history`: a function declared at the top of a page script replaces the
@@ -1159,6 +1276,10 @@ $("composer").onsubmit = (event) => {
   event.preventDefault();
   const text = $("input").value.trim();
   if (!text || app.busy) return;
+  // Enter in the message box submits without the button, so the button being disabled
+  // is not enough. The text stays where it is, ready for when it can go.
+  const why = sendBlocked();
+  if (why) { toast(why, true); return; }
   $("input").value = "";
   send(text);
 };
@@ -1174,36 +1295,291 @@ $("mirror").onclick = () => { pen.mirror = !pen.mirror; setTool(pen.tool); };
 $("solid").onclick = () => { pen.solid = !pen.solid; setTool(pen.tool); };
 $("dither").onclick = () => { pen.dither = !pen.dither; setTool(pen.tool); };
 $("perfect").onclick = () => { pen.perfect = !pen.perfect; setTool(pen.tool); };
-$("addlayer").onclick = async () => { const name = await ask("Add a layer", "Layer name", "Layer " + (doc.layers.length + 1)); if (name) { await layerAction({ action: "add", name }, "Layer added"); } };
+$("addlayer").onclick = async () => {
+  if (!doc.file) return;
+  const target = { file: doc.file, frame: doc.frame };
+  const name = await ask("Add a layer", "Layer name", "Layer " + (doc.layers.length + 1));
+  if (name) await layerAction({ action: "add", name }, "Layer added", target);
+};
 $("duplayer").onclick = () => doc.layer && layerAction({ action: "duplicate", layer: doc.layer }, "Layer duplicated");
 $("renlayer").onclick = async () => {
-  if (!doc.layer) return;
-  const was = doc.layer, name = await ask("Rename the layer", "New name", was);
+  if (!doc.file || !doc.layer) return;
+  const target = { file: doc.file }, was = doc.layer;
+  const name = await ask("Rename the layer", "New name", was);
   if (!name || name === was) return;
-  if (await manual("/api/layer", { file: doc.file, action: "rename", layer: was, name })) { doc.layer = name; await open(doc.file, true); }
+  if (!await manual("/api/layer", { file: target.file, action: "rename", layer: was, name })) return;
+  if (doc.file === target.file && doc.layer === was) doc.layer = name;
+  await reopen(target.file);
 };
 $("clearlayer").onclick = () => doc.layer && layerAction({ action: "clear", layer: doc.layer }, "Layer cleared on this frame");
 $("dellayer").onclick = () => { if (doc.layer && window.confirm("Delete the layer " + doc.layer + "? Undo brings it back.")) layerAction({ action: "remove", layer: doc.layer }, "Layer deleted"); };
 $("timeframe").onclick = async () => {
   if (!doc.file) return;
-  const ms = await ask("Frame timing", "How long frame " + doc.frame + " is shown, in milliseconds", Math.round(doc.frames[doc.frame - 1].duration * 1000), true);
-  if (ms && await manual("/api/frame", { file: doc.file, action: "duration", frame: doc.frame, value: Number(ms) }, "Timing set")) await open(doc.file, true);
+  const target = { file: doc.file, frame: doc.frame };
+  const ms = await ask("Frame timing", "How long frame " + target.frame + " is shown, in milliseconds", Math.round(doc.frames[target.frame - 1].duration * 1000), true);
+  if (ms && await manual("/api/frame", { file: target.file, action: "duration", frame: target.frame, value: Number(ms) }, "Timing set")) await reopen(target.file);
 };
 $("delframe").onclick = async () => {
   if (!doc.file || doc.frames.length < 2) { toast("A sprite keeps at least one frame."); return; }
-  if (await manual("/api/frame", { file: doc.file, action: "remove", frame: doc.frame }, "Frame deleted")) { doc.frame = Math.max(1, doc.frame - 1); await open(doc.file, true); }
+  const target = { file: doc.file, frame: doc.frame };
+  if (!await manual("/api/frame", { file: target.file, action: "remove", frame: target.frame }, "Frame deleted")) return;
+  if (doc.file === target.file) doc.frame = Math.max(1, target.frame - 1);
+  await reopen(target.file);
 };
-$("swap").onclick = () => { if (!doc.file) return; $("swapfrom").value = pen.ink; $("swapto").value = pen.last; show($("swapdlg")); };
+// One place earlier or later. The frame goes on being the one on the stage, at its new
+// number, and the tags it passed are named: they keep their numbers, not their drawings.
+async function moveFrame(step) {
+  if (!doc.file) return;
+  const target = { file: doc.file, frame: doc.frame, to: doc.frame + step };
+  if (target.to < 1 || target.to > doc.frames.length) return;
+  stopPlaying();
+  const done = await manual("/api/frame", { file: target.file, action: "move", frame: target.frame, to: target.to }, step < 0 ? "Frame moved earlier" : "Frame moved later");
+  if (!done) return;
+  const said = parsed(done.text);
+  const touched = said && Array.isArray(said.tags_affected) ? said.tags_affected : [];
+  if (touched.length) toast("Tags keep their frame numbers, so " + touched.join(", ") + (touched.length === 1 ? " now covers" : " now cover") + " different drawings.");
+  if (doc.file === target.file && doc.frame === target.frame) doc.frame = target.to;
+  await reopen(target.file);
+}
+$("frameearlier").onclick = () => moveFrame(-1);
+$("framelater").onclick = () => moveFrame(1);
+// What an open dialog will act on, fixed when it opened: by the time it closes, the
+// stage may be showing another sprite, frame or layer.
+const pending = { swap: null, entry: null, tag: null };
+$("swap").onclick = () => {
+  if (!doc.file) return;
+  pending.swap = targetNow();
+  $("swapfrom").value = pen.ink; $("swapto").value = pen.last;
+  show($("swapdlg"));
+};
 $("swapdlg").onclose = async () => {
-  if ($("swapdlg").returnValue !== "ok" || !doc.file) return;
-  const change = { file: doc.file, frame: doc.frame, layer: doc.layer, action: "replace", from: $("swapfrom").value, to: $("swapto").value };
-  if (await manual("/api/colour", change, "Colour replaced")) await open(doc.file, true);
+  const target = pending.swap;
+  pending.swap = null;
+  if ($("swapdlg").returnValue !== "ok" || !target) return;
+  const change = { file: target.file, frame: target.frame, layer: target.layer, action: "replace", from: $("swapfrom").value, to: $("swapto").value };
+  if (await manual("/api/colour", change, "Colour replaced")) await reopen(target.file);
 };
-$("keepink").onclick = async () => { if (doc.file && await manual("/api/colour", { file: doc.file, action: "add", to: pen.ink }, "Added to the palette")) await open(doc.file, true); };
+
+// ---- the palette -----------------------------------------------------------------------
+// The sprite's own palette, entry by entry. One entry is chosen at a time and the buttons
+// under the grid act on it; choosing one also makes it the drawing colour. The grid is a
+// single stop for Tab and the arrow keys move inside it, so a full palette is not 256
+// stops on the way to the next control.
+const PALETTE_COLUMNS = 16;
+function opaque(colour) { return colour.length === 9 && colour.endsWith("ff") ? colour.slice(0, 7) : colour; }
+function colourWords(colour) {
+  const shown = opaque(colour);
+  if (shown.length !== 9) return shown;
+  const alpha = parseInt(shown.slice(7), 16);
+  return shown.slice(0, 7) + (alpha === 0 ? ", fully transparent" : ", " + Math.round(alpha / 2.55) + "% opaque");
+}
+function showPalette() {
+  const box = $("palette");
+  if (doc.entry >= doc.palette.length) doc.entry = -1;
+  keepFocus(box, () => {
+    box.replaceChildren();
+    doc.palette.forEach((colour, index) => {
+      const node = control("sw pal", undefined, String(index), "Entry " + index + ", " + colourWords(colour));
+      node.title = "Entry " + index + ": " + colourWords(colour);
+      const fill = el("i");
+      fill.style.backgroundColor = colour;
+      node.append(fill);
+      node.onclick = () => chooseEntry(index);
+      box.append(node);
+    });
+  });
+  const indexed = doc.mode === "indexed";
+  $("palmode").textContent = indexed
+    ? "This sprite is indexed: each pixel is a palette entry, so changing an entry recolours everything drawn with it. Sorting keeps the art looking the same."
+    : "Changing an entry changes the palette only; pixels already drawn keep their colour. Replace a colour changes pixels.";
+  $("palreduce").disabled = indexed;
+  $("palreduce").title = indexed
+    ? "Not for an indexed sprite: its pixels are palette positions, so a new palette would change what they show."
+    : "Replace the palette with at most a number of colours chosen from the art. The pixels are not changed.";
+  markEntry();
+}
+function markEntry() {
+  const nodes = $("palette").children, roving = doc.entry >= 0 ? doc.entry : 0;
+  for (let index = 0; index < nodes.length; index++) {
+    nodes[index].classList.toggle("picked", index === doc.entry);
+    nodes[index].setAttribute("aria-pressed", String(index === doc.entry));
+    nodes[index].tabIndex = index === roving ? 0 : -1;
+  }
+  const chosen = doc.palette[doc.entry];
+  $("palpicked").textContent = chosen ? "Entry " + doc.entry + ": " + colourWords(chosen)
+    : doc.palette.length ? "Choose an entry to change or remove it." : "The palette is empty.";
+  $("palset").disabled = !chosen;
+  const indexed = doc.mode === "indexed";
+  $("paldel").disabled = !chosen || indexed || doc.palette.length < 2;
+  $("paldel").title = indexed
+    ? "Not for an indexed sprite: every entry after this one would shift, and the art drawn with them would change colour."
+    : "Take the chosen entry out of the palette";
+}
+function chooseEntry(index) {
+  doc.entry = index;
+  const colour = doc.palette[index];
+  // A see-through entry can be chosen to change it, but it is nothing to draw with.
+  if (colour && !(colour.length === 9 && colour.endsWith("00"))) {
+    setInk(colour);
+    if (pen.tool === "eraser" || pen.tool === "picker") setTool("pencil");
+  }
+  markEntry();
+}
+$("palette").addEventListener("keydown", (event) => {
+  const at = Number(event.target.dataset.key);
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!event.target.classList.contains("pal") || Number.isNaN(at)) return;
+  const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -PALETTE_COLUMNS, ArrowDown: PALETTE_COLUMNS,
+                  Home: -at, End: doc.palette.length - 1 - at };
+  if (!Object.prototype.hasOwnProperty.call(moves, event.key)) return;
+  event.preventDefault();
+  const nodes = $("palette").children, next = clamp(at + moves[event.key], 0, nodes.length - 1);
+  for (let index = 0; index < nodes.length; index++) nodes[index].tabIndex = index === next ? 0 : -1;
+  nodes[next].focus();
+});
+async function paletteAction(target, change, done) {
+  const result = await manual("/api/palette", Object.assign({ file: target.file }, change), done);
+  if (result && change.action !== "set" && doc.file === target.file) doc.entry = target.entry === undefined ? -1 : target.entry;
+  if (result) await reopen(target.file);
+  return result;
+}
+$("keepink").onclick = () => {
+  if (!doc.file) return;
+  // The new entry goes on the end, and is the one chosen afterwards.
+  paletteAction({ file: doc.file, entry: doc.palette.length }, { action: "add", color: pen.ink }, "Added to the palette");
+};
+$("palset").onclick = () => {
+  const colour = doc.palette[doc.entry];
+  if (!doc.file || !colour) return;
+  pending.entry = { file: doc.file, index: doc.entry, was: colour };
+  $("entrytitle").textContent = "Palette entry " + doc.entry;
+  const notes = [doc.mode === "indexed"
+    ? "This sprite is indexed, so every pixel drawn with this entry turns the new colour, on every frame and layer."
+    : "This changes the palette only. Pixels already drawn in this colour keep it; Replace a colour changes those."];
+  if (opaque(colour).length === 9) notes.push("The entry is see-through now; the new colour will be solid.");
+  notes.push("Undo puts it back.");
+  $("entrynote").textContent = notes.join(" ");
+  $("entrycolour").value = colour.slice(0, 7);
+  show($("entrydlg"));
+};
+$("entrydlg").onclose = () => {
+  const target = pending.entry;
+  pending.entry = null;
+  if ($("entrydlg").returnValue !== "ok" || !target) return;
+  const colour = $("entrycolour").value;
+  if (colour === opaque(target.was)) return;          // nothing to change
+  paletteAction(target, { action: "set", index: target.index, color: colour }, "Palette entry changed");
+};
+$("paldel").onclick = () => {
+  const colour = doc.palette[doc.entry];
+  if (!doc.file || !colour) return;
+  const target = { file: doc.file, index: doc.entry };
+  if (!window.confirm("Remove palette entry " + target.index + " (" + colourWords(colour) + ")? Undo brings it back.")) return;
+  // The colour goes too, so the server can tell whether the entry is still the one shown.
+  paletteAction(target, { action: "remove", index: target.index, color: colour }, "Palette entry removed");
+};
+$("palsort").onclick = () => {
+  if (!doc.file) return;
+  paletteAction({ file: doc.file }, { action: "sort", by: $("palorder").value }, "Palette sorted");
+};
+$("palreduce").onclick = async () => {
+  if (!doc.file) return;
+  const target = { file: doc.file };
+  const most = await ask("Rebuild the palette from the art", "The most colours to keep, from 2 to 256. The palette is replaced; the pixels are not changed.", clamp(doc.used.length || 16, 2, 256), true);
+  if (most === null) return;
+  paletteAction(target, { action: "reduce", value: Number(most) }, "Palette rebuilt from the art");
+};
+
+// ---- tags ------------------------------------------------------------------------------
+// A tag names a range of frames. Choosing one makes Play play only its frames, in its own
+// direction; choosing it again, or All frames, goes back to the whole animation.
+const DIRECTION_WORDS = { forward: "forward", reverse: "reverse", pingpong: "ping-pong", pingpong_reverse: "ping-pong from the end" };
+function chosenTag() { return doc.tag === null ? null : doc.tags.find((tag) => tag.name === doc.tag) || null; }
+function showTags() {
+  if (!chosenTag()) doc.tag = null;
+  const box = $("tags");
+  keepFocus(box, () => {
+    box.replaceChildren();
+    if (!doc.tags.length) box.append(el("p", "empty", "No tags yet."));
+    for (const tag of doc.tags) {
+      const on = tag.name === doc.tag;
+      const row = el("div", "layer" + (on ? " on" : ""));
+      const name = control("name", tag.name, tag.name, tag.name + ", frames " + tag.from + " to " + tag.to + ". " + (on ? "Play every frame again" : "Play only these frames"));
+      name.title = on ? "Play every frame again" : "Play only these frames";
+      name.setAttribute("aria-pressed", String(on));
+      row.append(name, el("small", "", tag.from + " to " + tag.to + ", " + (DIRECTION_WORDS[tag.aniDir] || tag.aniDir)));
+      row.onclick = () => chooseTag(on ? null : tag.name);
+      box.append(row);
+    }
+  });
+  // Indexes, not names, for the choices: a sprite made elsewhere can have a tag with an
+  // empty name, which would be mistaken for All frames.
+  const span = $("span");
+  const all = el("option", "", "All frames");
+  all.value = "";
+  span.replaceChildren(all, ...doc.tags.map((tag, index) => { const option = el("option", "", tag.name + " (" + tag.from + " to " + tag.to + ")"); option.value = String(index); return option; }));
+  const at = doc.tags.findIndex((tag) => tag.name === doc.tag);
+  span.value = at < 0 ? "" : String(at);
+  span.hidden = !doc.tags.length;
+  $("rentag").disabled = $("deltag").disabled = doc.tag === null;
+}
+function chooseTag(name) {
+  stopPlaying();
+  doc.tag = name;
+  showTags();
+  markCells();
+  showFrameButtons();
+}
+$("span").onchange = (event) => {
+  const tag = event.target.value === "" ? null : doc.tags[Number(event.target.value)];
+  chooseTag(tag ? tag.name : null);
+};
+async function tagAction(target, change, done, then) {
+  const result = await manual("/api/tag", Object.assign({ file: target.file }, change), done);
+  if (!result) return null;
+  if (then && doc.file === target.file) then();
+  await reopen(target.file);
+  return result;
+}
+$("addtag").onclick = () => {
+  if (!doc.file) return;
+  pending.tag = { file: doc.file };
+  const taken = new Set(doc.tags.map((tag) => tag.name));
+  let name = "Tag 1";
+  for (let n = 2; taken.has(name); n++) name = "Tag " + n;
+  $("tagname").value = name;
+  $("tagfrom").max = $("tagto").max = String(doc.frames.length);
+  $("tagfrom").value = "1";
+  $("tagto").value = String(doc.frames.length);
+  $("tagdir").value = "forward";
+  show($("tagdlg"));
+  $("tagname").select();
+};
+$("tagdlg").onclose = () => {
+  const target = pending.tag;
+  pending.tag = null;
+  if ($("tagdlg").returnValue !== "ok" || !target) return;
+  const change = { action: "add", name: $("tagname").value.trim(), from: Number($("tagfrom").value), to: Number($("tagto").value), direction: $("tagdir").value };
+  // The new tag is the one chosen, so Play plays it straight away.
+  tagAction(target, change, "Tag added", () => { doc.tag = change.name; });
+};
+$("rentag").onclick = async () => {
+  if (!doc.file || doc.tag === null) return;
+  const target = { file: doc.file }, was = doc.tag;
+  const name = await ask("Rename the tag", "New name", was);
+  if (!name || name === was) return;
+  tagAction(target, { action: "rename", tag: was, name }, "Tag renamed", () => { if (doc.tag === was) doc.tag = name; });
+};
+$("deltag").onclick = () => {
+  if (!doc.file || doc.tag === null) return;
+  const target = { file: doc.file }, name = doc.tag;
+  if (!window.confirm("Delete the tag " + name + "? Its frames stay as they are, and Undo brings the tag back.")) return;
+  tagAction(target, { action: "remove", tag: name }, "Tag deleted");
+};
 $("inkpick").oninput = (event) => setInk(event.target.value);
 $("size").onchange = (event) => { pen.size = clamp(Number(event.target.value) || 1, 1, 8); event.target.value = pen.size; };
-$("grid").onclick = () => { cam.grid = !cam.grid; $("grid").classList.toggle("on", cam.grid); draw(); };
-$("onion").onclick = () => { cam.onion = !cam.onion; $("onion").classList.toggle("on", cam.onion); showFrame(doc.frame); };
+$("grid").onclick = () => { cam.grid = !cam.grid; $("grid").classList.toggle("on", cam.grid); $("grid").setAttribute("aria-pressed", String(cam.grid)); draw(); };
+$("onion").onclick = () => { cam.onion = !cam.onion; $("onion").classList.toggle("on", cam.onion); $("onion").setAttribute("aria-pressed", String(cam.onion)); showFrame(doc.frame); };
 $("check").onclick = () => { cam.sheet = !cam.sheet; showSheet(); };
 $("zoomin").onclick = () => stepZoom(1);
 $("zoomout").onclick = () => stepZoom(-1);
@@ -1262,13 +1638,26 @@ $("newdlg").onclose = async () => {
   const made = await manual("/api/sprite/new", { name, width: Number($("neww").value), height: Number($("newh").value) }, "Sprite created");
   if (made) { await loadFiles(); await open(made.file || name); }
 };
-$("addframe").onclick = async () => { if (doc.file && await manual("/api/frame", { file: doc.file, action: "add", frame: doc.frame }, "Frame added")) { doc.frame = doc.frames.length + 1; await open(doc.file, true); } };
-$("dupframe").onclick = async () => { if (doc.file && await manual("/api/frame", { file: doc.file, action: "duplicate", frame: doc.frame }, "Frame duplicated")) { doc.frame += 1; await open(doc.file, true); } };
+$("addframe").onclick = async () => {
+  if (!doc.file) return;
+  const target = { file: doc.file, frame: doc.frame, frames: doc.frames.length };
+  if (!await manual("/api/frame", { file: target.file, action: "add", frame: target.frame }, "Frame added")) return;
+  if (doc.file === target.file) doc.frame = target.frames + 1;
+  await reopen(target.file);
+};
+$("dupframe").onclick = async () => {
+  if (!doc.file) return;
+  const target = { file: doc.file, frame: doc.frame };
+  if (!await manual("/api/frame", { file: target.file, action: "duplicate", frame: target.frame }, "Frame duplicated")) return;
+  if (doc.file === target.file) doc.frame = target.frame + 1;
+  await reopen(target.file);
+};
 async function exportAs(kind, what) {
   if (!doc.file) return;
+  const target = { file: doc.file, frame: doc.frame };
   const scale = await ask("Export " + what, "Scale. 1 is actual size for a game; 4 or 8 is easier to share.", 1, true);
   if (scale === null) return;
-  const done = await manual("/api/export", { file: doc.file, kind, frame: doc.frame, scale: Number(scale) || 1 });
+  const done = await manual("/api/export", { file: target.file, kind, frame: target.frame, scale: Number(scale) || 1 });
   if (done) { toast("Saved in the workspace as " + done.file); loadFiles(); }
 }
 $("exportpng").onclick = () => exportAs("png", "this frame as a PNG");
@@ -1378,6 +1767,8 @@ async function signIn() {
   const state = await refresh();
   if (!state) { document.body.replaceChildren(el("p", "empty", "The studio is not answering. Start it again from the terminal.")); return; }
   await replay();
+  // The first thing a new person has to do, so it is where the focus starts.
+  if (!state.key.source && state.key.can_store) $("key").focus();
   const files = await loadFiles();
   // The sprite and frame that were open last time, unless the file has gone since; the
   // server checked it exists, and the list says whether the stage can show it.

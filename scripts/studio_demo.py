@@ -220,7 +220,7 @@ def main(argv: list[str] | None = None) -> None:
         client = ScriptedClaude()
         # No review passes: they would ask the script for steps of their own, and each
         # message should be exactly one run of it.
-        session = Session(lambda: client, review_passes=0)
+        session = Session(lambda: client, review_passes=0, needs_key=False)
         server = make_server(session, port=args.port, keys=NoKeychain())
         url = url_for(server)
         print("Demo: Claude is a scripted stand-in, and nothing is sent to Anthropic.")

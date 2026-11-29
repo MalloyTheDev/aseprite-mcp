@@ -299,6 +299,28 @@ Both files are in the pure tier: Claude is scripted, the keychain is a dict and 
 no display, so they need no Aseprite, key or network. Add the file for a new studio test
 module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py).
 
+The page's whole path through a real Aseprite is covered separately, in the editor tier:
+
+```bash
+uv run --locked pytest tests/test_studio_live.py --run-aseprite
+```
+
+[`test_studio_live.py`](../tests/test_studio_live.py) starts the real server in the test
+process on a free loopback port, with a real `Session`, the scripted client from
+`scripts/studio_demo.py` and a key store that finds no keychain. It signs in through
+`/api/session` with the launch ticket and then uses HTTP only, as the page does: a new
+sprite, a stroke read back as a pixel, undo and redo, a layer, a duplicated frame, an
+export opened with Pillow, a preview, and one whole chat turn read to its `done` event. It
+takes about fifteen seconds. Every request has a timeout and the chat stream is read
+against a deadline, so a studio that stops answering fails the test and does not hold the
+run. Each test makes sprites under names of its own in the suite's workspace and removes
+them. Without `--run-aseprite` it is skipped.
+
+A test that starts a server must not assume there is no editor. In the pure tier
+`ASEPRITE_PATH` points at nothing, so a server that finds no Aseprite stops; in the
+editor tier it finds one and serves until something stops it. Give such a test a
+timeout, and shut its server down in a fixture teardown.
+
 ### Three rules
 
 - The page builds every node with `textContent` and loads nothing from the network. It
@@ -351,6 +373,40 @@ passed. With no editor and no `--skip-aseprite` the gate exits 1 before any step
 ```text
 release-gate: aseprite NOT FOUND: ASEPRITE_PATH is set to 'C:\nowhere\Aseprite.exe' but no file exists there.
 release-gate: FAILED before any step: the integration step needs a real Aseprite and none was found. Set ASEPRITE_PATH to the Aseprite executable, or pass --skip-aseprite to run only what CI runs.
+```
+
+Every step has a time limit, because a step that hangs looks the same as one that is
+making progress: an editor test once waited on a server that never stopped, and the gate
+sat at 93% for eighteen hours. A step that runs past its limit has its whole process tree
+killed (`taskkill /T /F` on Windows, the step's process group on macOS and Linux), is
+reported as failed, and the gate exits 124. The defaults leave room over a slow machine:
+
+| Step | Limit | Takes |
+| --- | --- | --- |
+| Editor tier (`pytest --run-aseprite`) | 60 minutes | about 23 minutes |
+| Pure tier (`pytest`) | 20 minutes | about a minute |
+| Build (`uv build`) | 10 minutes | seconds |
+| Showcase (`--showcase`) | 30 minutes | minutes |
+| Lint and the two docs checks | 5 minutes | seconds |
+
+`--step-timeout SECONDS` gives every step the same limit, and `--timeout-scale FACTOR`
+multiplies each step's own (use `--timeout-scale 2` on a slow machine). Neither can
+switch the limit off: a value under a second or over 24 hours, or one that is not a
+number, is refused before anything runs. Each step's header shows its limit
+(`limit: 3600s`). The editor step also passes `-o faulthandler_timeout=300`, so pytest
+prints the stack of any single test that runs longer than five minutes; that names the
+hanging test, and the step limit is what stops it.
+
+A timeout is reported in the output and again in the summary (a `FAIL` row, then the
+same notes). This is the shape of the message, with placeholders where the run fills in
+values:
+
+```text
+release-gate: FAILED at '<step name>': TIMED OUT after <limit> seconds (exit 124).
+release-gate: stopped after <limit> seconds: the step ran past its limit and its process tree was killed (--step-timeout or --timeout-scale changes the limit)
+release-gate: tests in the stack dump: <file>:<line> in <test function>
+release-gate: last output:
+release-gate:   | <the last lines the step printed>
 ```
 
 Flags: `--skip-aseprite` runs everything that CI runs and nothing that needs the editor. The

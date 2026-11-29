@@ -49,6 +49,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .. import __version__, config
 from ..core import asefile
+from ..core.errors import AsepriteMCPError
 from ..tools.common import resolve_path
 from . import keys as key_checks
 from .agent import EFFORTS, MODELS, Busy, Session
@@ -390,7 +391,79 @@ def _frame_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         duration = _whole(payload, "value", 10, 60_000)
         return ("set_frame_duration", {"filename": filename, "frame": frame, "duration_ms": duration},
                 f"I set frame {frame} of {filename} to {duration} ms.")
-    raise Refused("action is add, duplicate, remove or duration.")
+    if action == "move":
+        # `to` is the frame's number once it has moved, which is how move_frame counts.
+        to = _whole(payload, "to", 1, 100_000)
+        if to == frame:
+            raise Refused(f"Frame {frame} is already at {to}.")
+        return ("move_frame", {"filename": filename, "frame": frame, "to": to},
+                f"I moved frame {frame} of {filename} to be frame {to}.")
+    raise Refused("action is add, duplicate, remove, duration or move.")
+
+
+_DIRECTIONS = ("forward", "reverse", "pingpong", "pingpong_reverse")
+
+
+def _tag_name(payload: dict[str, Any], name: str, *, existing: bool = False) -> str:
+    """A tag's name from the request. It goes into what the model is told, so it is one
+    line and short.
+
+    A new name is trimmed. The name of a tag that already exists is taken exactly as it
+    is, spaces and all: the model may have named a tag " walk", and trimming it would
+    make the request about a different tag.
+    """
+    value = payload.get(name)
+    if not isinstance(value, str) or not value.strip():
+        raise Refused(f"{name} is missing.")
+    if not existing:
+        value = value.strip()
+    if len(value) > 100 or any(ord(character) < 32 for character in value):
+        raise Refused(f"{name} has to be one line of up to 100 characters.")
+    return value
+
+
+def _tag_names(filename: str) -> list[str] | None:
+    """The names of the sprite's tags, or None when they cannot be read."""
+    from ..tools import inspect as inspect_tools
+
+    try:
+        return [str(tag.get("name")) for tag in inspect_tools.get_sprite_info(filename).get("tags") or []]
+    except Exception:
+        return None
+
+
+def _refuse_a_second_tag_called(name: str, filename: str) -> None:
+    """Two tags with one name cannot be told apart by rename or delete, which find a tag
+    by its name. If the sprite cannot be read the tool is left to say why."""
+    if name in (_tag_names(filename) or ()):
+        raise Refused(f"This sprite already has a tag named {name!r}. Give this one another name.")
+
+
+def _tag_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    filename, action = _text(payload, "file"), payload.get("action")
+    if action == "add":
+        name = _tag_name(payload, "name")
+        _refuse_a_second_tag_called(name, filename)
+        first, last = sorted((_whole(payload, "from", 1, 100_000), _whole(payload, "to", 1, 100_000)))
+        direction = payload.get("direction", "forward")
+        if direction not in _DIRECTIONS:
+            raise Refused(f"direction is one of {', '.join(_DIRECTIONS)}.")
+        arguments: dict[str, Any] = {"filename": filename, "name": name,
+                                     "from_frame": first, "to_frame": last}
+        if direction != "forward":
+            arguments["direction"] = direction
+        return "add_tag", arguments, f"I tagged frames {first} to {last} of {filename} as {name!r}."
+    tag = _tag_name(payload, "tag", existing=True)
+    if action == "rename":
+        name = _tag_name(payload, "name")
+        if name != tag:
+            _refuse_a_second_tag_called(name, filename)
+        return ("set_tag", {"filename": filename, "name": tag, "new_name": name},
+                f"I renamed the tag {tag!r} to {name!r} in {filename}.")
+    if action == "remove":
+        return ("remove_tag", {"filename": filename, "name": tag},
+                f"I deleted the tag {tag!r} from {filename}. Its frames are unchanged.")
+    raise Refused("action is add, rename or remove.")
 
 
 def _layer_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
@@ -435,9 +508,8 @@ def _colour(payload: dict[str, Any], name: str) -> str:
 
 
 def _colour_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    # Adding a colour to the palette is /api/palette's, so there is one way to do it.
     filename, action = _text(payload, "file"), payload.get("action")
-    if action == "add":
-        return "add_palette_color", {"filename": filename, "color": _colour(payload, "to")}, ""
     if action == "replace":
         old, new = _colour(payload, "from"), _colour(payload, "to")
         arguments: dict[str, Any] = {"filename": filename, "from_color": old, "to_color": new,
@@ -445,7 +517,89 @@ def _colour_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         if isinstance(payload.get("layer"), str) and payload["layer"]:
             arguments["layer"] = payload["layer"]
         return "replace_color", arguments, f"I replaced {old} with {new} in {filename}."
-    raise Refused("action is add or replace.")
+    raise Refused("action is replace. Palette changes go to /api/palette.")
+
+
+_PALETTE_ORDERS = ("luminance", "hue", "saturation", "value")
+_MAX_PALETTE = 256
+
+
+def _palette_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    filename, action = _text(payload, "file"), payload.get("action")
+    if action == "add":
+        colour = _colour(payload, "color")
+        return ("add_palette_color", {"filename": filename, "color": colour},
+                f"I added {colour} to the palette of {filename}.")
+    if action == "set":
+        index, colour = _whole(payload, "index", 0, _MAX_PALETTE - 1), _colour(payload, "color")
+        size = _palette_size(filename)
+        if size is not None and index >= size:
+            # The tool would grow the palette to reach it, padding with black.
+            raise Refused(f"The palette has {size} entries, so there is no entry {index} to change.")
+        return ("set_palette_color", {"filename": filename, "index": index, "color": colour},
+                f"I changed palette entry {index} of {filename} to {colour}.")
+    if action == "remove":
+        return _palette_removal(filename, payload)
+    if action == "sort":
+        order = payload.get("by")
+        if order not in _PALETTE_ORDERS:
+            raise Refused(f"by is one of {', '.join(_PALETTE_ORDERS)}.")
+        return ("sort_palette", {"filename": filename, "by": order},
+                f"I sorted the palette of {filename} by {order}.")
+    if action == "reduce":
+        most = _whole(payload, "value", 2, _MAX_PALETTE)
+        return ("quantize_palette", {"filename": filename, "max_colors": most},
+                f"I replaced the palette of {filename} with at most {most} colours taken from its art.")
+    raise Refused("action is add, set, remove, sort or reduce.")
+
+
+def _palette_size(filename: str) -> int | None:
+    """How many entries the sprite's palette has, or None when it cannot be read."""
+    from ..tools import inspect as inspect_tools
+
+    try:
+        return int(inspect_tools.get_sprite_info(filename)["paletteSize"])
+    except Exception:
+        return None
+
+
+def _palette_removal(filename: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """Taking one entry out is writing the palette back without it, which no tool does
+    in one step, so the route reads the palette first.
+
+    The page names the colour it showed at that index, and nothing is written unless
+    the palette still holds it there: Claude may have changed the palette since the page
+    drew it, and taking out whatever had moved into that place would be a silent loss.
+    """
+    index, shown = _whole(payload, "index", 0, _MAX_PALETTE - 1), _colour(payload, "color")
+    try:
+        info = _sprite(filename)
+    except AsepriteMCPError as exc:
+        # The same refusal the tool would give, for a file that is not there or not a sprite.
+        raise Refused(redact(str(exc))) from None
+    if info.get("colorMode") == "indexed":
+        # set_palette leaves every pixel's index alone, so each entry after this one
+        # would show its neighbour's colour and the last would point past the end.
+        raise Refused("This sprite is indexed: its pixels are palette positions, so taking an "
+                      "entry out would recolour everything drawn with the entries after it. "
+                      "Change the entry's colour instead.")
+    colours = [str(colour).lower() for colour in info.get("palette") or []]
+    if int(info.get("paletteSize") or 0) > len(colours):
+        # Only the first entries are read. Writing those back without one would also
+        # throw away every entry past them.
+        raise Refused(f"This palette has {info['paletteSize']} entries, more than the "
+                      f"{len(colours)} the studio reads, so it cannot take one out without "
+                      "losing the rest. Remove it in Aseprite.")
+    if index >= len(colours):
+        raise Refused(f"The palette has {len(colours)} entries, so there is no entry {index}.")
+    if colours[index] != (shown if len(shown) == 9 else shown + "ff"):
+        raise Refused(f"Palette entry {index} is not {shown} any more: the palette has changed "
+                      "since it was shown. Nothing was removed; look at it again.")
+    if len(colours) == 1:
+        raise Refused("A palette keeps at least one colour.")
+    rest = colours[:index] + colours[index + 1:]
+    return ("set_palette", {"filename": filename, "colors": rest},
+            f"I removed palette entry {index} ({shown}) from the palette of {filename}.")
 
 
 def _free_name(stem: str, suffix: str) -> str:
@@ -566,6 +720,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "workspace": str(config.workspace()),
                 # Where the key is, never the key.
                 "key": {"source": keys.source(), "can_store": keys.can_store()},
+                # Whether a message would fail for want of a key. Not the same as "no key
+                # is known": a session with a stand-in client needs none.
+                "needs_key": session.needs_key and not keys.source(),
                 "aseprite": _aseprite_status(),
                 "busy": session.busy,
                 "can_undo": session.checkpoints.can_undo(),
@@ -733,8 +890,15 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._manual(*_frame_call(payload))
             elif path == "/api/layer":
                 self._manual(*_layer_call(payload))
+            elif path == "/api/tag":
+                self._manual(*_tag_call(payload))
             elif path == "/api/colour":
                 self._manual(*_colour_call(payload))
+            elif path == "/api/palette":
+                if payload.get("action") == "remove" and session.busy:
+                    # Said before the palette is read, which is an Aseprite launch.
+                    raise Busy("a turn is running")
+                self._manual(*_palette_call(payload))
             elif path == "/api/export":
                 self._manual(*_export_call(payload))
             elif path == "/api/assess":

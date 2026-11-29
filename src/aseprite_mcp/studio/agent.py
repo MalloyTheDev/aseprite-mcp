@@ -340,6 +340,7 @@ class Session:
         tool_loading: str | None = None,
         review_passes: int = DEFAULT_REVIEW_PASSES,
         store: Any = None,
+        needs_key: bool = True,
     ) -> None:
         self._client_factory = client_factory
         self._client: Any = None
@@ -362,6 +363,10 @@ class Session:
             raise ValueError(f"tool loading is {self.tool_loading!r}; it is search or all.")
         self._answered = False
         self.review_passes = review_passes
+        # False when the client is not one that takes a key: the demo's scripted stand-in.
+        # The page holds Send back while a key is needed and none is known, and must not
+        # hold it back for a session that was never going to use one.
+        self.needs_key = needs_key
         # Notes the person keeps for the whole project, given to the model once at the
         # start of each conversation.
         self.style = ""

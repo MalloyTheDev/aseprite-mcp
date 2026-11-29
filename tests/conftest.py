@@ -64,7 +64,8 @@ EDITOR_ONLY_TESTS = (
     "test_export_slice_metadata", "test_golden", "test_grayscale",
     "test_indexed_background", "test_indexed_sprites", "test_overwrite",
     "test_regressions", "test_selection", "test_selection_scoping", "test_shading",
-    "test_stray_pixels", "test_tools", "test_walk_template_batch", "test_workflows",
+    "test_stray_pixels", "test_studio_live", "test_tools", "test_walk_template_batch",
+    "test_workflows",
 )
 
 # Entries on both lists are whole module names: `test_timing` means tests/test_timing.py

@@ -35,7 +35,7 @@
     <button class="tool" data-tool="picker" title="Pick a colour from the sprite (I, or hold Alt)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="hand" title="Move the view (H, or hold Space)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
     <hr>
-    <button id="ink" title="Drawing colour. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour"></button>
+    <label id="ink" title="Drawing colour. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour"></label>
     <input id="size" class="field num" type="number" min="1" max="8" value="1" title="Brush size in pixels ([ and ])" aria-label="Brush size">
     <button class="tool" id="mirror" title="Mirror strokes left to right (M)"><canvas data-icon="mirror" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" id="solid" title="Fill rectangles and ellipses (F)"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
@@ -56,9 +56,9 @@
       <button id="undo" class="btn" disabled title="Take back the last change, yours or Claude's (Ctrl+Z)">Undo</button>
       <button id="redo" class="btn" disabled title="Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
       <span class="grow"></span>
-      <button id="grid" class="btn quiet on" title="Pixel grid (#)">Grid</button>
-      <button id="onion" class="btn quiet" title="Show the previous frame faintly under this one (O)">Onion skin</button>
-      <button id="check" class="btn quiet" title="Colour, value and silhouette side by side: the check Claude runs on its own work (V)">Check views</button>
+      <button id="grid" class="btn quiet on" aria-pressed="true" title="Pixel grid (#)">Grid</button>
+      <button id="onion" class="btn quiet" aria-pressed="false" title="Show the previous frame faintly under this one (O)">Onion skin</button>
+      <button id="check" class="btn quiet" aria-pressed="false" title="Colour, value and silhouette side by side: the check Claude runs on its own work (V)">Check views</button>
       <button id="zoomout" class="btn quiet" title="Zoom out (-)">-</button>
       <span id="zoom" class="num">100%</span>
       <button id="zoomin" class="btn quiet" title="Zoom in (+)">+</button>
@@ -70,12 +70,17 @@
       <div id="hint"><p>Ask Claude for a sprite, make a blank one with New, or open a file from the workspace. Then draw on it right here.</p></div>
     </div>
     <div id="deck" hidden>
-      <div id="swatches"></div>
+      <div id="swatches" role="group" aria-label="Colours to draw with"></div>
       <div id="reel">
         <button id="play" class="btn" title="Play the animation (Enter)">Play</button>
-        <div id="frames"></div>
+        <select id="span" class="field" title="Play every frame, or only the frames of one tag" aria-label="What Play plays"></select>
+        <div id="frames" role="group" aria-label="Frames"></div>
+      </div>
+      <div id="frameops">
         <button id="addframe" class="btn quiet" title="Add a blank frame at the end">Add frame</button>
         <button id="dupframe" class="btn quiet" title="Copy this frame into a new one after it">Duplicate</button>
+        <button id="frameearlier" class="btn quiet" title="Move this frame one place earlier">Move earlier</button>
+        <button id="framelater" class="btn quiet" title="Move this frame one place later">Move later</button>
         <button id="timeframe" class="btn quiet" title="How long this frame is shown">Timing</button>
         <button id="delframe" class="btn quiet" title="Delete this frame">Delete</button>
       </div>
@@ -100,6 +105,7 @@
         <small id="keynote"></small>
       </div>
       <form id="composer">
+        <p id="blocked" role="status" hidden></p>
         <div id="chips" hidden></div>
         <textarea id="input" class="field" placeholder="Describe what to draw or change. Paste or drop a picture to use it as a reference."></textarea>
         <div class="row">
@@ -116,15 +122,32 @@
     <div id="inspectpane" class="pane" hidden>
       <div id="inspect">
         <div><h3>Sprite</h3><dl class="facts" id="facts"></dl></div>
-        <div><h3>Layers. Click one to draw on it.</h3><div class="layers" id="layers"></div>
+        <div><h3 id="layershead">Layers. Choose one to draw on it.</h3><div class="layers" id="layers" role="group" aria-labelledby="layershead"></div>
           <div class="rowwrap gap"><button id="addlayer" class="btn">Add layer</button>
             <button id="duplayer" class="btn">Duplicate</button>
             <button id="renlayer" class="btn">Rename</button>
             <button id="clearlayer" class="btn">Clear this frame</button>
             <button id="dellayer" class="btn">Delete</button></div></div>
-        <div><h3>Colours</h3><div class="rowwrap">
-          <button id="swap" class="btn" title="Change every pixel of one colour, on this layer and frame">Replace a colour</button>
-          <button id="keepink" class="btn" title="Add the drawing colour to the sprite's palette">Add drawing colour to palette</button></div></div>
+        <div><h3 id="palettehead">Palette</h3>
+          <p class="aside" id="palmode"></p>
+          <div id="palette" role="group" aria-labelledby="palettehead"></div>
+          <p class="aside" id="palpicked"></p>
+          <div class="rowwrap gap">
+            <button id="keepink" class="btn" title="Add the drawing colour to the end of the palette">Add drawing colour</button>
+            <button id="palset" class="btn" title="Change the colour of the chosen entry">Change colour</button>
+            <button id="paldel" class="btn" title="Take the chosen entry out of the palette">Remove</button></div>
+          <div class="rowwrap gap">
+            <select id="palorder" class="field" aria-label="Sort the palette by">
+              <option value="luminance">By lightness</option><option value="hue">By hue</option>
+              <option value="saturation">By saturation</option><option value="value">By brightness</option></select>
+            <button id="palsort" class="btn" title="Put the palette in this order">Sort</button>
+            <button id="palreduce" class="btn" title="Replace the palette with at most a number of colours chosen from the art. The pixels are not changed.">Rebuild from the art</button></div>
+          <div class="rowwrap gap">
+            <button id="swap" class="btn" title="Change every pixel of one colour, on this layer and frame">Replace a colour</button></div></div>
+        <div><h3 id="tagshead">Tags</h3><div class="layers" id="tags" role="group" aria-labelledby="tagshead"></div>
+          <div class="rowwrap gap"><button id="addtag" class="btn" title="Name a range of frames">Add tag</button>
+            <button id="rentag" class="btn">Rename</button>
+            <button id="deltag" class="btn">Delete</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
           <button id="exportgif" class="btn">Export the animation as GIF</button>
@@ -199,6 +222,31 @@
   </form>
 </dialog>
 
+<dialog id="entrydlg">
+  <form method="dialog">
+    <h2 id="entrytitle"></h2>
+    <p id="entrynote"></p>
+    <label>New colour<input id="entrycolour" class="field" type="color"></label>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Change colour</button></div>
+  </form>
+</dialog>
+
+<dialog id="tagdlg">
+  <form method="dialog">
+    <h2>Add a tag</h2>
+    <p>A tag names a range of frames, such as a walk or an idle, and says which way it plays.</p>
+    <label>Name<input id="tagname" class="field" spellcheck="false" maxlength="100"></label>
+    <div class="pair">
+      <label>First frame<input id="tagfrom" class="field num" type="number" min="1"></label>
+      <label>Last frame<input id="tagto" class="field num" type="number" min="1"></label>
+    </div>
+    <label>Plays<select id="tagdir" class="field">
+      <option value="forward">Forward</option><option value="reverse">Reverse</option>
+      <option value="pingpong">Ping-pong</option><option value="pingpong_reverse">Ping-pong, starting from the end</option></select></label>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Add tag</button></div>
+  </form>
+</dialog>
+
 <dialog id="helpdlg">
   <form method="dialog">
     <h2>Keyboard</h2>
@@ -220,6 +268,7 @@
       <dt># O V</dt><dd>Grid, onion skin, check views</dd>
       <dt>Ctrl+Z</dt><dd>Undo the last change</dd>
       <dt>Ctrl+Shift+Z, Ctrl+Y</dt><dd>Redo what was undone</dd>
+      <dt>Arrows</dt><dd>In the palette: move between entries</dd>
       <dt>?</dt><dd>Show this list</dd>
     </dl>
     <div class="end"><button class="btn go" value="ok">Close</button></div>
