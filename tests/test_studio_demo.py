@@ -230,8 +230,11 @@ def test_a_path_that_is_a_file_is_not_a_workspace(demo, tmp_path):
         demo.check_can_seed(target, seed=False)
 
 
-def test_without_aseprite_it_says_so_and_exits_non_zero_before_touching_anything(demo, tmp_path):
-    # The pure tier points ASEPRITE_PATH at a path that does not exist.
+def test_without_aseprite_it_says_so_and_exits_non_zero_before_touching_anything(demo, tmp_path,
+                                                                                 monkeypatch):
+    # Said here, not left to the tier: this file also runs with a real Aseprite, and then
+    # the demo would find it, start for real, and serve until somebody stopped it.
+    monkeypatch.setenv("ASEPRITE_PATH", str(tmp_path / "there-is-no-aseprite-here"))
     target = tmp_path / "ws"
 
     with pytest.raises(SystemExit) as stopped:
