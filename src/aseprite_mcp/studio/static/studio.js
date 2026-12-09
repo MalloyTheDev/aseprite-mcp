@@ -320,6 +320,11 @@ async function open(file, keep, how) {
   if (ticket !== doc.opening) return;
   if (!info.ok) { toast(info.error, true); return; }
   const same = doc.file === file;
+  // The same sprite at a new size (cropped, scaled, rotated, by hand or by Claude): a box
+  // selected on the old canvas would mask the wrong pixels, and the view was fitted to
+  // the old size, so both start again as for a sprite just opened.
+  const resized = same && (doc.w !== info.width || doc.h !== info.height);
+  if (resized) { sel.rect = null; sel.moving = null; }
   doc.file = file; doc.w = info.width; doc.h = info.height;
   doc.frames = info.frames || [{ duration: 0.1 }];
   doc.layers = info.layers || [];
@@ -340,7 +345,7 @@ async function open(file, keep, how) {
   doc.reel = showReel();
   showInspector(info);
   await showFrame(how.frame || (keep || same ? doc.frame : 1));
-  if (!same) fit();
+  if (!same || resized) fit();
 }
 async function redrawPixels(frames) {
   doc.version += 1;
@@ -458,6 +463,7 @@ function draw() {
     vctx.setLineDash([]); vctx.lineDashOffset = 0;
   }
   $("zoom").textContent = z * 100 + "%";
+  showSelectionButtons();
 }
 function setZoom(zoom, anchor) {
   const before = cam.zoom;
@@ -516,15 +522,21 @@ function boxOf(a, b) {
   const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
   return { x, y, w: Math.abs(a.x - b.x) + 1, h: Math.abs(a.y - b.y) + 1 };
 }
+// An ellipse fitted to the box: a pixel is in when its centre is inside the curve. An
+// ellipse meets its box only at the middle of each side, so with three or more pixels
+// each way the four corners are out, which the centre test alone lets in for a 3x3 box
+// (it drew a square). With two or fewer either way the box is all there is, as in
+// Aseprite. Up to 4 x 4 this is pixel for pixel what Aseprite's own ellipse tool draws.
+function ellipseInside(r) {
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rx = r.w / 2, ry = r.h / 2;
+  const x1 = r.x + r.w - 1, y1 = r.y + r.h - 1, round = r.w > 2 && r.h > 2;
+  return (x, y) => !(round && (x === r.x || x === x1) && (y === r.y || y === y1)) &&
+    ((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1;
+}
 function shape(a, b) {
   if (pen.tool === "line") return line(a, b);
   const r = boxOf(a, b), x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
-  let inside = () => true;
-  if (pen.tool === "ellipse") {
-    // An ellipse fitted to the box: a pixel is in when its centre is inside the curve.
-    const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rx = r.w / 2, ry = r.h / 2;
-    inside = (x, y) => ((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1;
-  }
+  const inside = pen.tool === "ellipse" ? ellipseInside(r) : () => true;
   const points = [];
   for (let y = r.y; y <= y1; y++) for (let x = r.x; x <= x1; x++) {
     if (!inside(x, y)) continue;
@@ -817,6 +829,56 @@ function pasteSelection() {
   sel.rect = onCanvas({ x: at.x, y: at.y, w: clip.rows[0].length, h: clip.rows.length });
   setTool("select");
   draw();
+}
+// The selected pixels flipped or turned a quarter: "h" and "v" flip, "cw" and "ccw" turn.
+// `rows` is a box of colours as the layer holds them, a row per y.
+function turnedRows(rows, how) {
+  const h = rows.length, w = h ? rows[0].length : 0;
+  if (how === "h") return rows.map((row) => [...row].reverse());
+  if (how === "v") return [...rows].reverse();
+  const out = [];
+  for (let y = 0; y < w; y++) {
+    const row = [];
+    for (let x = 0; x < h; x++) row.push(how === "cw" ? rows[h - 1 - x][y] : rows[x][w - 1 - y]);
+    out.push(row);
+  }
+  return out;
+}
+// Where the box is after the turn. A flip stays put. A quarter turn swaps width and height
+// about the box's centre, as Aseprite turns a selection, so a box that is not square ends
+// up covering pixels it did not cover before; it is drawn over only where the turned
+// pixels are not empty. A turn whose box would leave the canvas is not made at all, since
+// the pixels that left would be lost.
+function turnedBox(r, how) {
+  if (how === "h" || how === "v") return r;
+  return { x: r.x + Math.floor((r.w - r.h) / 2), y: r.y + Math.floor((r.h - r.w) / 2), w: r.h, h: r.w };
+}
+// Written the way a move is: the selected pixels are read from the layer, erased, and put
+// down again changed, all in one write, so it is one undo step and Claude hears of it.
+// One turn at a time. The pixels are read before the write is queued, so a second turn
+// begun in between (a held key repeats) would read what the first had not yet changed:
+// two flips would then leave one flip, and a flip with a turn would leave stray pixels.
+// Once the write is queued the next read waits behind it, so the hold ends there.
+const turn = { reading: false };
+async function turnSelection(how) {
+  if (!sel.rect || !canEdit() || turn.reading) return;
+  const target = targetNow(), r = sel.rect, to = turnedBox(r, how);
+  if (to.x < 0 || to.y < 0 || to.x + to.w > doc.w || to.y + to.h > doc.h) {
+    toast("Turned, that selection would not fit on the canvas. Move it in from the edge first.", true);
+    return;
+  }
+  turn.reading = true;
+  try {
+    const rows = await liftSelection(target, r);
+    if (!rows || app.busy) { draw(); return; }
+    const pixels = new Map();
+    rows.forEach((row, y) => row.forEach((colour, x) => { if (!(colour.endsWith("00") && colour.length === 9)) pixels.set((r.x + x) + "," + (r.y + y), ERASE); }));
+    placed(turnedRows(rows, how), to.x, to.y, pixels);
+    if (sel.rect === r) sel.rect = to;
+    sendPixels(pixels, target);
+  } finally {
+    turn.reading = false;
+  }
 }
 
 const FREEHAND = ["pencil", "eraser", "shade"];
@@ -1150,7 +1212,14 @@ function fillSelect(select, values, current) {
 }
 async function refresh() {
   const state = await call("/api/state");
-  if (!state.ok) return null;
+  if (!state.ok) {
+    // One failed answer must not end the wait for a key check that is still running.
+    if (app.state && app.state.key.check === "checking") {
+      clearTimeout(keyPoll.timer);
+      keyPoll.timer = setTimeout(refresh, 2000);
+    }
+    return null;
+  }
   app.state = state;
   fillSelect($("model"), state.models, state.model);
   fillSelect($("effort"), state.efforts, state.effort);
@@ -1161,6 +1230,7 @@ async function refresh() {
   }
   $("place").title = state.workspace;
   $("forget").hidden = state.key.source !== "keychain";
+  showKeyState(state.key);
   $("keybox").hidden = !state.needs_key;
   $("savekey").disabled = !state.key.can_store;
   $("key").disabled = !state.key.can_store;
@@ -1174,6 +1244,31 @@ async function refresh() {
   showSpend(state.usage);
   showSendable();
   return state;
+}
+// Whether the key in use works, as far as the studio has been able to find out. A key the
+// studio found rather than was given is checked in the background, so while the answer
+// is on its way the state is asked for again now and then. Where the check could not be
+// made (offline), nothing is held back: the first message is the real test.
+const KEY_WORDS = {
+  checking: ["Checking the key", ""],
+  ok: ["Key checked", "good"],
+  bad_key: ["Anthropic did not accept this key", "bad"],
+  no_permission: ["This key may not use the Claude API", "bad"],
+  needs_workspace: ["This key is not scoped to a workspace", "bad"],
+  no_network: ["Key not checked: Anthropic could not be reached", ""],
+  unknown: ["Key not checked: no clear answer from Anthropic", ""],
+  malformed: ["The key in ANTHROPIC_API_KEY is not a usable key", "bad"],
+};
+const keyPoll = { timer: 0 };
+function showKeyState(key) {
+  const node = $("keystate"), words = key.source ? KEY_WORDS[key.check] : null;
+  node.hidden = !words;
+  if (!words) return;
+  node.textContent = words[0];
+  node.className = words[1];
+  node.title = key.source === "environment" ? "The key comes from the environment the studio was started in." : "The key is kept in this computer's keychain.";
+  clearTimeout(keyPoll.timer);
+  if (key.check === "checking") keyPoll.timer = setTimeout(refresh, 2000);
 }
 async function setting(change) {
   const done = await queued(() => call("/api/settings", change));
@@ -1345,7 +1440,7 @@ $("frameearlier").onclick = () => moveFrame(-1);
 $("framelater").onclick = () => moveFrame(1);
 // What an open dialog will act on, fixed when it opened: by the time it closes, the
 // stage may be showing another sprite, frame or layer.
-const pending = { swap: null, entry: null, tag: null };
+const pending = { swap: null, entry: null, tag: null, canvas: null };
 $("swap").onclick = () => {
   if (!doc.file) return;
   pending.swap = targetNow();
@@ -1576,6 +1671,58 @@ $("deltag").onclick = () => {
   if (!window.confirm("Delete the tag " + name + "? Its frames stay as they are, and Undo brings the tag back.")) return;
   tagAction(target, { action: "remove", tag: name }, "Tag deleted");
 };
+
+// ---- transforms ------------------------------------------------------------------------
+// The whole sprite, every frame and layer, one tool call each. Most change the canvas
+// size; open() sees that, drops the selection and fits the view again. A flip or a turn
+// of the same size moves the art out from under the selection all the same, so it goes.
+async function transformSprite(change, done, file) {
+  const target = { file: file || doc.file };
+  if (!target.file) return;
+  stopPlaying();
+  if (!await manual("/api/transform", Object.assign({ file: target.file }, change), done)) return;
+  if (doc.file === target.file) { sel.rect = null; sel.moving = null; }
+  await reopen(target.file);
+}
+function showSelectionButtons() {
+  for (const id of ["selfliph", "selflipv", "selturncw", "selturnccw"]) $(id).disabled = !sel.rect;
+  $("cropsel").disabled = !sel.rect;
+}
+$("fliph").onclick = () => transformSprite({ action: "flip", direction: "horizontal" }, "Flipped horizontally");
+$("flipv").onclick = () => transformSprite({ action: "flip", direction: "vertical" }, "Flipped vertically");
+$("turncw").onclick = () => transformSprite({ action: "rotate", angle: 90 }, "Rotated clockwise");
+$("turnccw").onclick = () => transformSprite({ action: "rotate", angle: 270 }, "Rotated counter-clockwise");
+$("turn180").onclick = () => transformSprite({ action: "rotate", angle: 180 }, "Rotated 180 degrees");
+$("trim").onclick = () => transformSprite({ action: "trim" }, "Empty border trimmed");
+$("cropsel").onclick = () => {
+  const r = sel.rect;
+  if (!doc.file || !r) return;
+  transformSprite({ action: "crop", x: r.x, y: r.y, width: r.w, height: r.h }, "Cropped to the selection");
+};
+$("scaleup").onclick = async () => {
+  if (!doc.file) return;
+  const target = { file: doc.file };
+  const factor = await ask("Scale the sprite up", "How many times larger, a whole number. Every pixel becomes a square block, so the art stays crisp.", 2, true);
+  if (factor === null) return;
+  transformSprite({ action: "scale", factor: Number(factor) }, "Scaled up", target.file);
+};
+$("canvassize").onclick = () => {
+  if (!doc.file) return;
+  pending.canvas = { file: doc.file };
+  $("canvasw").value = String(doc.w); $("canvash").value = String(doc.h);
+  $("canvasanchor").value = "center";
+  show($("canvasdlg"));
+};
+$("canvasdlg").onclose = () => {
+  const target = pending.canvas;
+  pending.canvas = null;
+  if ($("canvasdlg").returnValue !== "ok" || !target) return;
+  transformSprite({ action: "resize", width: Number($("canvasw").value), height: Number($("canvash").value), anchor: $("canvasanchor").value }, "Canvas resized", target.file);
+};
+$("selfliph").onclick = () => turnSelection("h");
+$("selflipv").onclick = () => turnSelection("v");
+$("selturncw").onclick = () => turnSelection("cw");
+$("selturnccw").onclick = () => turnSelection("ccw");
 $("inkpick").oninput = (event) => setInk(event.target.value);
 $("size").onchange = (event) => { pen.size = clamp(Number(event.target.value) || 1, 1, 8); event.target.value = pen.size; };
 $("grid").onclick = () => { cam.grid = !cam.grid; $("grid").classList.toggle("on", cam.grid); $("grid").setAttribute("aria-pressed", String(cam.grid)); draw(); };
@@ -1722,6 +1869,8 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") { sel.rect = null; draw(); return; }
   const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", c: "ellipse", d: "shade", s: "select", i: "picker", h: "hand" };
   const key = event.key.toLowerCase();
+  // Shift+H and Shift+V flip what is selected, as in Aseprite.
+  if (event.shiftKey && sel.rect && (key === "h" || key === "v")) { turnSelection(key); return; }
   if (tools[key]) setTool(tools[key]);
   else if (key === "[") { pen.size = clamp(pen.size - 1, 1, 8); $("size").value = pen.size; }
   else if (key === "]") { pen.size = clamp(pen.size + 1, 1, 8); $("size").value = pen.size; }

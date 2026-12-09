@@ -24,7 +24,7 @@ import json
 import os
 import subprocess
 import sys
-import threading
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +59,27 @@ def fingerprint(request: dict[str, Any]) -> str:
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
 
+def _replace_with(path: Path, data: bytes) -> None:
+    """Put `data` at `path` whole, or leave what was there. Raises OSError.
+
+    It is written to a temporary file first and moved into place. The temporary file
+    has a random name and is made exclusively, without following a link: a fixed name
+    (`conversation.tmp`) could be planted as a link in a workspace that came from
+    someone else, and writing to it would have overwritten whatever it pointed at.
+    Moving onto `path` replaces a link there with the file; it does not write through.
+    A random name also keeps two saves at once from sharing a temporary file.
+    """
+    handle, waiting = tempfile.mkstemp(dir=path.parent, prefix=path.stem + ".", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        os.replace(waiting, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(waiting)
+        raise
+
+
 class ConversationFile:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -78,9 +99,7 @@ class ConversationFile:
                       file=sys.stderr)
                 return False
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            waiting = self.path.with_suffix(".tmp")
-            waiting.write_bytes(packed)
-            os.replace(waiting, self.path)
+            _replace_with(self.path, packed)
             return True
         except Exception as exc:
             print(f"aseprite-studio: the conversation was not saved ({type(exc).__name__}: {exc})",
@@ -141,12 +160,8 @@ class LastOpened:
             return False
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            # A name of its own: two requests saving at once would otherwise write the
-            # same temporary file and trip over each other moving it into place.
-            waiting = self.path.with_name(f"{self.path.stem}.{os.getpid()}.{threading.get_ident()}.tmp")
-            waiting.write_text(json.dumps({"version": VERSION, "file": file, "frame": frame}),
-                               encoding="utf-8")
-            os.replace(waiting, self.path)
+            _replace_with(self.path, json.dumps(
+                {"version": VERSION, "file": file, "frame": frame}).encode("utf-8"))
             return True
         except OSError as exc:
             print(f"aseprite-studio: what was open was not remembered ({type(exc).__name__}: {exc})",

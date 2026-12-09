@@ -20,20 +20,27 @@ Steps, stopping at the first that fails:
                 `aseprite_mcp.studio.web.page()` returns from source, with the
                 Content-Security-Policy header the source computes; then stop it and
                 everything it started
-  4. zip        dist/aseprite-studio-<version>-<platform>.zip and a `.sha256` file beside
+  4. windowed   start the real windowed executable (no console) as a second studio on a
+                workspace the console executable holds, so it must stop before its window
+                opens; find the message box it shows without a person (user32, from the
+                standard library), read it, close it, and check the title, the text, the
+                exit code and the log it wrote. Windows only; --skip-windowed leaves it out
+  5. zip        dist/aseprite-studio-<version>-<platform>.zip and a `.sha256` file beside
                 it, then a summary
 
 Aseprite is paid software that people install themselves. It is never in the package, and
 step 2 is what makes that a check and not a hope.
 
-Nothing here opens a window: the windowed executable is never started, only the console
-one, with --no-open. Every subprocess has a time limit, and the smoke test always stops
-what it started, in a `finally`.
+No check opens the studio's window. The smoke test starts only the console executable,
+with --no-open; the windowed check starts the windowed one where it must stop before its
+window, and shows only a message box, which the check closes itself. Every subprocess has
+a time limit, and both checks always stop what they started, in a `finally`.
 
 Options:
 
     --skip-build   verify and zip the folder already in dist/studio
-    --keep         keep the throwaway workspace the smoke test used, and print its path
+    --skip-windowed  leave out the check of the windowed executable (step 4)
+    --keep         keep the throwaway folders the checks used, and print their paths
 """
 
 from __future__ import annotations
@@ -55,7 +62,9 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC = PROJECT_ROOT / "src"
@@ -363,6 +372,291 @@ def smoke_test(folder: Path, keep: bool = False) -> list[str]:
     return report
 
 
+# -- the windowed executable ---------------------------------------------------------------
+
+BOX_TITLE = "Aseprite Studio"          # launch.TITLE
+REFUSAL = "already open on this workspace"
+LOG_MARK = "The log is at"
+BOX_LIMIT = 90.0           # seconds for the windowed executable to show its message box
+EXIT_LIMIT = 30.0          # seconds for it to exit once the box is closed
+_TICKET = re.compile(r"(\?t=|token=)[\w-]+")
+_KEY_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}")      # keys.py's own test of a key
+_DIALOG_CLASS = "#32770"
+
+
+class MessageBox(NamedTuple):
+    hwnd: int
+    title: str
+    text: str
+
+
+def isolated_env(workspace: Path, scratch: Path, local_appdata: Path,
+                 environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The environment a checked executable gets: nothing of the person's own.
+
+    Its own workspace, temporary folder and LOCALAPPDATA (which is what decides where a
+    packaged app's log goes, `core.config._per_user_workspace`), no keychain, and no
+    Anthropic or studio setting passed down from whoever runs the build.
+    """
+    env = {k: v for k, v in (os.environ if environ is None else environ).items()
+           if not k.upper().startswith(("ANTHROPIC", "ASEPRITE_STUDIO"))}
+    env.update({
+        "ASEPRITE_MCP_WORKSPACE": str(workspace),
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
+        "PYTHONIOENCODING": "utf-8",
+        "TEMP": str(scratch), "TMP": str(scratch), "TMPDIR": str(scratch),
+        "LOCALAPPDATA": str(local_appdata),
+    })
+    return env
+
+
+def expected_log(local_appdata: Path) -> Path:
+    """Where the packaged app puts its log when LOCALAPPDATA is `local_appdata`."""
+    return local_appdata / "aseprite-mcp" / "logs" / "studio.log"
+
+
+def real_log(environ: Mapping[str, str] | None = None) -> Path:
+    """Where the same app would put its log for the person running the build."""
+    env = os.environ if environ is None else environ
+    return expected_log(Path(env.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"))
+
+
+def file_state(path: Path) -> tuple[int, int] | None:
+    """(modification time in ns, size) of a file, or None if there is none."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _inside(path: str, folder: Path) -> bool:
+    try:
+        return Path(os.path.normcase(os.path.normpath(path))).is_relative_to(
+            os.path.normcase(os.path.normpath(folder)))
+    except (ValueError, OSError):
+        return False
+
+
+def outcome_problems(box: MessageBox, exit_code: int | None, log_file: Path,
+                     log_text: str | None, base: Path) -> list[str]:
+    """What is wrong with what the refused windowed start showed and left behind.
+
+    Empty means it behaved as `launch.py` and `__main__.py` promise: a box titled for the
+    studio that says why and where the log is, an exit code of 1, and a log that holds
+    the reason and no secret. `base` is the throwaway folder everything must be inside.
+    """
+    problems: list[str] = []
+    if box.title != BOX_TITLE:
+        problems.append(f"the box is titled {box.title!r}, not {BOX_TITLE!r}")
+    if REFUSAL not in box.text:
+        problems.append(f"the box text does not say {REFUSAL!r}")
+    _head, mark, tail = box.text.partition(LOG_MARK)
+    if not mark:
+        problems.append(f"the box text does not say {LOG_MARK!r}")
+    else:
+        named = tail.strip()
+        if not named:
+            problems.append("the box names no log path")
+        elif not _inside(named, base):
+            problems.append(f"the box names a log outside the throwaway folder: {named}")
+        elif os.path.normcase(os.path.normpath(named)) != os.path.normcase(
+                os.path.normpath(log_file)):
+            problems.append(f"the box names {named}, not the log under LOCALAPPDATA: {log_file}")
+    if exit_code != 1:
+        problems.append(f"the process exited with code {exit_code}, not 1")
+    if log_text is None:
+        problems.append(f"no log was written at {log_file}")
+    else:
+        if REFUSAL not in log_text:
+            problems.append(f"the log does not hold {REFUSAL!r}")
+        if _TICKET.search(log_text):
+            problems.append("the log holds something shaped like a launch ticket")
+        if _KEY_SHAPE.search(log_text):
+            problems.append("the log holds something shaped like an API key")
+    return problems
+
+
+def find_message_boxes(pid: int) -> list[MessageBox]:
+    """Message boxes (dialog class #32770) among process `pid`'s top-level windows.
+
+    Standard library only: ctypes and user32. Called again and again while waiting, so
+    every call is a fresh look.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, callback, wintypes.LPARAM]
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+
+    def class_of(hwnd) -> str:
+        buffer = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buffer, 256)
+        return buffer.value
+
+    def text_of(hwnd) -> str:
+        size = user32.GetWindowTextLengthW(hwnd)
+        buffer = ctypes.create_unicode_buffer(size + 1)
+        user32.GetWindowTextW(hwnd, buffer, size + 1)
+        return buffer.value
+
+    found: list[MessageBox] = []
+
+    def per_window(hwnd, _):
+        owner = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != pid or class_of(hwnd) != _DIALOG_CLASS:
+            return True
+        pieces: list[str] = []
+
+        def per_child(child, _):
+            if class_of(child) == "Static" and (text := text_of(child)):
+                pieces.append(text)
+            return True
+
+        user32.EnumChildWindows(hwnd, callback(per_child), 0)
+        found.append(MessageBox(int(hwnd), text_of(hwnd), "\n".join(pieces)))
+        return True
+
+    user32.EnumWindows(callback(per_window), 0)
+    return found
+
+
+def close_message_box(hwnd: int) -> None:
+    """Close a message box by posting WM_CLOSE, then IDOK as well (a box with only an OK
+    button answers either; one that is already gone ignores both)."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                    wintypes.LPARAM]
+    user32.PostMessageW(hwnd, 0x0010, 0, 0)       # WM_CLOSE
+    user32.PostMessageW(hwnd, 0x0111, 1, 0)       # WM_COMMAND, IDOK
+
+
+def wait_for_box(proc, find=find_message_boxes, limit: float = BOX_LIMIT, pause: float = 0.25,
+                 clock=time.monotonic, sleep=time.sleep) -> MessageBox:
+    """The first message box `proc` shows. BuildError if it exits without one or the
+    time runs out; the caller stops the process."""
+    deadline = clock() + limit
+    while True:
+        boxes = find(proc.pid)
+        if boxes:
+            return boxes[0]
+        code = proc.poll()
+        if code is not None:
+            raise BuildError(f"{GUI_EXE} exited (code {code}) without showing a message box")
+        if clock() >= deadline:
+            raise BuildError(f"{GUI_EXE} showed no message box within {limit:.0f} seconds")
+        sleep(pause)
+
+
+def _start_console_holder(exe: Path, workspace: Path, env: dict[str, str]):
+    """Start the console executable on `workspace` and wait for its link, so the
+    workspace is held. Returns the process; the caller stops it."""
+    proc = subprocess.Popen(
+        [str(exe), "--no-open", "--fresh"], cwd=workspace, env=env,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        lines: queue.Queue = queue.Queue()
+        threading.Thread(target=_pump, args=(proc.stdout, lines), daemon=True).start()
+        seen: list[str] = []
+        started = time.monotonic()
+        while True:
+            left = START_LIMIT - (time.monotonic() - started)
+            if left <= 0:
+                raise BuildError(f"{CLI_EXE} printed no link within {START_LIMIT:.0f} seconds")
+            try:
+                line = lines.get(timeout=min(left, 1.0))
+            except queue.Empty:
+                continue
+            if line is None:
+                raise BuildError(f"{CLI_EXE} exited (code {proc.poll()}) before holding the "
+                                 "workspace:\n" + _redact("\n".join(seen[-30:])))
+            seen.append(line)
+            if re.search(r"http://\S+", line):
+                return proc
+    except BaseException:
+        kill_tree(proc)
+        raise
+
+
+def windowed_check(folder: Path, keep: bool = False, system: str | None = None) -> list[str]:
+    """Start the real windowed executable where it must stop, and see what it shows.
+
+    The studio is held by a console executable on a throwaway workspace, so the windowed
+    one is a second studio and is refused. It has no console, so the refusal is a message
+    box and a log: the box is found and read through user32, closed, and the exit code,
+    the log and what was left behind are checked. Nothing is written outside the
+    throwaway folder, no box is left on the screen and no process is left running,
+    whatever fails. Returns the lines for the summary; BuildError on any failure.
+    """
+    if (system or platform.system()) != "Windows":
+        return ["skipped: the windowed check reads a Windows message box and runs on Windows only"]
+    exe, holder_exe = folder / GUI_EXE, folder / CLI_EXE
+    base = Path(tempfile.mkdtemp(prefix="aseprite-studio-window-"))
+    workspace, scratch, local = base / "workspace", base / "temp", base / "localappdata"
+    for made in (workspace, scratch, local):
+        made.mkdir()
+    log_file = expected_log(local)
+    outside = real_log()
+    outside_before = file_state(outside)
+    before = pids_of(GUI_EXE) | pids_of(CLI_EXE)
+    env = isolated_env(workspace, scratch, local)
+    holder = proc = None
+    box: MessageBox | None = None
+    exit_code: int | None = None
+    try:
+        holder = _start_console_holder(holder_exe, workspace, env)
+        # No standard handle at all, as when started from an icon. Handing it DEVNULL
+        # would give it a stderr, so it would count as having a console and show no box.
+        proc = subprocess.Popen([str(exe)], cwd=workspace, env=env)
+        box = wait_for_box(proc)
+        close_message_box(box.hwnd)
+        try:
+            exit_code = proc.wait(timeout=EXIT_LIMIT)
+        except subprocess.TimeoutExpired:
+            raise BuildError(f"{GUI_EXE} did not exit within {EXIT_LIMIT:.0f} seconds of its "
+                             f"message box being closed; the box said:\n{box.text}") from None
+        try:
+            log_text = log_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = None
+        problems = outcome_problems(box, exit_code, log_file, log_text, base)
+        if file_state(outside) != outside_before:
+            problems.append(f"the real per-user log changed: {outside}")
+        if problems:
+            seen = f"box {box.title!r}:\n{_redact(box.text)}\nexit code {exit_code}"
+            raise BuildError("the windowed executable did not behave as promised:\n  "
+                             + "\n  ".join(problems) + "\n" + seen)
+    finally:
+        for running in (proc, holder):
+            if running is not None:
+                kill_tree(running)
+        leaked = (pids_of(GUI_EXE) | pids_of(CLI_EXE)) - before
+        if keep:
+            print(f"kept the windowed check's throwaway folder: {base}")
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    if leaked:
+        raise BuildError(f"the windowed check left processes running: {sorted(leaked)}")
+    return [
+        f"{GUI_EXE} started as a second studio on a held workspace, with its own LOCALAPPDATA",
+        f"message box titled {BOX_TITLE!r} read and closed; it says {REFUSAL!r} and where the log is",
+        "exit code 1; log written under the throwaway folder, no ticket, no key; "
+        "real per-user log untouched; no process left running",
+    ]
+
+
 # -- the build -----------------------------------------------------------------------------
 
 
@@ -410,7 +704,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-build", action="store_true",
                         help="do not run PyInstaller; check and zip the folder already built")
     parser.add_argument("--keep", action="store_true",
-                        help="keep the throwaway workspace the smoke test used")
+                        help="keep the throwaway folders the checks used")
+    parser.add_argument("--skip-windowed", action="store_true",
+                        help="do not start the windowed executable to check its message box "
+                             "and log (the smoke test of the console one still runs)")
     return parser
 
 
@@ -431,6 +728,11 @@ def main(argv: list[str] | None = None) -> int:
         print("  scan: both executables and the page are there; nothing forbidden")
         for line in smoke_test(folder, keep=args.keep):
             print(f"  smoke: {line}")
+        if args.skip_windowed:
+            print("  windowed: skipped (--skip-windowed)")
+        else:
+            for line in windowed_check(folder, keep=args.keep):
+                print(f"  windowed: {line}")
         target = DIST_DIR / zip_name(version, tag)
         digest = make_zip(folder, target)
     except BuildError as exc:

@@ -275,3 +275,257 @@ def test_the_spec_builds_the_launcher_with_both_executables_and_no_upx(build):
 def test_the_build_output_is_not_tracked():
     ignored = (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "build/" in ignored and "dist/" in ignored
+
+
+# -- the check of the windowed executable ----------------------------------------------------
+#
+# The check itself needs Windows, the built folder and a message box, so it is run by the
+# build, not here. These pin what it decides, and that it cleans up whatever fails; the
+# process and window functions are replaced, and no window is ever opened.
+
+
+def _box(build, base, text=None, title="Aseprite Studio"):
+    log = build.expected_log(base / "localappdata")
+    text = text if text is not None else (
+        f"Aseprite Studio is already open on this workspace (process 7): {base}. Switch.\n\n"
+        f"The log is at {log}")
+    return build.MessageBox(1, title, text), log
+
+
+def test_the_windowed_option_is_off_by_default_and_can_be_set(build):
+    parser = build.build_parser()
+    assert parser.parse_args([]).skip_windowed is False
+    assert parser.parse_args(["--skip-windowed"]).skip_windowed is True
+
+
+def test_the_child_environment_is_its_own(build, tmp_path):
+    env = build.isolated_env(tmp_path / "w", tmp_path / "t", tmp_path / "l", {
+        "ANTHROPIC_API_KEY": "k", "anthropic_base_url": "u", "ASEPRITE_STUDIO_MODEL": "m",
+        "ASEPRITE_MCP_WORKSPACE": "elsewhere", "LOCALAPPDATA": "elsewhere", "TEMP": "elsewhere",
+        "PATH": "kept", "SystemRoot": "kept"})
+    assert not [k for k in env if k.upper().startswith(("ANTHROPIC", "ASEPRITE_STUDIO"))]
+    assert env["ASEPRITE_MCP_WORKSPACE"] == str(tmp_path / "w")
+    assert env["LOCALAPPDATA"] == str(tmp_path / "l")
+    assert env["TEMP"] == env["TMP"] == str(tmp_path / "t")
+    assert env["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+    assert env["PATH"] == "kept" and env["SystemRoot"] == "kept"
+
+
+def test_the_environment_is_built_from_a_copy(build, tmp_path):
+    given = {"ANTHROPIC_API_KEY": "k", "PATH": "p"}
+    build.isolated_env(tmp_path, tmp_path, tmp_path, given)
+    assert given == {"ANTHROPIC_API_KEY": "k", "PATH": "p"}
+
+
+def test_the_log_the_check_expects_is_where_the_app_puts_it(build, tmp_path):
+    from aseprite_mcp.studio import launch
+
+    assert build.expected_log(tmp_path).parts[-3:] == launch.log_path().parts[-3:]
+    assert build.expected_log(tmp_path) == tmp_path / "aseprite-mcp" / "logs" / "studio.log"
+    assert launch.TITLE == build.BOX_TITLE
+    assert build.REFUSAL in Path(REPO / "src/aseprite_mcp/studio/project.py").read_text("utf-8")
+
+
+def test_a_refusal_that_behaved_has_no_problems(build, tmp_path):
+    box, log = _box(build, tmp_path)
+    assert build.outcome_problems(box, 1, log, "\nAseprite Studio is already open on this "
+                                  "workspace (process 7).\n", tmp_path) == []
+
+
+@pytest.mark.parametrize("what, expect", [
+    ("title", "titled"),
+    ("reason", "does not say 'already open"),
+    ("nolog", "does not say 'The log is at'"),
+    ("emptylog", "names no log path"),
+    ("elsewhere", "outside the throwaway folder"),
+    ("wrongfile", "not the log under LOCALAPPDATA"),
+    ("code", "exited with code 0"),
+    ("nofile", "no log was written"),
+    ("logreason", "log does not hold"),
+    ("ticket", "launch ticket"),
+    ("key", "API key"),
+])
+def test_each_departure_from_the_promise_is_named(build, tmp_path, what, expect):
+    box, log = _box(build, tmp_path)
+    code, text = 1, "already open on this workspace\n"
+    if what == "title":
+        box = box._replace(title="Python")
+    elif what == "reason":
+        box = box._replace(text=f"Something else. The log is at {log}")
+    elif what == "nolog":
+        box = box._replace(text="already open on this workspace")
+    elif what == "emptylog":
+        box = box._replace(text="already open on this workspace. The log is at   ")
+    elif what == "elsewhere":
+        box = box._replace(text="already open on this workspace. The log is at "
+                                + str(tmp_path.parent / "other" / "studio.log"))
+    elif what == "wrongfile":
+        box = box._replace(text="already open on this workspace. The log is at "
+                                + str(tmp_path / "localappdata" / "other.log"))
+    elif what == "code":
+        code = 0
+    elif what == "nofile":
+        text = None
+    elif what == "logreason":
+        text = "something unrelated"
+    elif what == "ticket":
+        text += "http://127.0.0.1:5000/?t=abc123"
+    elif what == "key":
+        text += "sk-ant-abcdefgh12345"
+    problems = build.outcome_problems(box, code, log, text, tmp_path)
+    assert len(problems) == 1 and expect in problems[0], problems
+
+
+class _Proc:
+    """A stand-in for a Popen: still running until `exit_code` is set."""
+
+    def __init__(self, exit_code=None, pid=4242, wait_raises=False):
+        self.pid, self.exit_code, self.wait_raises = pid, exit_code, wait_raises
+
+    def poll(self):
+        return self.exit_code
+
+    def wait(self, timeout=None):
+        if self.wait_raises:
+            import subprocess
+
+            raise subprocess.TimeoutExpired("x", timeout)
+        return self.exit_code
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def test_waiting_for_the_box_returns_the_first_one_found(build):
+    clock, answers = _Clock(), [[], [], ["first", "second"]]
+    got = build.wait_for_box(_Proc(), find=lambda pid: answers.pop(0), limit=10,
+                             clock=clock, sleep=clock.sleep)
+    assert got == "first" and not answers
+
+
+def test_waiting_for_the_box_gives_up_when_none_comes(build):
+    clock = _Clock()
+    with pytest.raises(build.BuildError, match="no message box within 5 seconds"):
+        build.wait_for_box(_Proc(), find=lambda pid: [], limit=5, clock=clock, sleep=clock.sleep)
+    assert clock.now >= 5
+
+
+def test_waiting_for_the_box_reports_an_exit_without_one(build):
+    clock = _Clock()
+    with pytest.raises(build.BuildError, match=r"exited \(code 1\) without showing"):
+        build.wait_for_box(_Proc(exit_code=1), find=lambda pid: [], limit=5,
+                           clock=clock, sleep=clock.sleep)
+    assert clock.now == 0
+
+
+def test_the_windowed_check_is_skipped_with_a_note_off_windows(build, tmp_path, monkeypatch):
+    def refuse(*a, **k):
+        raise AssertionError("nothing may be started off Windows")
+
+    monkeypatch.setattr(build.subprocess, "Popen", refuse)
+    monkeypatch.setattr(build.tempfile, "mkdtemp", refuse)
+    lines = build.windowed_check(tmp_path, system="Linux")
+    assert len(lines) == 1 and lines[0].startswith("skipped") and "Windows" in lines[0]
+
+
+class _Rig:
+    """Everything the windowed check starts, replaced, with a record of what it did."""
+
+    def __init__(self, build, monkeypatch, tmp_path):
+        self.build, self.killed, self.closed, self.running = build, [], [], set()
+        self.holder, self.child = _Proc(pid=1), _Proc(exit_code=1, pid=2)
+        self.box = self.log_text = None
+        self.make_box = True
+        monkeypatch.setattr(build.tempfile, "tempdir", str(tmp_path))
+        monkeypatch.setattr(build, "_start_console_holder", self.start_holder)
+        monkeypatch.setattr(build.subprocess, "Popen", self.popen)
+        monkeypatch.setattr(build, "wait_for_box", self.wait)
+        monkeypatch.setattr(build, "close_message_box", self.closed.append)
+        monkeypatch.setattr(build, "kill_tree", self.killed.append)
+        monkeypatch.setattr(build, "pids_of", lambda image: set(self.running))
+        monkeypatch.setattr(build, "real_log", lambda environ=None: tmp_path / "real" / "s.log")
+
+    def start_holder(self, exe, workspace, env):
+        self.base = workspace.parent
+        return self.holder
+
+    def popen(self, cmd, cwd, env, **kw):
+        assert "stdout" not in kw and "stderr" not in kw, "a handle would make it a console start"
+        self.env = env
+        return self.child
+
+    def wait(self, proc):
+        box, log = _box(self.build, self.base)
+        if self.log_text is not None:
+            log.parent.mkdir(parents=True)
+            log.write_text(self.log_text, encoding="utf-8")
+        return self.box or box
+
+
+def test_a_windowed_check_that_passes_closes_the_box_and_removes_everything(
+        build, monkeypatch, tmp_path):
+    rig = _Rig(build, monkeypatch, tmp_path)
+    rig.log_text = "Aseprite Studio is already open on this workspace\n"
+    lines = build.windowed_check(tmp_path, system="Windows")
+    assert len(lines) == 3 and rig.closed == [1]
+    assert rig.killed == [rig.child, rig.holder]
+    assert not rig.base.exists()
+    assert "LOCALAPPDATA" in rig.env and rig.env["LOCALAPPDATA"].startswith(str(rig.base))
+
+
+def test_a_windowed_check_that_fails_still_stops_both_and_removes_everything(
+        build, monkeypatch, tmp_path):
+    rig = _Rig(build, monkeypatch, tmp_path)
+    rig.log_text = None           # no log: a failure after the box was read and closed
+    with pytest.raises(build.BuildError, match="no log was written") as raised:
+        build.windowed_check(tmp_path, system="Windows")
+    assert "already open on this workspace" in str(raised.value)     # what was seen
+    assert rig.killed == [rig.child, rig.holder] and not rig.base.exists()
+
+
+def test_a_windowed_check_that_never_sees_a_box_stops_both(build, monkeypatch, tmp_path):
+    rig = _Rig(build, monkeypatch, tmp_path)
+
+    def none(proc):
+        raise build.BuildError("showed no message box within 90 seconds")
+
+    monkeypatch.setattr(build, "wait_for_box", none)
+    with pytest.raises(build.BuildError, match="no message box"):
+        build.windowed_check(tmp_path, system="Windows")
+    assert rig.killed == [rig.child, rig.holder] and not rig.base.exists()
+    assert rig.closed == []
+
+
+def test_a_windowed_check_whose_process_will_not_exit_after_the_box_fails(
+        build, monkeypatch, tmp_path):
+    rig = _Rig(build, monkeypatch, tmp_path)
+    rig.child = _Proc(wait_raises=True)
+    with pytest.raises(build.BuildError, match="did not exit within"):
+        build.windowed_check(tmp_path, system="Windows")
+    assert rig.closed == [1] and rig.child in rig.killed and not rig.base.exists()
+
+
+def test_a_windowed_check_fails_on_a_leaked_process_and_a_changed_real_log(
+        build, monkeypatch, tmp_path):
+    rig = _Rig(build, monkeypatch, tmp_path)
+    rig.log_text = "already open on this workspace"
+    states = iter([None, (1, 2)])           # the real log appears while the check runs
+    monkeypatch.setattr(build, "file_state", lambda path: next(states))
+    with pytest.raises(build.BuildError, match="real per-user log changed"):
+        build.windowed_check(tmp_path, system="Windows")
+    rig = _Rig(build, monkeypatch, tmp_path)
+    rig.log_text = "already open on this workspace"
+    monkeypatch.setattr(build, "file_state", lambda path: None)
+    calls = iter([set(), set(), {99}, {99}])        # before: none; after: one left behind
+    monkeypatch.setattr(build, "pids_of", lambda image: next(calls))
+    with pytest.raises(build.BuildError, match=r"left processes running: \[99\]"):
+        build.windowed_check(tmp_path, system="Windows")
+    assert not rig.base.exists()

@@ -131,6 +131,7 @@ class Checkpoints:
         self._owned = not root
         self._closed = False
         self._kept = False
+        self._noted = False
         if root:
             self._root = Path(root)
             self._root.mkdir(parents=True, exist_ok=True)
@@ -162,10 +163,13 @@ class Checkpoints:
         a file: a crashed run's folder without the note would be removed at the next
         start, taken-away files and all.
         """
-        already, self._kept = self._kept, True
+        self._kept = True
         if self._owned:
-            if self._held is not None and not already:
+            if self._held is not None and not self._noted:
+                # Remembered only once it is written: a write that failed stopped that
+                # undo, and the next one must try again before it moves anything.
                 self._held.note(f"{_MARK}\npid {os.getpid()}\n{_KEPT_LINE}\n")
+                self._noted = True
             note = self._root / KEPT
             if not note.is_file():
                 note.write_text(_KEPT_TEXT, encoding="utf-8")

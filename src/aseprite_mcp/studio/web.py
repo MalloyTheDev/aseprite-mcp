@@ -50,6 +50,7 @@ from urllib.parse import parse_qs, urlsplit
 from .. import __version__, config
 from ..core import asefile
 from ..core.errors import AsepriteMCPError
+from ..core.limits import MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS
 from ..tools.common import resolve_path
 from . import keys as key_checks
 from . import launch
@@ -603,6 +604,92 @@ def _palette_removal(filename: str, payload: dict[str, Any]) -> tuple[str, dict[
             f"I removed palette entry {index} ({shown}) from the palette of {filename}.")
 
 
+_FLIPS = ("horizontal", "vertical")
+_TURNS = {90: "90 degrees clockwise", 180: "180 degrees", 270: "90 degrees counter-clockwise"}
+# Where the old canvas sits in a resized one, as Aseprite's Canvas Size names the nine
+# places: (left, centre or right) and (top, middle or bottom), in halves of the change.
+_ANCHORS = {
+    "top_left": (0, 0), "top": (1, 0), "top_right": (2, 0),
+    "left": (0, 1), "center": (1, 1), "right": (2, 1),
+    "bottom_left": (0, 2), "bottom": (1, 2), "bottom_right": (2, 2),
+}
+
+
+def _canvas_size(filename: str) -> tuple[int, int] | None:
+    """The sprite's canvas from its file header, without an Aseprite launch, or None when
+    it cannot be read. None leaves the tool to say what is wrong with the file."""
+    try:
+        head = asefile.read_header(resolve_path(filename))
+    except Exception:
+        return None
+    return (head.width, head.height) if head is not None else None
+
+
+def _check_canvas(width: int, height: int, what: str) -> None:
+    """The caps every tool that makes a canvas applies, said before Aseprite starts."""
+    if width > MAX_CANVAS_DIMENSION or height > MAX_CANVAS_DIMENSION:
+        raise Refused(f"{what} would be {width} x {height}; a side can be up to "
+                      f"{MAX_CANVAS_DIMENSION} pixels.")
+    if width * height > MAX_CANVAS_PIXELS:
+        raise Refused(f"{what} would be {width} x {height}, over the {MAX_CANVAS_PIXELS:,} pixels a "
+                      "canvas can hold.")
+
+
+def _transform_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """A change to the whole sprite: every frame, every layer. One tool call each."""
+    filename, action = _text(payload, "file"), payload.get("action")
+    target: dict[str, Any] = {"filename": filename}
+    if action == "flip":
+        direction = payload.get("direction")
+        if not isinstance(direction, str) or direction not in _FLIPS:
+            raise Refused("direction is horizontal or vertical.")
+        return "flip_sprite", {**target, "direction": direction}, f"I flipped {filename} {direction}ly."
+    if action == "rotate":
+        angle = payload.get("angle")
+        if isinstance(angle, bool) or not isinstance(angle, int) or angle not in _TURNS:
+            raise Refused("angle is 90, 180 or 270, clockwise.")
+        return "rotate_sprite", {**target, "angle": angle}, f"I rotated {filename} {_TURNS[angle]}."
+    if action == "trim":
+        return "trim_sprite", target, f"I trimmed the empty border off {filename}."
+    size = _canvas_size(filename)
+    if action == "scale":
+        factor = _whole(payload, "factor", 2, MAX_CANVAS_DIMENSION)
+        if size is not None:
+            _check_canvas(size[0] * factor, size[1] * factor, "Scaled, the sprite")
+        return ("scale_sprite", {**target, "factor": factor, "method": "nearest"},
+                f"I scaled {filename} up {factor} times, nearest neighbour.")
+    if action == "resize":
+        width = _whole(payload, "width", 1, MAX_CANVAS_DIMENSION)
+        height = _whole(payload, "height", 1, MAX_CANVAS_DIMENSION)
+        _check_canvas(width, height, "The canvas")
+        anchor = payload.get("anchor", "top_left")
+        if not isinstance(anchor, str) or anchor not in _ANCHORS:
+            raise Refused(f"anchor is one of {', '.join(_ANCHORS)}.")
+        note = (f"I resized the canvas of {filename} to {width} x {height}, keeping the art at "
+                f"the {anchor.replace('_', ' ')}. The art was not scaled.")
+        if anchor in ("top_left", "center"):
+            return "resize_canvas", {**target, "width": width, "height": height, "anchor": anchor}, note
+        # The other seven places are the same crop with the art offset; resize_canvas
+        # knows only these two, and crop_sprite grows a canvas as readily as it shrinks it.
+        if size is None:
+            raise Refused(f"The size of {filename} could not be read, so the art cannot be placed.")
+        across, down = _ANCHORS[anchor]
+        x = -((width - size[0]) * across // 2)
+        y = -((height - size[1]) * down // 2)
+        return "crop_sprite", {**target, "x": x, "y": y, "width": width, "height": height}, note
+    if action == "crop":
+        x = _whole(payload, "x", 0, MAX_CANVAS_DIMENSION - 1)
+        y = _whole(payload, "y", 0, MAX_CANVAS_DIMENSION - 1)
+        width = _whole(payload, "width", 1, MAX_CANVAS_DIMENSION)
+        height = _whole(payload, "height", 1, MAX_CANVAS_DIMENSION)
+        if size is not None and (x + width > size[0] or y + height > size[1]):
+            # A crop past the edge grows the canvas, which is a resize and not this.
+            raise Refused(f"That box runs past the {size[0]} x {size[1]} canvas. Select inside it.")
+        return ("crop_sprite", {**target, "x": x, "y": y, "width": width, "height": height},
+                f"I cropped {filename} to the {width} x {height} box at x={x}, y={y}.")
+    raise Refused("action is flip, rotate, scale, resize, crop or trim.")
+
+
 def _free_name(stem: str, suffix: str) -> str:
     """A name under exports/ that is not taken, so an export never replaces a file."""
     for number in range(1, 1000):
@@ -628,6 +715,66 @@ def _export_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         output = _free_name(f"{stem}_sheet{size}", ".png")
         return "export_spritesheet", {"filename": filename, "output": output, **extra}, ""
     raise Refused("kind is png, gif or sheet.")
+
+
+# -- whether the key in use works ----------------------------------------------------------
+
+KEY_CHECKING = "checking"
+KEY_NONE = "none"                 # no key at all
+KEY_MALFORMED = "malformed"       # a key in the environment that is not shaped like one
+KEY_NOT_CHECKED = "not_checked"   # only ANTHROPIC_AUTH_TOKEN, which the SDK sends its own way
+
+
+class _KeyChecks:
+    """What is known about the key in use: checked once per key per run, never waited for.
+
+    A key typed into the page is checked before it is saved, and that answer is kept. A
+    key the studio finds instead (in the environment, or in the keychain from an earlier
+    run) is checked the first time the page asks for the state, on a thread of its own,
+    so start-up and the request that asked do not wait on the network; until the answer
+    comes the state says "checking", and offline it says the check could not be made,
+    which leaves the studio as usable as before. Keys are told apart by a digest held in
+    memory only; the key itself is not kept here, and nothing about it is logged.
+    """
+
+    def __init__(self, check: Any) -> None:
+        self._check = check
+        self._found: dict[str, str] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _mark(key: str) -> str:
+        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+    def record(self, key: str, found: str) -> None:
+        with self._lock:
+            self._found[self._mark(key)] = found
+
+    def status(self, keys: KeyStore) -> str:
+        try:
+            key = keys.for_client()
+        except ValueError:
+            return KEY_MALFORMED
+        if key is None:
+            return KEY_NOT_CHECKED if keys.source() else KEY_NONE
+        mark = self._mark(key)
+        with self._lock:
+            if mark in self._found:
+                return self._found[mark]
+            self._found[mark] = KEY_CHECKING
+        threading.Thread(target=self._run, args=(key, mark), daemon=True,
+                         name="studio-key-check").start()
+        return KEY_CHECKING
+
+    def _run(self, key: str, mark: str) -> None:
+        try:
+            found = self._check(key)
+        except Exception:
+            # check_key answers rather than raises; a stand-in that raised says nothing
+            # either way, and its text is not repeated anywhere.
+            found = key_checks.KEY_UNKNOWN
+        with self._lock:
+            self._found[mark] = found
 
 
 # -- the server --------------------------------------------------------------------------
@@ -656,6 +803,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
     """
     keys = keys or KeyStore()
     check_key = check_key or key_checks.check_key
+    key_checks_run = _KeyChecks(check_key)
     opened = opened or LastOpened(config.workspace() / FOLDER / OPENED)
     previews = _Previews()
     # A style file somebody made too long by hand is ignored, not fatal.
@@ -722,8 +870,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "attached": session.attached,
                 "style": session.style,
                 "workspace": str(config.workspace()),
-                # Where the key is, never the key.
-                "key": {"source": keys.source(), "can_store": keys.can_store()},
+                # Where the key is and whether it works, never the key. A session with a
+                # stand-in client (the demo) has no use for a key, so none is checked.
+                "key": {"source": keys.source(), "can_store": keys.can_store(),
+                        "check": key_checks_run.status(keys) if session.needs_key else KEY_NOT_CHECKED},
                 # Whether a message would fail for want of a key. Not the same as "no key
                 # is known": a session with a stand-in client needs none.
                 "needs_key": session.needs_key and not keys.source(),
@@ -903,6 +1053,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     # Said before the palette is read, which is an Aseprite launch.
                     raise Busy("a turn is running")
                 self._manual(*_palette_call(payload))
+            elif path == "/api/transform":
+                self._manual(*_transform_call(payload))
             elif path == "/api/export":
                 self._manual(*_export_call(payload))
             elif path == "/api/assess":
@@ -957,6 +1109,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._refuse(500, f"The keychain refused the key ({type(exc).__name__}). "
                                   "It was not saved.")
                 return
+            key_checks_run.record(key, found)
             # Offline, or an answer that settles nothing: the key may well be fine, so it
             # is kept, and the page says it was not checked.
             reply: dict[str, Any] = {"source": keys.source(), "checked": found == key_checks.KEY_OK}

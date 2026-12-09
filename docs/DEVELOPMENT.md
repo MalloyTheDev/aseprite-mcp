@@ -369,25 +369,46 @@ What `scripts/build_studio.py` does, stopping at the first step that fails:
    with no API key in its environment and the keychain turned off. It reads the link the
    executable prints, requests `/`, and requires the page to be byte for byte what
    `aseprite_mcp.studio.web.page()` returns from source, with the same
-   Content-Security-Policy. It then stops the executable and everything it started. No
-   window is opened, ever.
-4. Writes `dist/aseprite-studio-<version>-windows-x64.zip` and a `.sha256` file beside
+   Content-Security-Policy. It then stops the executable and everything it started. This
+   step opens no window.
+4. Starts the windowed executable, the one a person double-clicks, where it is certain to
+   stop before its window opens: as a second studio on a workspace that the console
+   executable is holding. It has no console, so what it says is a message box and a log
+   file. The check gives it its own `ASEPRITE_MCP_WORKSPACE`, `TEMP` and `LOCALAPPDATA`
+   (which decides where the log goes), no keychain and no Anthropic or studio settings,
+   finds the box with `user32` from the standard library (no one has to click it), reads
+   its title and text, closes it, and requires: the title `Aseprite Studio`; the reason
+   ("already open on this workspace") and "The log is at" a path under the throwaway
+   folder; exit code 1; a log there that holds the reason and no launch ticket or key; the
+   real per-user log untouched; no process left running. Every wait has a time limit, and
+   the box and both processes are stopped whatever fails. It runs on Windows only and
+   says so when it is skipped.
+5. Writes `dist/aseprite-studio-<version>-windows-x64.zip` and a `.sha256` file beside
    it, and prints the folder size, the zip size, the file count, the hash and the time.
 
 `--skip-build` checks and zips the folder already in `dist/studio`, and `--keep` keeps
-the throwaway workspace for a look. There is no option to skip the checks. The folder
+the throwaway folders for a look. `--skip-windowed` leaves out step 4, for a machine with
+no desktop session to show a message box on (a service or a remote shell); nothing else
+can be skipped. The folder
 holds two executables that share every library: `Aseprite Studio.exe`, with no console,
 which is what a person starts, and `aseprite-studio.exe`, with one, which shows a
 traceback and takes `--help`, `--no-open` and `--browser`. The second costs about 15 MB and
-is also what the build checks, since the first has nowhere to print. The pure-tier tests in
+is also what step 3 starts, since the first has nowhere to print. The pure-tier tests in
 [`test_build_studio.py`](../tests/test_build_studio.py) cover the scan, the zip and its
-hash, the platform refusal and the options without running PyInstaller. A source install
+hash, the platform refusal, the options, and what step 4 decides and how it cleans up,
+without running PyInstaller or opening anything. A source install
 also gets `aseprite-studio-app`, the same entry point as a windowless launcher.
 
 The workflow [`studio-build.yml`](../.github/workflows/studio-build.yml) runs the same
 script on a Windows runner and keeps the zip and its hash as a workflow artifact. It
 starts only when a maintainer runs it by hand, has read-only permissions, and creates no
 release: publishing the binary is a separate decision.
+
+What the checks do not prove: that the window itself opens. Step 4 stops before any
+window, so a failure of WebView2 or pywebview to open one on a given machine is not seen
+here, and neither is how SmartScreen or Smart App Control treat the unsigned file; both
+need a person on a real machine. Step 4 also covers one reason for stopping (a second
+studio on a held workspace), through the shared path every other reason takes (`launch.tell`).
 
 Two things to know before anyone downloads the result:
 

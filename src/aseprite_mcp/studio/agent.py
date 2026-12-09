@@ -257,6 +257,10 @@ def describe_api_error(exc: BaseException) -> str | None:
     if isinstance(exc, anthropic.RateLimitError):
         return "Claude is rate limiting this key. Wait a minute and send the message again."
     if isinstance(exc, anthropic.BadRequestError):
+        if "usage limits" in str(exc.message).lower() or "spend limit" in str(exc.message).lower():
+            # Not a malformed request: the limit the person set in the console.
+            return ("This API key has reached the spending limit set in the Anthropic "
+                    "console. Raise the limit there, or wait for its next period.")
         return f"Claude refused the request as malformed: {exc.message}"
     if isinstance(exc, anthropic.APIStatusError):
         return f"Claude returned an error ({exc.status_code}). Try again shortly."
@@ -851,7 +855,8 @@ class Session:
                 if self._falls_back_to_all_tools(exc):
                     emit({"type": "notice", "text": (
                         "Claude did not accept the short tool list, so the studio is sending "
-                        "every tool instead. This conversation will cost more per step."
+                        "every tool instead. Each step of this conversation will cost "
+                        "noticeably more."
                     )})
                     continue
                 described = describe_api_error(exc)

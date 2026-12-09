@@ -129,7 +129,15 @@ nothing to sync: open the file in Aseprite and it is already there.
   shading by hand keeps the palette as tight as it was.
 - **Select** drags a box. Drag inside it to move what the active layer holds there,
   Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it, Esc to let go. While a box
-  is selected, the other tools only draw inside it.
+  is selected, the other tools only draw inside it. The selected pixels can also be
+  flipped (Shift+H, Shift+V, or the buttons in **Inspect**) and turned a quarter turn
+  either way. A box that is not square turns about its centre, so its width and height
+  swap; a turn that would carry it off the canvas is refused and nothing is written.
+- **Transform the sprite**, in **Inspect**, changes the whole sprite, every frame and
+  every layer: flip, rotate by quarter turns, scale up by a whole number with no
+  blurring, change the canvas size while keeping the art at any of nine anchors, crop
+  to the selected box, or trim the empty border. Each is one step for Undo. The canvas
+  stops at 16384 pixels a side.
 - The **pixel-perfect pencil** takes out the doubled pixel a freehand line leaves at each
   corner. **Dither** draws every other pixel in a checker, for blending two colours.
 - Frames can be added, duplicated, moved earlier or later, retimed and deleted under the
@@ -349,6 +357,11 @@ the macOS Keychain, or the Secret Service on Linux) and writes it to no file of 
 It never shows the key again, no part of the app can read it back to the screen, and
 **Forget key** removes it.
 
+A key the studio finds already in place, in `ANTHROPIC_API_KEY` or in the keychain from
+an earlier run, is checked once per run in the background, the same way, and the result
+is shown beside **Forget key**. Start-up does not wait for it, and without a network the
+line says the key could not be checked and the studio carries on.
+
 When you save a key, the studio first asks Anthropic whether it works, with a request
 that lists one model and uses no tokens. It tries once and waits ten seconds at most.
 What happens next depends on the answer:
@@ -423,7 +436,8 @@ Not built yet:
   running it.
 - **Undo across runs.** The undo history ends when the studio closes. The sprite files
   and the conversation stay.
-- **The rest of an editor.** Free-form selection, rotating and scaling, tilemaps.
+- **The rest of an editor.** Free-form selection, turning by angles other than quarter
+  turns, scaling a selection, tilemaps.
 - **More than one conversation at once.** One studio, one conversation, one person.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are

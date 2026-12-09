@@ -42,7 +42,9 @@ class Outcome:
 # timing curves, engine exports) are declared too, but deferred, and the model finds
 # them with the tool search tool when a request calls for one. Estimated at four
 # characters to a token, that takes the definitions sent with each request from about
-# 62 thousand tokens to about 15 thousand.
+# 62 thousand tokens to about 15 thousand. The estimate is low: current models count
+# about 30 percent more tokens for the same text, and the real figure has not been
+# measured, which the token counting endpoint can do without a charge.
 EVERYDAY = frozenset({
     "create_sprite", "list_sprites", "get_sprite_info", "get_pixels", "render_preview",
     "assess_sprite", "draw_pixel_map", "draw_pixels", "draw_rectangle", "draw_ellipse",

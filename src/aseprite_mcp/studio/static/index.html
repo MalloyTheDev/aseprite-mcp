@@ -18,6 +18,7 @@
     <select id="effort" class="field" title="How hard the model works on each step. Higher costs more."></select>
   </div>
   <button id="spend" title="What this session has cost. Click to set the limit."><span id="spendtext">No spend yet</span><i><b id="spendbar"></b></i></button>
+  <span id="keystate" role="status" hidden></span>
   <button id="forget" class="btn quiet" hidden title="Remove the stored API key from this computer">Forget key</button>
   <button id="help" class="btn quiet" title="Keyboard shortcuts">?</button>
 </header>
@@ -148,6 +149,26 @@
           <div class="rowwrap gap"><button id="addtag" class="btn" title="Name a range of frames">Add tag</button>
             <button id="rentag" class="btn">Rename</button>
             <button id="deltag" class="btn">Delete</button></div></div>
+        <div><h3>Transform the sprite</h3>
+          <p class="aside">Every frame and every layer changes. Undo puts it back.</p>
+          <div class="rowwrap">
+            <button id="fliph" class="btn" title="Mirror the whole sprite left to right">Flip horizontally</button>
+            <button id="flipv" class="btn" title="Mirror the whole sprite top to bottom">Flip vertically</button>
+            <button id="turncw" class="btn" title="Turn the whole sprite a quarter clockwise">Rotate 90 clockwise</button>
+            <button id="turnccw" class="btn" title="Turn the whole sprite a quarter counter-clockwise">Rotate 90 counter-clockwise</button>
+            <button id="turn180" class="btn" title="Turn the whole sprite upside down">Rotate 180</button></div>
+          <div class="rowwrap gap">
+            <button id="scaleup" class="btn" title="Make the sprite a whole number of times larger, pixel for pixel">Scale up</button>
+            <button id="canvassize" class="btn" title="Add or take away canvas around the art, without scaling it">Canvas size</button>
+            <button id="cropsel" class="btn" disabled title="Cut the canvas down to the selected box">Crop to selection</button>
+            <button id="trim" class="btn" title="Cut away the empty border around the art on every frame">Trim empty border</button></div>
+          <h3 class="gap">Transform the selection</h3>
+          <p class="aside">Only the selected pixels on this layer and frame. A turn swaps a box's width and height about its centre.</p>
+          <div class="rowwrap">
+            <button id="selfliph" class="btn" disabled title="Mirror the selected pixels left to right (Shift+H)">Flip horizontally</button>
+            <button id="selflipv" class="btn" disabled title="Mirror the selected pixels top to bottom (Shift+V)">Flip vertically</button>
+            <button id="selturncw" class="btn" disabled title="Turn the selected pixels a quarter clockwise">Rotate 90 clockwise</button>
+            <button id="selturnccw" class="btn" disabled title="Turn the selected pixels a quarter counter-clockwise">Rotate 90 counter-clockwise</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
           <button id="exportgif" class="btn">Export the animation as GIF</button>
@@ -247,6 +268,22 @@
   </form>
 </dialog>
 
+<dialog id="canvasdlg">
+  <form method="dialog">
+    <h2>Canvas size</h2>
+    <p>The art keeps its size; the canvas grows or shrinks around it. Art that ends up outside the new canvas is cut off, on every frame. Undo puts it back.</p>
+    <div class="pair">
+      <label>Width in pixels<input id="canvasw" class="field num" type="number" min="1" max="16384"></label>
+      <label>Height in pixels<input id="canvash" class="field num" type="number" min="1" max="16384"></label>
+    </div>
+    <label>Keep the art at the<select id="canvasanchor" class="field">
+      <option value="top_left">Top left</option><option value="top">Top</option><option value="top_right">Top right</option>
+      <option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option>
+      <option value="bottom_left">Bottom left</option><option value="bottom">Bottom</option><option value="bottom_right">Bottom right</option></select></label>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Resize canvas</button></div>
+  </form>
+</dialog>
+
 <dialog id="helpdlg">
   <form method="dialog">
     <h2>Keyboard</h2>
@@ -257,6 +294,7 @@
       <dt>F T P</dt><dd>Filled shapes, dither, pixel-perfect pencil</dd>
       <dt>Ctrl+C V</dt><dd>Copy the selection, paste it</dd>
       <dt>Delete, Esc</dt><dd>Erase the selection, drop the selection</dd>
+      <dt>Shift+H V</dt><dd>Flip the selection horizontally, vertically</dd>
       <dt>Alt</dt><dd>Hold to pick a colour with any tool</dd>
       <dt>Space</dt><dd>Hold to move the view</dd>
       <dt>[ ]</dt><dd>Smaller or larger brush</dd>

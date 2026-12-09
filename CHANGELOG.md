@@ -65,7 +65,17 @@ All notable changes to this project are documented here. The format is based on
   are removed at the next start. `scripts/build_studio.py` builds a folder that runs
   without Python (PyInstaller, one folder, unsigned), checks what went into it, starts
   it, and compares the page it serves with the source; a manually started workflow does
-  the same on a Windows runner. No build is published.
+  the same on a Windows runner. No build is published. The build also starts the real
+  windowed executable as a second studio on a held workspace, reads the message box it
+  shows and its log, closes the box, and fails unless both say why it stopped.
+
+  The whole sprite can be flipped, rotated by quarter turns, scaled up by a whole
+  number, given a new canvas size at any of nine anchors, cropped to the selection and
+  trimmed, and a selection can be flipped and turned a quarter turn; each is one undo
+  step. The ellipse tool no longer draws a square in a 3 by 3 box, and matches
+  Aseprite's own for every box up to 5 by 5. A key found in the environment or the
+  keychain is checked once per run in the background, and the window shows the result.
+  The console's own spending limit is reported as that, not as a malformed request.
 
   Each message tells the model which file, frame, layer and selected box are on the
   stage. The loop handles what the live API sends that a stand-in does not: a reply cut
@@ -119,6 +129,13 @@ All notable changes to this project are documented here. The format is based on
   looping; counts above one warn that the animation plays only once. On re-export,
   non-forward tags and finite repeats therefore produce different frame lists or loop
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
+
+### Fixed
+
+- **`rotate_sprite` with 270 now rotates.** The angle was passed to Aseprite's Rotate
+  command as given, and the command ignores 270 without an error, so the call reported
+  success and changed nothing. Three quarter turns are now sent as one quarter turn
+  back, which is what the command takes.
 
 ### Docs
 

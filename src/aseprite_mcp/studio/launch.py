@@ -108,8 +108,15 @@ class LogFile(io.TextIOBase):
         return True
 
     def write(self, text: str) -> int:
-        if self._handle is None:
+        if self.closed:
             return len(text)
+        if self._handle is None:
+            # The last rollover could not reopen the file. Tried again here, so one
+            # bad moment does not silence the log for the rest of the session.
+            try:
+                self._handle = self._open()
+            except OSError:
+                return len(text)
         shown = self.scrub(text)
         try:
             self._handle.write(shown)
@@ -117,7 +124,8 @@ class LogFile(io.TextIOBase):
             # last lines are the ones that say why.
             self._handle.flush()
             if self._handle.tell() > MAX_LOG:
-                self._handle.close()
+                full, self._handle = self._handle, None
+                full.close()
                 self._handle = self._open()
         except (OSError, ValueError):
             pass

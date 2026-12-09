@@ -2476,6 +2476,274 @@ def test_a_malformed_tag_change_is_refused_and_runs_nothing(studio, body):
     assert session._tools.calls == []
 
 
+def test_sprite_transforms_made_by_hand_are_one_tool_call_each_and_the_model_hears_of_them(
+        studio, monkeypatch):
+    session, server = studio
+    monkeypatch.setattr(web, "_canvas_size", lambda _f: (10, 6))
+    file = {"file": "h.aseprite"}
+
+    sent = [
+        {**file, "action": "flip", "direction": "horizontal"},
+        {**file, "action": "flip", "direction": "vertical"},
+        {**file, "action": "rotate", "angle": 90},
+        {**file, "action": "rotate", "angle": 270},
+        {**file, "action": "rotate", "angle": 180},
+        {**file, "action": "scale", "factor": 3},
+        {**file, "action": "resize", "width": 20, "height": 8, "anchor": "center"},
+        {**file, "action": "resize", "width": 20, "height": 8},
+        {**file, "action": "resize", "width": 20, "height": 8, "anchor": "bottom_right"},
+        {**file, "action": "resize", "width": 5, "height": 4, "anchor": "bottom"},
+        {**file, "action": "crop", "x": 2, "y": 1, "width": 4, "height": 3},
+        {**file, "action": "trim"},
+    ]
+    for body in sent:
+        assert _http(server, "/api/transform", body=body)[0] == 200, body
+
+    name = {"filename": "h.aseprite"}
+    assert session._tools.calls == [
+        ("flip_sprite", {**name, "direction": "horizontal"}),
+        ("flip_sprite", {**name, "direction": "vertical"}),
+        ("rotate_sprite", {**name, "angle": 90}),
+        ("rotate_sprite", {**name, "angle": 270}),
+        ("rotate_sprite", {**name, "angle": 180}),
+        ("scale_sprite", {**name, "factor": 3, "method": "nearest"}),
+        ("resize_canvas", {**name, "width": 20, "height": 8, "anchor": "center"}),
+        ("resize_canvas", {**name, "width": 20, "height": 8, "anchor": "top_left"}),
+        # The other anchors are the same crop, offset: the art's right and bottom edges
+        # stay where the canvas's are, and a centre rounds the way resize_canvas does.
+        ("crop_sprite", {**name, "x": -10, "y": -2, "width": 20, "height": 8}),
+        ("crop_sprite", {**name, "x": 3, "y": 2, "width": 5, "height": 4}),
+        ("crop_sprite", {**name, "x": 2, "y": 1, "width": 4, "height": 3}),
+        ("trim_sprite", name),
+    ]
+    told = [event["text"] for event in session.events if event["type"] == "manual"]
+    assert told[0] == "I flipped h.aseprite horizontally."
+    assert told[3] == "I rotated h.aseprite 90 degrees counter-clockwise."
+    assert told[8] == ("I resized the canvas of h.aseprite to 20 x 8, keeping the art at the "
+                       "bottom right. The art was not scaled.")
+    assert told[-1] == "I trimmed the empty border off h.aseprite."
+    assert len(session.checkpoints.seen) == len(sent), "each transform is an undo step of its own"
+
+
+@pytest.mark.parametrize("size, body, why", [
+    ((10, 6), {"action": "flip", "direction": "diagonal"}, "horizontal or vertical"),
+    ((10, 6), {"action": "flip"}, "horizontal or vertical"),
+    ((10, 6), {"action": "rotate", "angle": 45}, "90, 180 or 270"),
+    ((10, 6), {"action": "rotate", "angle": True}, "90, 180 or 270"),
+    ((10, 6), {"action": "rotate", "angle": "90"}, "90, 180 or 270"),
+    ((10, 6), {"action": "scale", "factor": 1}, "factor has to be a whole number"),
+    ((10, 6), {"action": "scale", "factor": 2.5}, "factor has to be a whole number"),
+    ((10, 6), {"action": "scale", "factor": 2000}, "a side can be up to 16384"),
+    ((4096, 4096), {"action": "scale", "factor": 2}, "16,777,216 pixels"),
+    ((10, 6), {"action": "resize", "width": 0, "height": 8}, "width has to be a whole number"),
+    ((10, 6), {"action": "resize", "width": 8, "height": 20000}, "height has to be a whole number"),
+    ((10, 6), {"action": "resize", "width": 5000, "height": 5000}, "16,777,216 pixels"),
+    ((10, 6), {"action": "resize", "width": 8, "height": 8, "anchor": "middle"}, "anchor is one of"),
+    (None, {"action": "resize", "width": 8, "height": 8, "anchor": "bottom"}, "could not be read"),
+    ((10, 6), {"action": "crop", "x": -1, "y": 0, "width": 2, "height": 2}, "x has to be"),
+    ((10, 6), {"action": "crop", "x": 0, "y": 0, "width": 0, "height": 2}, "width has to be"),
+    ((10, 6), {"action": "crop", "x": 8, "y": 0, "width": 4, "height": 2}, "runs past the 10 x 6"),
+    ((10, 6), {"action": "crop", "x": 0, "y": 5, "width": 4, "height": 2}, "runs past the 10 x 6"),
+    ((10, 6), {"action": "shear"}, "action is flip, rotate"),
+    ((10, 6), {"file": "", "action": "trim"}, "file is missing"),
+])
+def test_a_transform_the_tool_would_refuse_is_refused_first_and_runs_nothing(
+        studio, monkeypatch, size, body, why):
+    session, server = studio
+    monkeypatch.setattr(web, "_canvas_size", lambda _f: size)
+
+    status, reply, _ = _http(server, "/api/transform", body={"file": "h.aseprite", **body})
+
+    assert status == 400 and why in json.loads(reply)["error"], json.loads(reply)
+    assert session._tools.calls == [] and session.checkpoints.seen == []
+
+
+def test_the_canvas_size_is_read_from_the_header_without_aseprite(tmp_path, monkeypatch):
+    sprite = tmp_path / "s.aseprite"
+    sprite.write_bytes(web.asefile._HEAD.pack(1234, web.asefile._MAGIC, 3, 40, 24) + bytes(114))
+    (tmp_path / "n.aseprite").write_bytes(b"not a sprite at all")
+    monkeypatch.setattr(web, "resolve_path", lambda name: tmp_path / name)
+
+    assert web._canvas_size("s.aseprite") == (40, 24)
+    assert web._canvas_size("n.aseprite") is None and web._canvas_size("gone.aseprite") is None
+
+
+def test_a_transform_on_a_sprite_whose_size_cannot_be_read_is_left_to_the_tool(studio, monkeypatch):
+    """No size, no claim: the tool opens the file and says what is wrong with it."""
+    session, server = studio
+    monkeypatch.setattr(web, "_canvas_size", lambda _f: None)
+
+    cropped = {"action": "crop", "x": 0, "y": 0, "width": 2, "height": 2}
+    for body in ({"action": "scale", "factor": 2}, cropped):
+        assert _http(server, "/api/transform", body={"file": "h.aseprite", **body})[0] == 200
+
+    assert [name for name, _ in session._tools.calls] == ["scale_sprite", "crop_sprite"]
+
+
+def _page_functions(*names):
+    """The source of top-level functions in the page script, to run outside the page."""
+    import re
+
+    script = web.page().decode()
+    found = []
+    for name in names:
+        start = re.search(rf"^(?:async )?function {name}\(", script, re.M).start()
+        depth, end = 0, script.index("{", start)
+        while True:
+            depth += {"{": 1, "}": -1}.get(script[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        found.append(script[start:end + 1])
+    return "\n".join(found)
+
+
+def _node(code):
+    """Run JavaScript with node and return what it printed as JSON. Skips without node."""
+    import shutil
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed, so the page's own functions cannot be run")
+    done = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+# What Aseprite's own ellipse tool draws in a w x h box (app.useTool, measured on 1.3.18),
+# outline and filled. A 3x3 box is a ring of four, not a square.
+_ASEPRITE_ELLIPSES = {
+    False: "1x1=# 2x1=## 3x1=### 4x1=#### 1x2=#/# 2x2=##/## 3x2=###/### 4x2=####/#### "
+           "1x3=#/#/# 2x3=##/##/## 3x3=.#./#.#/.#. 4x3=.##./#..#/.##. 1x4=#/#/#/# "
+           "2x4=##/##/##/## 3x4=.#./#.#/#.#/.#. 4x4=.##./#..#/#..#/.##.",
+    True: "1x1=# 2x1=## 3x1=### 4x1=#### 1x2=#/# 2x2=##/## 3x2=###/### 4x2=####/#### "
+          "1x3=#/#/# 2x3=##/##/## 3x3=.#./###/.#. 4x3=.##./####/.##. 1x4=#/#/#/# "
+          "2x4=##/##/##/## 3x4=.#./###/###/.#. 4x4=.##./####/####/.##.",
+}
+
+_ELLIPSE_GRIDS = """
+const pen = { tool: "ellipse", solid: false };
+const grids = {};
+for (const solid of [false, true]) for (let h = 1; h <= 4; h++) for (let w = 1; w <= 4; w++) {
+  pen.solid = solid;
+  const on = new Set(shape({ x: 3, y: 5 }, { x: 3 + w - 1, y: 5 + h - 1 }).map(([x, y]) => x + "," + y));
+  const rows = [];
+  for (let y = 5; y < 5 + h; y++) {
+    let row = "";
+    for (let x = 3; x < 3 + w; x++) row += on.has(x + "," + y) ? "#" : ".";
+    rows.push(row);
+  }
+  grids[solid + " " + w + "x" + h] = rows.join("/");
+}
+console.log(JSON.stringify(grids));
+"""
+
+
+def test_the_ellipse_tool_draws_what_aseprite_draws_in_a_box_up_to_four_pixels():
+    drawn = _node(_page_functions("ellipseInside", "boxOf", "line", "shape") + _ELLIPSE_GRIDS)
+
+    for solid, grids in _ASEPRITE_ELLIPSES.items():
+        for entry in grids.split():
+            size, grid = entry.split("=")
+            assert drawn[f"{str(solid).lower()} {size}"] == grid, (solid, size)
+
+
+def test_a_selection_is_flipped_and_turned_pixel_for_pixel():
+    code = _page_functions("turnedRows", "turnedBox") + """
+const rows = [["a", "b", "c"], ["d", "e", "f"]];
+console.log(JSON.stringify({
+  h: turnedRows(rows, "h"), v: turnedRows(rows, "v"),
+  cw: turnedRows(rows, "cw"), ccw: turnedRows(rows, "ccw"),
+  back: turnedRows(turnedRows(rows, "cw"), "ccw"),
+  flat: turnedBox({ x: 4, y: 4, w: 3, h: 2 }, "h"), wide: turnedBox({ x: 4, y: 4, w: 3, h: 2 }, "cw"),
+  tall: turnedBox({ x: 4, y: 4, w: 2, h: 5 }, "ccw"),
+}));
+"""
+    turned = _node(code)
+
+    assert turned["h"] == [["c", "b", "a"], ["f", "e", "d"]]
+    assert turned["v"] == [["d", "e", "f"], ["a", "b", "c"]]
+    assert turned["cw"] == [["d", "a"], ["e", "b"], ["f", "c"]]
+    assert turned["ccw"] == [["c", "f"], ["b", "e"], ["a", "d"]]
+    assert turned["back"] == [["a", "b", "c"], ["d", "e", "f"]]
+    assert turned["flat"] == {"x": 4, "y": 4, "w": 3, "h": 2}
+    # Turned about its centre: 3 wide by 2 tall becomes 2 wide by 3 tall, centred.
+    assert turned["wide"] == {"x": 4, "y": 3, "w": 2, "h": 3}
+    assert turned["tall"] == {"x": 2, "y": 5, "w": 5, "h": 2}
+
+
+def test_a_selection_transform_is_written_the_way_a_move_is():
+    """Read from the layer, erased and put down again in one write: one undo step, and
+    the model hears of it as it hears of a stroke."""
+    body = _page_functions("turnSelection")
+
+    assert "liftSelection(target, r)" in body and "sendPixels(pixels, target)" in body
+    assert "placed(turnedRows(rows, how)" in body
+    assert "call(" not in body and "/api/" not in body, "no second way to write"
+    assert body.index("targetNow()") < body.index("await"), "the target is fixed before waiting"
+    assert body.index("doc.w") < body.index("liftSelection"), "a turn that does not fit is refused first"
+
+
+def test_a_second_selection_turn_waits_for_the_first_to_be_read_and_queued():
+    """A held Shift+H repeats. Each press read the pixels before the one before it had
+    queued its write, so all of them flipped the same original."""
+    body = _page_functions("turnSelection")
+
+    assert "turn.reading) return" in body.split("await")[0], "refused before anything is read"
+    assert body.index("turn.reading = true") < body.index("await liftSelection")
+    held = body[body.index("try {"):body.index("} finally {")]
+    assert "sendPixels(pixels, target)" in held, "let go only once the write is in the queue"
+    assert "turn.reading = false" in body[body.index("} finally {"):]
+
+
+def test_a_failed_state_request_does_not_end_the_wait_for_a_key_check():
+    body = _page_functions("refresh")
+    failed = body[body.index("if (!state.ok) {"):body.index("return null;")]
+
+    assert 'key.check === "checking"' in failed and "setTimeout(refresh, 2000)" in failed
+
+
+@pytest.mark.parametrize("body", [
+    {"action": "rotate", "angle": [90]},
+    {"action": "rotate", "angle": {"turn": 90}},
+    {"action": "rotate", "angle": "90"},
+    {"action": "flip", "direction": ["horizontal"]},
+    {"action": "resize", "width": 8, "height": 8, "anchor": ["center"]},
+    {"action": "resize", "width": 8, "height": 8, "anchor": {"at": "center"}},
+])
+def test_a_transform_given_a_list_or_an_object_is_refused_and_not_an_error(studio, monkeypatch, body):
+    """Looking one up in a table raised, which answered 500 and put a traceback in the log."""
+    session, server = studio
+    monkeypatch.setattr(web, "_canvas_size", lambda _f: (16, 16))
+
+    status, reply, _ = _http(server, "/api/transform", body={"file": "h.aseprite", **body})
+
+    assert status == 400 and json.loads(reply)["error"], reply
+    assert session._tools.calls == []
+
+
+def test_the_page_offers_every_transform_and_resets_the_stage_when_the_size_changes():
+    import re
+
+    markup = web.resources.files("aseprite_mcp.studio").joinpath("static", "index.html").read_text("utf-8")
+    script = web.page().decode()
+    ids = set(re.findall(r'id="(\w+)"', markup))
+
+    for control in ("fliph", "flipv", "turncw", "turnccw", "turn180", "scaleup", "canvassize", "cropsel",
+                    "trim", "selfliph", "selflipv", "selturncw", "selturnccw", "canvasdlg", "canvasw",
+                    "canvash", "canvasanchor", "keystate"):
+        assert control in ids, control
+        assert f'$("{control}")' in script, control
+    anchors = re.findall(r'<option value="(\w+)"', markup[markup.index('id="canvasanchor"'):])[:9]
+    assert set(anchors) == set(web._ANCHORS)
+    sprite = script[script.index("async function transformSprite("):]
+    assert '"/api/transform"' in sprite and "manual(" in sprite and "reopen(target.file)" in sprite
+    opened = script[script.index("async function open("):script.index("async function redrawPixels(")]
+    assert "const resized = same && (doc.w !== info.width || doc.h !== info.height)" in opened
+    assert "if (resized) { sel.rect = null; sel.moving = null; }" in opened
+    assert "if (!same || resized) fit();" in opened
+
+
 def test_the_page_decides_on_send_in_one_place_from_the_key_and_aseprite():
     """Send is blocked before anything is spent when there is no key or no Aseprite. Every
     path that touches the button goes through one function, which is what keeps the end of
@@ -2572,6 +2840,139 @@ def test_the_state_says_there_is_no_key_until_one_is_saved(studio, no_key_in_env
     assert json.loads(_http(server, "/api/state")[1])["key"]["source"] is None
     _http(server, "/api/key", body={"key": _A_KEY})
     assert json.loads(_http(server, "/api/state")[1])["key"]["source"] == "keychain"
+
+
+class _HeldCheck:
+    """A key check that answers only when let go, and counts what it was asked."""
+
+    def __init__(self, answer=keys.KEY_OK, error=None):
+        self.answer, self.error = answer, error
+        self.asked: list[str] = []
+        self.go = threading.Event()
+
+    def __call__(self, key):
+        self.asked.append(key)
+        assert self.go.wait(30), "never let go"
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+def _key_check_seen(server, *, until=None, timeout=10.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while True:
+        status, raw, _ = _http(server, "/api/state")
+        assert status == 200
+        assert _A_KEY.encode() not in raw, "the state never carries the key"
+        found = json.loads(raw)["key"]["check"]
+        if until is None or found == until or time.monotonic() > deadline:
+            return found
+        time.sleep(0.05)
+
+
+@pytest.fixture
+def served():
+    servers = []
+
+    def serve(session, **options):
+        server = _serve(session, **options)
+        servers.append(server)
+        return server
+
+    yield serve
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_key_from_the_environment_is_checked_once_without_holding_up_the_page(
+        tmp_path, monkeypatch, no_key_in_environment, served):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
+    check = _HeldCheck()
+    server = served(_session(tmp_path)[0], check_key=check)
+
+    # The check is still out, and the state answers all the same.
+    assert _key_check_seen(server) == "checking"
+    assert _key_check_seen(server) == "checking"
+    check.go.set()
+
+    assert _key_check_seen(server, until="ok") == "ok"
+    assert check.asked == [_A_KEY], "checked once, however often the page asks"
+
+
+@pytest.mark.parametrize("answer, error, shown", [
+    (keys.KEY_UNREACHABLE, None, "no_network"),
+    (keys.KEY_BAD, None, "bad_key"),
+    (keys.KEY_NEEDS_WORKSPACE, None, "needs_workspace"),
+    (None, RuntimeError(f"Illegal header value b'Bearer {_A_KEY}'"), "unknown"),
+])
+def test_what_the_check_of_an_environment_key_found_is_in_the_state_and_nothing_stops(
+        tmp_path, monkeypatch, no_key_in_environment, served, capsys, answer, error, shown):
+    """Offline is not a failure of the studio: the page carries on, and says the key was
+    not checked. A check that blew up says nothing it was given."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
+    check = _HeldCheck(answer, error)
+    check.go.set()
+    session, _ = _session(tmp_path)
+    server = served(session, check_key=check)
+
+    assert _key_check_seen(server, until=shown) == shown
+    state = json.loads(_http(server, "/api/state")[1])
+    assert state["needs_key"] is False and state["key"]["source"] == "environment"
+    assert _A_KEY not in capsys.readouterr().err
+
+
+def test_a_key_checked_when_it_was_saved_is_not_checked_again(tmp_path, no_key_in_environment, served):
+    check = _HeldCheck()
+    check.go.set()
+    server = served(_session(tmp_path)[0], check_key=check)
+    assert _key_check_seen(server) == "none" and check.asked == []
+
+    assert _http(server, "/api/key", body={"key": _A_KEY})[0] == 200
+
+    assert _key_check_seen(server) == "ok" and check.asked == [_A_KEY]
+
+
+@pytest.mark.parametrize("variable, value, shown", [
+    ("ANTHROPIC_API_KEY", "sk-ant has a space in it 0123456789", "malformed"),
+    ("ANTHROPIC_AUTH_TOKEN", "a-different-kind-of-credential", "not_checked"),
+])
+def test_a_credential_that_cannot_be_checked_is_not_sent_anywhere(
+        tmp_path, monkeypatch, no_key_in_environment, served, variable, value, shown):
+    monkeypatch.setenv(variable, value)
+    check = _HeldCheck()
+    check.go.set()
+    server = served(_session(tmp_path)[0], check_key=check)
+
+    assert _key_check_seen(server) == shown and check.asked == []
+
+
+def test_a_session_that_needs_no_key_does_not_check_one(tmp_path, monkeypatch, no_key_in_environment,
+                                                         served):
+    """The demo runs a stand-in for Claude: a key in the environment is not its business."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
+    check = _HeldCheck()
+    check.go.set()
+    server = served(_session(tmp_path, needs_key=False)[0], check_key=check)
+
+    assert _key_check_seen(server) == "not_checked" and check.asked == []
+
+
+def test_the_page_shows_what_the_key_check_found_beside_the_key_controls():
+    import re
+
+    script = web.page().decode()
+    words = script[script.index("const KEY_WORDS"):script.index("const keyPoll")]
+    said = set(re.findall(r"^\s+(\w+): \[", words, re.M))
+    outcomes = {keys.KEY_OK, keys.KEY_BAD, keys.KEY_NOT_ALLOWED, keys.KEY_NEEDS_WORKSPACE,
+                keys.KEY_UNREACHABLE, keys.KEY_UNKNOWN, web.KEY_CHECKING, web.KEY_MALFORMED}
+    assert said == outcomes
+    shown = script[script.index("function showKeyState("):script.index("async function setting(")]
+    assert 'key.check === "checking"' in shown and "setTimeout(refresh" in shown, "asks again"
+    refreshed = script[script.index("async function refresh("):script.index("function showKeyState(")]
+    assert "showKeyState(state.key)" in refreshed
 
 
 def test_every_dialog_cancels_with_a_plain_button_and_no_markup_sets_a_style():
@@ -2757,7 +3158,7 @@ def test_a_key_given_to_the_page_is_stored_and_never_sent_back(studio, no_key_in
     for path in ("/api/state", "/api/transcript", "/api/sprites", "/"):
         assert _A_KEY.encode() not in _http(server, path)[1], path
     state = json.loads(_http(server, "/api/state")[1])
-    assert state["key"] == {"source": "keychain", "can_store": True}
+    assert state["key"] == {"source": "keychain", "can_store": True, "check": "ok"}
 
     assert json.loads(_http(server, "/api/key/forget", body={})[1]) == {"source": None}
 
@@ -3745,12 +4146,13 @@ def test_a_studio_that_crashed_after_an_undo_leaves_a_folder_that_is_kept(deskto
     _end(child)
     root = pathlib.Path(root)
 
-    def swept():
-        return checkpoints.sweep(root.parent) == [] and locks.try_hold(root / checkpoints.OWNER)
-
-    held = _eventually(swept)
-    assert held, "the lock is free once the process is gone, and the folder was still not swept"
+    # The lock first: Windows frees it a moment after the process ends, and a sweep
+    # that ran while it was still held would skip the folder for that reason alone.
+    held = _eventually(lambda: locks.try_hold(root / checkpoints.OWNER))
+    assert held, "the lock is free once the process is gone"
     held.release()
+
+    assert checkpoints.sweep(root.parent) == [], "a free folder that says to keep it stays"
     assert root.is_dir() and root.parent == desktop.scratch
 
 
@@ -3767,6 +4169,134 @@ def test_the_log_stays_small_while_two_studios_write_to_it(monkeypatch, tmp_path
     two.close()
 
     assert sum(p.stat().st_size for p in tmp_path.glob("studio.log*")) <= 2 * 1000 + 400
+
+
+def test_a_log_that_cannot_be_renamed_is_emptied_in_place(monkeypatch, tmp_path):
+    """The same as above, made to happen on every system: elsewhere a file that is open
+    can be renamed, so the case above never reaches this branch there."""
+    def held_open(_source, _target):
+        raise PermissionError("the file is in use by another process")
+
+    monkeypatch.setattr(launch, "MAX_LOG", 1000)
+    monkeypatch.setattr(launch.os, "replace", held_open)
+    log = launch.LogFile(tmp_path / "studio.log")
+    for _ in range(500):
+        log.write("x" * 99 + "\n")
+    log.close()
+
+    assert [p.name for p in tmp_path.glob("studio.log*")] == ["studio.log"]
+    assert (tmp_path / "studio.log").stat().st_size <= 1000 + 100
+
+
+def test_a_log_that_could_not_be_reopened_once_is_written_to_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(launch, "MAX_LOG", 1000)
+    log = launch.LogFile(tmp_path / "studio.log")
+    real = launch.LogFile._open
+    failures = [OSError("the folder is gone for a moment")]
+
+    def flaky(self):
+        if failures:
+            raise failures.pop()
+        return real(self)
+
+    monkeypatch.setattr(launch.LogFile, "_open", flaky)
+    for _ in range(12):
+        log.write("x" * 99 + "\n")          # crosses the limit; the reopen fails once
+    log.write("said after the bad moment\n")
+    log.close()
+    log.write("and nothing after it is closed\n")
+
+    written = (tmp_path / "studio.log").read_text(encoding="utf-8")
+    assert not failures and "said after the bad moment" in written
+    assert "after it is closed" not in written
+
+
+def test_a_link_planted_as_the_conversations_temporary_file_is_not_written_through(tmp_path):
+    """The save wrote to `conversation.tmp` and moved it into place. A workspace from
+    someone else could hold a link under that name, and the conversation went into
+    whatever it pointed at."""
+    precious = tmp_path / "precious.txt"
+    precious.write_text("the only copy of something", encoding="utf-8")
+    folder = tmp_path / "ws" / ".studio"
+    folder.mkdir(parents=True)
+    os.link(precious, folder / "conversation.tmp")
+    os.link(precious, folder / "opened.tmp")
+    store = project.ConversationFile(folder / project.NAME)
+
+    assert store.save(fingerprint="f", messages=[{"role": "user", "content": "hello"}], events=[])
+
+    assert precious.read_text(encoding="utf-8") == "the only copy of something"
+    assert store.load()["messages"] == [{"role": "user", "content": "hello"}]
+    left = sorted(p.name for p in folder.iterdir())
+    assert left == ["conversation.json", "conversation.tmp", "opened.tmp"], \
+        "and no temporary file of its own is left behind"
+
+
+def test_a_link_at_the_conversation_file_itself_is_replaced_and_not_followed(tmp_path):
+    precious = tmp_path / "precious.txt"
+    precious.write_text("the only copy of something", encoding="utf-8")
+    folder = tmp_path / "ws" / ".studio"
+    folder.mkdir(parents=True)
+    os.link(precious, folder / project.NAME)
+    store = project.ConversationFile(folder / project.NAME)
+
+    assert store.save(fingerprint="f", messages=[], events=[])
+
+    assert precious.read_text(encoding="utf-8") == "the only copy of something"
+    assert (folder / project.NAME).stat().st_nlink == 1
+
+
+def test_a_save_that_fails_leaves_the_last_one_and_no_temporary_file(monkeypatch, tmp_path):
+    store = project.ConversationFile(tmp_path / ".studio" / project.NAME)
+    assert store.save(fingerprint="f", messages=[{"role": "user", "content": "kept"}], events=[])
+
+    def refuse(_source, _target):
+        raise PermissionError("the file is open in another program")
+
+    monkeypatch.setattr(project.os, "replace", refuse)
+    assert store.save(fingerprint="f", messages=[], events=[]) is False
+
+    assert store.load()["messages"] == [{"role": "user", "content": "kept"}]
+    assert [p.name for p in (tmp_path / ".studio").iterdir()] == [project.NAME]
+
+
+def test_a_kept_mark_that_could_not_be_written_is_tried_again_at_the_next_undo(desktop, monkeypatch):
+    """The first failure stops that undo. The next one used to skip the mark as already
+    made, and a folder holding the only copy of a file was then one a sweep would take."""
+    made = config.workspace() / "mark_retry.aseprite"
+    made.unlink(missing_ok=True)
+    points = Checkpoints()
+    points.begin_turn()
+    points.before_write({"filename": made.name})
+    made.write_bytes(b"the only copy")
+    real = locks.Held.note
+    failures = [OSError("the disk is full for a moment")]
+
+    def flaky(self, text):
+        if failures:
+            raise failures.pop()
+        return real(self, text)
+
+    monkeypatch.setattr(locks.Held, "note", flaky)
+    with pytest.raises(OSError):
+        points.undo()
+    assert made.read_bytes() == b"the only copy", "the undo that could not mark moved nothing"
+
+    points.undo()
+    (points.root / checkpoints.KEPT).unlink()
+
+    assert "kept" in locks.note_of(points.root / checkpoints.OWNER).splitlines()
+    assert points.close() is False
+    assert checkpoints.sweep(desktop.scratch) == [] and points.root.is_dir()
+
+
+def test_the_consoles_spending_limit_is_not_called_a_malformed_request():
+    """It arrives as a 400 like any other, and the guide tells people to set one."""
+    said = agent.describe_api_error(_bad_request(
+        "You have reached your specified API usage limits. You will regain access on 2027-01-01."))
+
+    assert "spending limit set in the Anthropic console" in said and "malformed" not in said
+    assert "malformed" in agent.describe_api_error(_bad_request())
 
 
 def test_a_log_that_cannot_be_placed_leaves_the_start_to_carry_on(monkeypatch):

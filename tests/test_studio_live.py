@@ -318,3 +318,209 @@ def test_one_scripted_chat_turn_runs_its_tools_and_shows_the_model_the_refusal(l
     # And the stroke is one undo step.
     live.post("/api/undo", {})
     assert live.pixel(name, 1, 1) == "#00000000"
+
+
+# --- transforms ---------------------------------------------------------------------------
+
+
+def _sprite_of(page: Page, made: list[str], width: int, height: int, *pixels: tuple[int, int]) -> str:
+    name = f"live_{uuid.uuid4().hex[:10]}.aseprite"
+    made.append(name)
+    page.post("/api/sprite/new", {"name": name, "width": width, "height": height})
+    if pixels:
+        page.post("/api/edit", {"file": name, "frame": 1,
+                                "pixels": [{"x": x, "y": y, "color": RED} for x, y in pixels]})
+    return name
+
+
+def _size(page: Page, name: str) -> tuple[int, int]:
+    info = page.get(f"/api/sprite?file={name}")
+    return info["width"], info["height"]
+
+
+def _drawn(page: Page, name: str) -> set[tuple[int, int]]:
+    """Every pixel of the sprite's one layer that is not empty."""
+    width, height = _size(page, name)
+    rows = page.get(f"/api/pixels?file={name}&x=0&y=0&w={width}&h={height}&frame=1")["rows"]
+    return {(x, y) for y, row in enumerate(rows) for x, colour in enumerate(row)
+            if not colour.lower().endswith("00")}
+
+
+def _transform(page: Page, name: str, **change) -> dict:
+    return page.post("/api/transform", {"file": name, **change})
+
+
+def test_a_flip_moves_the_art_to_the_mirrored_place(live, made):
+    name = _sprite_of(live, made, SIZE, SIZE, (1, 2))
+
+    _transform(live, name, action="flip", direction="horizontal")
+    assert _drawn(live, name) == {(SIZE - 2, 2)}
+    _transform(live, name, action="flip", direction="vertical")
+    assert _drawn(live, name) == {(SIZE - 2, SIZE - 3)}
+
+
+def test_a_rotation_turns_the_canvas_and_the_art_with_it(live, made):
+    name = _sprite_of(live, made, 8, 4, (1, 0))
+
+    _transform(live, name, action="rotate", angle=90)
+    assert _size(live, name) == (4, 8) and _drawn(live, name) == {(3, 1)}, "a quarter clockwise"
+    _transform(live, name, action="rotate", angle=180)
+    assert _size(live, name) == (4, 8) and _drawn(live, name) == {(0, 6)}, "and half a turn"
+
+
+def test_a_counter_clockwise_rotation_turns_the_canvas_back(live, made):
+    """The tool used to pass 270 to Aseprite's Rotate command, which ignores it."""
+    name = _sprite_of(live, made, 8, 4, (1, 0))
+
+    _transform(live, name, action="rotate", angle=270)
+
+    assert _size(live, name) == (4, 8) and _drawn(live, name) == {(0, 6)}
+
+
+def test_scaling_makes_each_pixel_a_block_and_undo_takes_it_back(live, made):
+    name = _sprite_of(live, made, 6, 6, (1, 2))
+
+    _transform(live, name, action="scale", factor=2)
+
+    assert _size(live, name) == (12, 12)
+    assert _drawn(live, name) == {(2, 4), (3, 4), (2, 5), (3, 5)}, "nearest neighbour, nothing blurred"
+    assert live.pixel(name, 3, 5) == RED + "ff"
+    live.post("/api/undo", {})
+    assert _size(live, name) == (6, 6) and _drawn(live, name) == {(1, 2)}
+
+
+def test_a_canvas_resized_around_an_anchor_keeps_the_art_at_that_place(live, made):
+    name = _sprite_of(live, made, 6, 6, (5, 5))
+
+    _transform(live, name, action="resize", width=10, height=8, anchor="bottom_right")
+    assert _size(live, name) == (10, 8) and _drawn(live, name) == {(9, 7)}
+    _transform(live, name, action="resize", width=12, height=10, anchor="center")
+    assert _size(live, name) == (12, 10) and _drawn(live, name) == {(10, 8)}
+    _transform(live, name, action="resize", width=4, height=3, anchor="top_left")
+    assert _size(live, name) == (4, 3) and _drawn(live, name) == set(), "cut off, not scaled in"
+
+
+def test_a_crop_to_a_box_keeps_only_what_is_inside_it(live, made):
+    name = _sprite_of(live, made, SIZE, SIZE, (5, 6), (0, 0))
+
+    _transform(live, name, action="crop", x=4, y=5, width=3, height=3)
+
+    assert _size(live, name) == (3, 3) and _drawn(live, name) == {(1, 1)}
+    status, said = live.refused("/api/transform", {"file": name, "action": "crop", "x": 2, "y": 0,
+                                                   "width": 3, "height": 3})
+    assert status == 400 and "runs past the 3 x 3 canvas" in said, "read from the real file's header"
+
+
+def test_a_trim_cuts_the_empty_border_away(live, made):
+    name = _sprite_of(live, made, SIZE, SIZE, (3, 4), (6, 8))
+
+    _transform(live, name, action="trim")
+
+    assert _size(live, name) == (4, 5) and _drawn(live, name) == {(0, 0), (3, 4)}
+
+
+def _node_or_skip() -> str:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed, so the page's own functions cannot be run")
+    return node
+
+
+def _page_js(*names: str) -> str:
+    """The source of top-level functions in the page script, as test_studio reads them."""
+    import re
+
+    from aseprite_mcp.studio import web
+
+    script = web.page().decode()
+    found = []
+    for name in names:
+        start = re.search(rf"^(?:async )?function {name}\(", script, re.M).start()
+        depth, end = 0, script.index("{", start)
+        while True:
+            depth += {"{": 1, "}": -1}.get(script[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        found.append(script[start:end + 1])
+    return "\n".join(found)
+
+
+def _run_js(code: str):
+    import subprocess
+
+    done = subprocess.run([_node_or_skip(), "-e", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_selection_turned_on_the_page_lands_in_the_file_as_one_undo_step(live, made):
+    """What the page does for Rotate 90 on a 3 x 2 box: read the box, erase it, put it down
+    turned about its centre, in one write."""
+    _node_or_skip()
+    # Not symmetric under a half turn, so a clockwise turn cannot pass for the other way.
+    name = _sprite_of(live, made, SIZE, SIZE, (4, 4), (5, 5))
+    box = {"x": 4, "y": 4, "w": 3, "h": 2}
+    rows = live.get(f"/api/pixels?file={name}&x=4&y=4&w=3&h=2&frame=1")["rows"]
+    code = _page_js("turnedRows", "turnedBox", "placed") + f"""
+const ERASE = "#00000000", doc = {{ w: {SIZE}, h: {SIZE} }};
+const r = {json.dumps(box)}, rows = {json.dumps(rows)}, to = turnedBox(r, "cw"), pixels = new Map();
+rows.forEach((row, y) => row.forEach((colour, x) => {{
+  if (!(colour.endsWith("00") && colour.length === 9)) pixels.set((r.x + x) + "," + (r.y + y), ERASE); }}));
+placed(turnedRows(rows, "cw"), to.x, to.y, pixels);
+console.log(JSON.stringify({{ to, pixels: [...pixels].map(([key, color]) => {{
+  const [x, y] = key.split(",").map(Number); return {{ x, y, color }}; }}) }}));
+"""
+    turned = _run_js(code)
+    assert turned["to"] == {"x": 4, "y": 3, "w": 2, "h": 3}
+
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": turned["pixels"]})
+
+    # The box's (0,0) goes to the turned box's top right, its (1,1) to (0,1).
+    assert _drawn(live, name) == {(5, 3), (4, 4)}
+    live.post("/api/undo", {})
+    assert _drawn(live, name) == {(4, 4), (5, 5)}
+
+
+def test_the_ellipse_tool_draws_what_aseprite_s_own_ellipse_tool_draws(live, made):
+    """Every box from 1 x 1 to 4 x 4, outline and filled: the page's shapes, drawn through
+    the studio, read back from the file, against app.useTool in the same Aseprite."""
+    from aseprite_mcp.core.runner import run_lua
+
+    _node_or_skip()
+    spots = [(w, h, 1 + 6 * (w - 1), 1 + 6 * (h - 1)) for w in range(1, 5) for h in range(1, 5)]
+    reference = run_lua("""
+    local found = {}
+    for _, filled in ipairs({ false, true }) do
+      local spr = Sprite(24, 24)
+      for _, s in ipairs(ARG.spots) do
+        app.useTool{ tool = filled and "filled_ellipse" or "ellipse", color = Color(255, 0, 0),
+                     brush = Brush(1),
+                     points = { Point(s[3], s[4]), Point(s[3] + s[1] - 1, s[4] + s[2] - 1) } }
+      end
+      local img = Image(spr.width, spr.height)
+      img:drawSprite(spr, 1)
+      local on = {}
+      for y = 0, 23 do for x = 0, 23 do
+        if app.pixelColor.rgbaA(img:getPixel(x, y)) > 0 then on[#on + 1] = { x, y } end
+      end end
+      found[#found + 1] = on
+      spr:close()
+    end
+    RESULT = { outline = found[1], filled = found[2] }
+    """, {"spots": [list(spot) for spot in spots]})
+
+    for solid in (False, True):
+        code = _page_js("ellipseInside", "boxOf", "line", "shape") + f"""
+const pen = {{ tool: "ellipse", solid: {str(solid).lower()} }}, points = [];
+for (const [w, h, x, y] of {json.dumps(spots)})
+  points.push(...shape({{ x, y }}, {{ x: x + w - 1, y: y + h - 1 }}));
+console.log(JSON.stringify(points));
+"""
+        points = _run_js(code)
+        name = _sprite_of(live, made, 24, 24)
+        live.post("/api/edit", {"file": name, "frame": 1,
+                                "pixels": [{"x": x, "y": y, "color": RED} for x, y in points]})
+
+        expected = {tuple(p) for p in reference["filled" if solid else "outline"]}
+        assert _drawn(live, name) == expected, solid
