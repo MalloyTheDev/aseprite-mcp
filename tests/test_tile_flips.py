@@ -1,0 +1,216 @@
+"""Tile flips survive `get_tilemap` and `set_tile` / `set_tiles` (#260).
+
+A tilemap cell keeps its flips in the top three bits beside the tile index. The tools used
+to read only the index and write only the index, so reading a tilemap and writing back
+what was read un-flipped every flipped tile, and both calls reported success.
+
+The editor tests give one tile a single pixel at (1, 0), which lands somewhere different
+in each of the eight orientations, so a rendered pixel shows which flips were applied.
+Flags are written and read raw through Aseprite's own `app.pixelColor` constants, not this
+server's, so the tools are checked against the editor rather than against themselves.
+Every tool call is a separate Aseprite process that opens the saved file, so each read
+below is a read after a save and reopen.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from aseprite_mcp.core.errors import ValidationFailed
+from aseprite_mcp.core.runner import run_lua
+from aseprite_mcp.core.tileflags import FLIP_BITS, decode_flips, encode_flips
+from aseprite_mcp.tools import inspect, sprite, tilemap
+from aseprite_mcp.tools.common import lua_path, resolve_path
+
+RED = "#ff0000ff"
+TILE = 4
+
+# Each combination of flips, and where Aseprite draws the tile's (1, 0) pixel with it.
+ORIENTATIONS = [
+    ({"flip_x": False, "flip_y": False, "flip_d": False}, (1, 0)),
+    ({"flip_x": True, "flip_y": False, "flip_d": False}, (2, 0)),
+    ({"flip_x": False, "flip_y": True, "flip_d": False}, (1, 3)),
+    ({"flip_x": True, "flip_y": True, "flip_d": False}, (2, 3)),
+    ({"flip_x": False, "flip_y": False, "flip_d": True}, (0, 1)),
+    ({"flip_x": True, "flip_y": False, "flip_d": True}, (3, 1)),  # quarter turn clockwise
+    ({"flip_x": False, "flip_y": True, "flip_d": True}, (0, 2)),  # quarter turn anticlockwise
+    ({"flip_x": True, "flip_y": True, "flip_d": True}, (3, 2)),
+]
+
+# Cell i of a 4x2 grid holds orientation i.
+CELLS = [
+    {"column": i % 4, "row": i // 4, "index": 1, **flips}
+    for i, (flips, _) in enumerate(ORIENTATIONS)
+]
+
+_WRITE_RAW = """
+local spr = open_sprite(ARG.src)
+local cel = find_layer(spr, ARG.layer):cel(1)
+local tm = Image(cel.image)
+local pc = app.pixelColor
+for _, t in ipairs(ARG.cells) do
+  local flags = 0
+  if t.flip_x then flags = flags | pc.TILE_XFLIP end
+  if t.flip_y then flags = flags | pc.TILE_YFLIP end
+  if t.flip_d then flags = flags | pc.TILE_DFLIP end
+  tm:drawPixel(t.column, t.row, pc.tile(t.index, flags))
+end
+cel.image = tm
+save_sprite(spr)
+RESULT = { ok = true }
+"""
+
+_READ_RAW = """
+local spr = open_sprite(ARG.src)
+local tm = find_layer(spr, ARG.layer):cel(1).image
+local cells = {}
+for r = 0, tm.height - 1 do
+  for c = 0, tm.width - 1 do cells[#cells + 1] = tm:getPixel(c, r) end
+end
+RESULT = { cells = cells }
+"""
+
+
+def write_raw(name: str, cells: list[dict]) -> None:
+    """Write cells with Aseprite's own flag constants, bypassing the tools under test."""
+    run_lua(_WRITE_RAW, {"src": lua_path(resolve_path(name)), "layer": "tiles", "cells": cells})
+
+
+def read_raw(name: str) -> list[int]:
+    """Every cell's raw 32-bit value, row by row."""
+    return run_lua(_READ_RAW, {"src": lua_path(resolve_path(name)), "layer": "tiles"})["cells"]
+
+
+def red_pixels(name: str) -> set[tuple[int, int]]:
+    rows = inspect.get_pixels(name, 0, 0, 4 * TILE, 2 * TILE)["pixels"]
+    return {(x, y) for y, row in enumerate(rows) for x, px in enumerate(row) if px == RED}
+
+
+def expected_red_pixels() -> set[tuple[int, int]]:
+    return {
+        (cell["column"] * TILE + x, cell["row"] * TILE + y)
+        for cell, (_, (x, y)) in zip(CELLS, ORIENTATIONS, strict=True)
+    }
+
+
+def flipped_cells() -> list[dict]:
+    """What `get_tilemap` should list under `flips` for CELLS: every cell but the first."""
+    return [{k: v for k, v in cell.items() if k != "index"} for cell in CELLS[1:]]
+
+
+@pytest.fixture()
+def tiles(request) -> str:
+    """A 4x2 grid of 4px tiles, all empty; tile 1 is one red pixel at (1, 0)."""
+    name = f"flips/{request.node.name}.aseprite"
+    sprite.create_sprite(name, 4 * TILE, 2 * TILE, overwrite=True)
+    tilemap.create_tilemap_layer(name, "tiles", TILE, TILE)
+    tilemap.add_tile(name, "tiles")
+    tilemap.paint_tile_pixels(name, "tiles", 1, [{"x": 1, "y": 0}], color=RED)
+    return name
+
+
+# ===== the flag arithmetic, which needs no editor ======================================
+
+
+@pytest.mark.pure
+def test_the_flips_are_the_top_three_bits_of_a_cell():
+    """The values of `tile_f_xflip`, `tile_f_yflip` and `tile_f_dflip` in Aseprite's
+    src/doc/tile.h. The editor tests check them against the running editor."""
+    assert FLIP_BITS == {"flip_x": 0x80000000, "flip_y": 0x40000000, "flip_d": 0x20000000}
+    for flips, _ in ORIENTATIONS:
+        bits = encode_flips(flips)
+        assert decode_flips(bits | 0x1FFFFFFF) == flips  # the index bits are not flips
+    assert encode_flips({}) == 0
+    assert encode_flips({"index": 5, "column": 1}) == 0
+    assert encode_flips({"flip_x": None, "flip_y": None, "flip_d": None}) == 0
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("value", ["false", "true", 1, 0])
+def test_a_flip_that_is_not_a_boolean_is_refused_before_aseprite_launches(value):
+    """`bool("false")` is True, so reading a flip for its truthiness would flip the tile."""
+    with pytest.raises(ValidationFailed, match="flip_y must be true or false"):
+        encode_flips({"flip_y": value})
+    with pytest.raises(ValidationFailed, match="flip_y must be true or false"):
+        tilemap.set_tiles("flips/x.aseprite", "tiles",
+                          [{"column": 0, "row": 0, "index": 1, "flip_y": value}])
+    with pytest.raises(ValidationFailed, match="flip_y must be true or false"):
+        tilemap.set_tile("flips/x.aseprite", "tiles", 0, 0, 1, flip_y=value)
+
+
+# ===== reading =========================================================================
+
+
+def test_get_tilemap_reports_the_flips_aseprite_wrote(tiles):
+    write_raw(tiles, CELLS)
+
+    result = tilemap.get_tilemap(tiles, "tiles")
+
+    assert result["tiles"] == [[1, 1, 1, 1], [1, 1, 1, 1]], "tiles must stay plain indices"
+    assert result["flips"] == flipped_cells()
+    assert red_pixels(tiles) == expected_red_pixels()
+
+
+def test_a_tilemap_without_flips_reads_as_it_did_before(tiles):
+    tilemap.set_tiles(tiles, "tiles", [{"column": 1, "row": 0, "index": 1}])
+
+    result = tilemap.get_tilemap(tiles, "tiles")
+
+    assert result == {
+        "columns": 4, "rows": 2, "tileCount": 2, "tileWidth": TILE, "tileHeight": TILE,
+        "tiles": [[0, 1, 0, 0], [0, 0, 0, 0]],
+    }
+
+
+# ===== writing =========================================================================
+
+
+def test_set_tiles_draws_each_combination_of_flips(tiles):
+    tilemap.set_tiles(tiles, "tiles", CELLS)
+
+    assert red_pixels(tiles) == expected_red_pixels()
+    assert tilemap.get_tilemap(tiles, "tiles")["flips"] == flipped_cells()
+    assert read_raw(tiles) == [1 | encode_flips(flips) for flips, _ in ORIENTATIONS]
+
+
+def test_set_tile_writes_its_flips_and_replaces_the_cells_old_ones(tiles):
+    tilemap.set_tile(tiles, "tiles", 0, 0, 1, flip_x=True, flip_d=True)
+    assert read_raw(tiles)[0] == 1 | 0x80000000 | 0x20000000
+    assert red_pixels(tiles) == {(3, 1)}
+
+    tilemap.set_tile(tiles, "tiles", 0, 0, 1, flip_y=True)
+    assert read_raw(tiles)[0] == 1 | 0x40000000
+
+    tilemap.set_tile(tiles, "tiles", 0, 0, 1)
+    assert read_raw(tiles)[0] == 1, "a write with no flips leaves the tile unflipped"
+    assert "flips" not in tilemap.get_tilemap(tiles, "tiles")
+
+
+def test_set_tiles_leaves_the_cells_it_was_not_given_alone(tiles):
+    write_raw(tiles, CELLS)
+    before = read_raw(tiles)
+
+    tilemap.set_tiles(tiles, "tiles", [{"column": 0, "row": 0, "index": 0}])
+
+    assert read_raw(tiles) == [0, *before[1:]]
+
+
+# ===== the round trip that closes #260 ==================================================
+
+
+def test_writing_back_what_was_read_changes_nothing(tiles):
+    """Read the grid, write it back, reopen: the raw cells and the drawn pixels match."""
+    write_raw(tiles, CELLS)
+    raw_before, pixels_before = read_raw(tiles), red_pixels(tiles)
+
+    read = tilemap.get_tilemap(tiles, "tiles")
+    flips = {(f["column"], f["row"]): f for f in read["flips"]}
+    cells = []
+    for row, indices in enumerate(read["tiles"]):
+        for column, index in enumerate(indices):
+            cells.append({**flips.get((column, row), {}), "column": column, "row": row,
+                          "index": index})
+    tilemap.set_tiles(tiles, "tiles", cells)
+
+    assert read_raw(tiles) == raw_before
+    assert red_pixels(tiles) == pixels_before == expected_red_pixels()
