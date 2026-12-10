@@ -51,13 +51,18 @@ The shortcut points at this clone, so it works for as long as the clone stays wh
 | `--model ID` | Claude model id. Also `ASEPRITE_STUDIO_MODEL`, and the picker in the window. | `claude-opus-5-5` |
 | `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`, and the picker. | `medium` |
 | `--max-spend DOLLARS` | The session's spending limit. Also `ASEPRITE_STUDIO_MAX_SPEND`, and the cost meter. | `5` |
-| `--fresh` | Start a new conversation instead of picking up the saved one. | off |
+| `--fresh` | Start a new conversation instead of picking up the last one. The others are kept, and so is the undo history. | off |
 | `--shortcut` | Put an Aseprite Studio shortcut on the desktop (Windows) and exit. | off |
 | `--browser` | Open in your default browser, not the app window. | off |
 | `--no-open` | Open nothing; print the link and serve until Ctrl+C. | off |
 
 `ASEPRITE_STUDIO_TOOLS=all` sends every tool definition with every request instead of
 loading most of them on demand; see [What it costs](#what-it-costs).
+
+`ASEPRITE_STUDIO_UNDO_MB` sets how much disk the undo history may use in the workspace,
+as a whole number of megabytes from 16 to 65536 (256 if unset). A value outside that
+range, or one that is not a whole number, stops the studio at start with a message that
+says so. See [Stop, undo, new chat](#stop-undo-new-chat).
 
 The studio reads the same variables as the server
 ([Configuration](../README.md#configuration)), so `ASEPRITE_MCP_WORKSPACE` chooses the
@@ -87,13 +92,16 @@ are refused, with a message box saying so.
 ### One studio per workspace
 
 A second studio started on a workspace that already has one open is refused, and the
-message names the one that is running. Two would overwrite each other's conversation.
+message names the one that is running. Two would overwrite each other's conversations and
+undo history.
 The check ends with the studio that made it, however it ends, so a crash never leaves
 a workspace locked. To run two at once, give the second a different workspace with
 `ASEPRITE_MCP_WORKSPACE`.
 
 If the workspace's `.studio` folder is a link to another folder, the studio stops and
-says so, because it would otherwise save the conversation wherever the link leads.
+says so, because it would otherwise save the conversations and undo history wherever the
+link leads. The same goes for the `.studio/conversations` and `.studio/undo` folders and
+what is inside them: a link where a folder or a file should be is not followed.
 That matters for a workspace you were sent or cloned: delete the link and start again.
 
 ## The window
@@ -195,7 +203,8 @@ nothing to sync: open the file in Aseprite and it is already there.
   [Frames and tags](#frames-and-tags).
 - **Undo** (or Ctrl+Z) takes back the last change, whether it was a stroke of yours or a
   whole turn of Claude's, and **Redo** (Ctrl+Shift+Z or Ctrl+Y) puts it back. As in any
-  editor, making a new change ends what can be redone.
+  editor, making a new change ends what can be redone. Both outlast the studio: closing it
+  and opening it again keeps the history (see [Stop, undo, new chat](#stop-undo-new-chat)).
 - Claude is told what you changed by hand at the start of its next turn, so it does not
   draw over a picture that has moved.
 - While Claude is drawing, the stage is read-only. Stop the turn to take over.
@@ -307,13 +316,18 @@ what you type before the key is saved is still there afterwards.
   layer on the stage, and the selected box if there is one, so "fix this arm" works:
   select the arm and ask.
 - **Review passes.** After a turn that drew on a sprite, the studio shows Claude the
-  frame it last drew, in colour, in value and as a silhouette, with its measurements,
-  and asks it to look again as a critic and fix what is wrong. The picker under the
+  frames it last drew (up to three, newest first), each in colour, in value, as a
+  silhouette and at the size a player sees it, with its measurements, and, for a frame up
+  to 64 by 64, its pixel map as text. It quotes your request and asks Claude to look
+  again as a critic: name up to three faults, most serious first, each with where it is,
+  and then fix those; if the drawing holds up, say so and stop. The picker under the
   message box sets how many times: once by default, up to three, or not at all. A
   further pass only happens if the last one drew again. There is no review after a turn
   that only exported, retimed or renamed, or when Claude ended by asking you a question.
-  Each pass is a further round, which can be several requests, so it costs more and
-  usually draws better.
+  A pass is at most 12 model steps, and it is its own step for Undo, so Undo takes back
+  the review and keeps the turn. Each pass is a further round, which can be several
+  requests, so it costs more and usually draws better. If what is left under the spending
+  limit is less than the last pass cost, the next pass is skipped and a notice says so.
 - **House style.** **Style** opens notes that Claude is given at the start of every
   conversation in the workspace: palette, outline, light, mood. Four presets are there
   to start from. The notes are kept in `studio-style.txt` beside your sprites, so they
@@ -325,18 +339,58 @@ what you type before the key is saved is still there afterwards.
 finish, and anything Claude asked for after it is not run.
 
 **Undo** puts back every file the last change touched and takes away the files it
-created, and **Redo** reverses that. Nothing is deleted: a file that is taken away is moved to a temporary folder,
-where it stays until your system clears its temporary files. Undo does not cover files written under a name the request did not spell out,
-which is how the multi-file exports name their frames. Those are always new files.
+created, and **Redo** reverses that. Nothing is deleted: a file that is taken away is
+kept, and Redo brings it back. Undo does not cover files written under a name the request
+did not spell out, which is how the multi-file exports name their frames. Those are
+always new files.
 
-**New chat** starts a fresh conversation. Files stay as they are.
+The history is kept in the workspace, in `.studio/undo`, so it survives closing the
+studio: open it again and Undo still takes back what you did last time. It is an index
+and one copy of each earlier state of a file, named by a hash of its contents, so a file
+that did not change between steps is kept once. It holds at most 200 steps and as much
+disk as `ASEPRITE_STUDIO_UNDO_MB` allows (256 megabytes unless you set it); past either,
+the oldest steps are dropped first. New chat and `--fresh` do not clear it, because the
+files are the same whichever conversation changed them. There is one history for the
+workspace, and the Undo and Redo buttons say when the step they would act on belongs to a
+different conversation than the open one.
+
+If a file was changed outside the studio since a step (in Aseprite, say), Undo asks
+before putting the older picture back. If you say yes, what is there now is kept and Redo
+brings it back; if you say no, nothing changes. A step the studio never finished, because
+it stopped part way through a turn, is treated the same way. An undo or redo that stopped
+part way (the studio closed, or a file could not be written) finishes on the next press
+without asking, unless a file now holds neither picture, in which case Undo asks as for
+any outside change. Files outside the workspace,
+which `ASEPRITE_MCP_ALLOW_ABSOLUTE` allows Claude to write, can be undone for the run
+only and are not remembered after the studio closes.
+
+If the undo folder cannot be trusted (an index that does not make sense, a copy that does
+not match its name, a link where a folder should be), or the workspace cannot be locked,
+the studio does not use it. It falls back to undo that lasts for the run, with its copies
+in a folder in your temporary folder (see below), says so in the window, and changes and
+deletes nothing in `.studio/undo`.
+
+**New chat** starts a new conversation and keeps the others. Files stay as they are.
+**Chats**, beside **New chat** above the conversation, lists the conversations in this workspace,
+newest first, with when each was last used, its estimated cost and its size. From there
+you can open one, rename it or delete it (after a confirmation), and a new chat is added
+to the list. The studio keeps at most 50, and refuses to start another until you delete
+one. Switching is refused while a turn is running. A conversation made by a studio before
+there were several is imported once, and its file is renamed
+`conversation.json.migrated`, or `.migrated.1` up to `.migrated.99` when that name is
+taken. If it cannot be renamed it stays where it is and is not imported again, and the
+window says so at each start until you delete it.
+
+Each conversation keeps its own record of which files it has seen. At the start of a turn
+Claude is told which of them changed since that conversation last worked on them (in
+another conversation, in Aseprite, or by an undo), naming up to 20, so it looks at them
+again before building on what it remembers.
 
 ### Closing and coming back
 
-The conversation is saved in the workspace, in `.studio/conversation.json`, after every
-round of a turn. Open the studio again and it is where you left it, and a crash costs at
-most the round that was in flight.
-
+Each conversation is saved in the workspace, in its own file in `.studio/conversations`,
+after every round of a turn. Open the studio again and the last one you used is where you
+left it, and a crash costs at most the round that was in flight.
 Claude picks up its side of the conversation only when the model, and the studio's own
 instructions and tool list, are exactly what they were. After you update the studio, or
 change the model (between runs or in the middle of one), the conversation is still
@@ -349,16 +403,20 @@ limit. Reaching it is now much less likely, but a very long conversation can sti
 too large to keep saving. The window says when that happens, and **New chat** starts a
 conversation that saves again. Your sprite files are not affected either way.
 
-The file is plain text in your workspace: it holds what was said and drawn, and never
-the API key. The undo history is not kept between runs.
+The files are plain text in your workspace: they hold what was said and drawn, and never
+the API key. The undo history is kept too (see above).
 
-Undo works from copies in a folder of the studio's own, named `aseprite_studio_` and
-some letters, in your temporary folder. When the studio closes, that folder is removed
-if nothing was undone or redone in the session. If something was, the folder is kept,
-with a `KEPT-README.txt` inside saying why: it may hold the only copy of a file that
-an undo took away. Delete the whole folder when you are sure you need nothing in it.
-A folder left by a studio that crashed is removed at the next start, unless it is one
-of those.
+The studio's instructions and tool list changed with the drawing guidance, so a
+conversation saved by an earlier build comes back as a transcript only, once. It is still
+shown and your files are as they were, but Claude starts fresh, and the window says so.
+
+When the undo history cannot be kept in the workspace, undo works from copies in a folder
+of the studio's own, named `aseprite_studio_` and some letters, in your temporary folder.
+When the studio closes, that folder is removed if nothing was undone or redone in the
+session. If something was, the folder is kept, with a `KEPT-README.txt` inside saying why:
+it may hold the only copy of a file that an undo took away. Delete the whole folder when
+you are sure you need nothing in it. A folder left by a studio that crashed is removed at
+the next start, unless it is one of those.
 
 The studio also remembers which sprite and frame were on the stage, in
 `.studio/opened.json`, and opens there next time.
@@ -371,8 +429,9 @@ adds nothing and there is no other charge.
 Four things keep that down:
 
 - **Most tools are loaded on demand.** The definitions of all 166 tools come to roughly
-  62 thousand tokens. The studio sends the 28 everyday ones, about 16 thousand tokens,
-  and lets Claude search for the rest when a request needs one. Every tool is still
+  62 thousand tokens. The studio sends the 31 everyday ones (these include `import_image`,
+  `quantize_palette` and `normalize_edge_runs`, which the drawing guidance names) and
+  lets Claude search for the rest when a request needs one. Every tool is still
   available.
 - **What is sent is cached.** The tool list and the conversation so far are paid in full
   once and read back at the cache rate on the requests after it, for as long as you keep
@@ -395,6 +454,10 @@ Four things keep that down:
   cut short, and after it the studio stops asking Claude for more until you raise it. The
 meter counts the cost of summarising, and prices `claude-haiku-5-5` at its higher rates
 for a request whose prompt is over 100 thousand tokens, which summarising is set to avoid.
+
+The Chats list also shows an estimate for each conversation, and the studio keeps the
+total of conversations you have deleted, so the figures still add up. They are estimates
+from the same price table.
 
 The limit is a guard in the app, worked out from a price table in the code, and it
 starts again when the studio does. Your Anthropic console is the record, and the monthly
@@ -470,12 +533,13 @@ Built and tested:
 - hand editing on the stage: drawing, shapes, shading, selections, layers, frames, the
   palette and animation tags;
 - reference images, review passes and house style notes;
-- conversations saved in the workspace and picked up on the next start;
+- several conversations saved in the workspace, and the last one picked up on the next
+  start;
 - key entry, checked with Anthropic when saved and stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
 - all 166 tools, called through the same validation an MCP client goes through, so an
   unknown argument or a wrong type is refused by name and never run;
-- undo and redo for a turn or a stroke;
+- undo and redo for a turn or a stroke, kept across runs;
 - on-demand tool loading, caching, token counting and the spending limit;
 - summarising of long conversations, so the cost of a request stops growing.
 
@@ -486,12 +550,12 @@ Not built yet:
   (`scripts/build_studio.py`, described in [DEVELOPMENT.md](DEVELOPMENT.md)), but none
   is published yet, and one built that way is unsigned, so Windows warns before
   running it.
-- **Undo across runs.** The undo history ends when the studio closes. The sprite files
-  and the conversation stay.
 - **The rest of an editor.** Editing a tile's pixels in place, resizing a tilemap's grid
   (and a grid that does not start at the canvas's top left corner), and a magic-wand
   selection.
-- **More than one conversation at once.** One studio, one conversation, one person.
+- **More than one conversation running at once.** You can keep many and switch between
+  them, but one is open at a time and only one turn runs at a time, in one studio, for one
+  person. The undo history is one per workspace.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are
 covered by tests that replay scripted model responses, and the whole path, hand editing
@@ -524,6 +588,32 @@ window or a browser:
 With `--browser` the same page runs in your everyday browser, where extensions can see
 it and the browser may offer to save the key as a password. Decline that. The app window
 has neither problem.
+
+What the studio keeps in the workspace, under `.studio`:
+
+- `.studio/conversations` holds each conversation as a plain-text file: your messages,
+  Claude's replies, every tool call with its arguments and result, and the pictures it
+  rendered. It never holds the API key (a key pasted into a message is refused before
+  anything is saved).
+- `.studio/undo` holds an index and a copy of each earlier state of the files the studio
+  changed. Anything you could see in a sprite, an export or another file Claude wrote is
+  in there as it was, including a file you later deleted or replaced. The workspace
+  therefore keeps copies of earlier pictures and of whole transcripts: if you share or
+  publish the workspace folder, share it without `.studio` unless you mean to include
+  them. Delete `.studio/undo` (with the studio closed) to forget the history.
+
+These files are read as untrusted input, because a workspace can come from someone else:
+an index that is too large, names a path outside the workspace, or points at a copy that
+does not match its name is not used, and a link where a folder or file should be is not
+followed. A copy is checked against its hash before it is restored.
+
+What the studio logs. Each turn writes one line to the studio's log (the terminal, or
+`studio.log` when started from an icon) with the names of the tools it called and how
+many times, and the words Claude searched the tool list for, each cut to 80 characters
+and at most 20 a turn. It never writes arguments, results, your messages or its replies.
+The search words are chosen by Claude, so they can echo your request ("a rusty sword
+icon"); the log is a file on your machine, kept to about a megabyte, but treat it as
+something that can show what you worked on if you send it to anyone.
 
 The tools keep their own sandbox: paths are resolved inside the workspace, and creating a
 file never replaces an existing one unless the call says `overwrite`. See

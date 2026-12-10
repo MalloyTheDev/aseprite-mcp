@@ -304,7 +304,37 @@ uv run --locked pytest tests/test_studio.py tests/test_studio_demo.py -q
 
 Both files are in the pure tier: Claude is scripted, the keychain is a dict and there is
 no display, so they need no Aseprite, key or network. Add the file for a new studio test
-module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py).
+module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py), or mark its tests
+`pure`, as the three below do.
+
+Three more files cover the studio's workspace state and its prompt, each marked pure for
+the whole module, each with a workspace of its own under a temporary folder and no
+Aseprite or network:
+
+- [`test_studio_history.py`](../tests/test_studio_history.py): the undo history kept in
+  `.studio/undo`. It closes and reopens the history and undoes across the gap, checks that
+  a file changed outside the studio, a vanished file and a step that never ended are
+  confirmed before an undo or redo, that the 200 step cap and the
+  `ASEPRITE_STUDIO_UNDO_MB` budget drop the oldest first, and that an index naming a path
+  outside the workspace, a blob that does not match its name, a missing blob, a link or a
+  malformed, deeply nested or oversized index is refused, as is any other spelling of
+  `.studio`, a link swapped in after load and a hard link, with nothing deleted or created
+  and the temporary-folder history used instead. It also covers an interrupted undo or redo
+  finishing on the next press.
+- [`test_studio_conversations.py`](../tests/test_studio_conversations.py): several
+  conversations in one workspace: importing the old `conversation.json` once and
+  surviving a crash part way, rebuilding a damaged index, the cap of 50, new chat, switching
+  and getting identical messages back, refusing a switch while a turn runs, refusing an
+  id the store did not make, the line naming files changed since a conversation saw them
+  (at most 20), per-conversation spend, and the routes.
+- [`test_studio_prompt.py`](../tests/test_studio_prompt.py): what the model is told. It
+  pins the MCP server's instructions byte for byte across the split that lets the studio
+  swap one bullet, that the studio's prompt recommends nothing it lacks, that every tool
+  the prompt names is loaded or a deliberate exception, a size budget for the prompt and
+  the loaded definitions, that the prompt is identical on every request of a run, and the
+  review pass (frames and maps, its own undo step, its step cap, the skip when there is no
+  room, and the per-turn log line that carries tool names, counts and search words but no
+  arguments).
 
 [`test_studio_js.py`](../tests/test_studio_js.py) runs the page's own JavaScript, so a test
 can call a real function from `studio.js` and watch what it does. It loads the whole script

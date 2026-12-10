@@ -680,3 +680,184 @@ return { made: made >= 0, read: after.slice(0, made).includes("/api/pixels"), th
 
     assert seen["made"] and seen["read"]                 # it read the pixels, then asked for the tile
     assert "/api/state" in seen["then"] and "/api/sprite" in seen["then"]
+
+
+# ---- a paste on a replaced selection, undo and the chat list ---------------------------
+
+
+def test_a_paste_asked_on_a_selection_that_was_then_replaced_is_dropped(tmp_path):
+    seen = _run(_LAYER + """
+gate = T.deferred();
+sel.clip = { rows: [["#0000ffff"]], mask: null, x: 9, y: 9 };
+const turning = turnSelection("h");          // holds the line on its read
+await T.settle();
+const pasting = pasteSelection();            // asked on A = (2, 2, 2, 2)
+const b = { x: 10, y: 10, w: 3, h: 3 };
+sel.rect = b;                                // the person draws selection B
+gate.go();
+await Promise.all([turning, pasting]); await T.settle();
+const dropped = { picture: picture(), keptB: sel.rect === b, writes: writes() };
+stage();
+sel.rect = null;
+await pasteSelection(); await T.settle();    // asked with no selection: still lands
+return { dropped, none: { picture: picture(), rect: sel.rect } };
+""", tmp_path)
+
+    # Only the flip wrote: nothing blue anywhere, and B is still the selection.
+    assert seen["dropped"] == {"picture": {"3,2": "#ff0000ff", "2,3": "#00ff00ff"},
+                               "keptB": True, "writes": 1}
+    # With no selection the paste goes where the copy came from, and selects what it put down.
+    assert seen["none"]["picture"]["9,9"] == "#0000ffff"
+    assert seen["none"]["rect"] == {"x": 9, "y": 9, "w": 1, "h": 1}
+
+
+# What the page reads on every refresh, answered so nothing crashes, and DOM nodes that
+# remember what was put in them (the harness's stubs forget a list's rows).
+_PAGE_STATE = """
+T.route("/api/state", () => ({ status: 503, body: { error: "not in this scenario" } }));
+T.route("/api/sprites", () => ({ status: 200, body: { files: [] } }));
+T.route("/api/transcript", () => ({ status: 200, body: { events: [] } }));
+const made = [];
+document.createElement = (tag) => {
+  const node = { tag, children: [], className: "", textContent: "", disabled: false, type: "",
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; } };
+  made.push(node);
+  return node;
+};
+const posts = () => T.requests.filter((r) => r.method === "POST").map((r) => [r.path, r.body]);
+const asked = [];
+let answer = true;
+window.confirm = (text) => { asked.push(text); return answer; };
+"""
+
+
+def test_undo_of_a_file_changed_outside_asks_first_and_only_a_yes_resends_with_force(tmp_path):
+    seen = _run(_PAGE_STATE + """
+T.route("/api/undo", (q) => {
+  if (!q.body.force) return { status: 409, body: { outside: true, files: ["a.aseprite"],
+    error: "a.aseprite was changed outside the studio since this step." } };
+  return { status: 200, body: { restored: ["a.aseprite"], removed: [] } };
+});
+answer = false;
+await undo(); await T.settle();
+const declined = { posts: posts().filter(([p]) => p === "/api/undo"), asked: asked.slice() };
+T.requests.length = 0; asked.length = 0;
+answer = true;
+await undo(); await T.settle();
+const accepted = { posts: posts().filter(([p]) => p === "/api/undo"), asked: asked.length };
+// A plain refusal (not `outside`) is not asked about: it is shown as before.
+T.route("/api/redo", () => ({ status: 409, body: { error: "a turn is running" } }));
+asked.length = 0; T.requests.length = 0;
+await redo(); await T.settle();
+return { declined, accepted, plainAsked: asked.length,
+         redoPosts: posts().filter(([p]) => p === "/api/redo").length };
+""", tmp_path)
+
+    # Declined: one request, no force, and the person was shown the server's words.
+    assert seen["declined"]["posts"] == [["/api/undo", {}]]
+    assert len(seen["declined"]["asked"]) == 1
+    assert "changed outside the studio" in seen["declined"]["asked"][0]
+    # Accepted: the same request again, now with force.
+    assert seen["accepted"] == {"posts": [["/api/undo", {}], ["/api/undo", {"force": True}]], "asked": 1}
+    assert seen["plainAsked"] == 0 and seen["redoPosts"] == 1
+
+
+def test_the_undo_and_redo_buttons_say_whose_step_they_act_on_and_the_page_note_says_why(tmp_path):
+    seen = _run(_PAGE_STATE + """
+const state = { conversation: { id: "c-aaaaaaaaaaaa", note: null }, undo_note: null };
+const own = stepTitle("Undo", { label: "Claude: draw a sword", conversation: "c-aaaaaaaaaaaa" },
+                      state, "default");
+const other = stepTitle("Undo", { label: "You: fill", conversation: "c-bbbbbbbbbbbb" }, state, "default");
+const none = stepTitle("Redo", null, state, "default");
+showPageNote(state);
+const quiet = { hidden: $("pagenote").hidden, text: $("pagenote").textContent };
+showPageNote({ undo_note: "The undo history kept in this workspace was not used (<b>x</b>).",
+               conversation: { note: "conversation.json could not be read." } });
+const said = { hidden: $("pagenote").hidden, text: $("pagenote").textContent };
+return { own, other, none, quiet, said };
+""", tmp_path)
+
+    assert seen["own"] == "Undo: Claude: draw a sword"
+    assert seen["other"] == "Undo: You: fill (in another conversation)"
+    assert seen["none"] == "default"
+    assert seen["quiet"] == {"hidden": True, "text": ""}
+    # Both notes, as text: the markup in one is shown, never built.
+    assert seen["said"]["hidden"] is False
+    assert "<b>x</b>" in seen["said"]["text"]
+    assert "conversation.json could not be read." in seen["said"]["text"]
+
+
+def test_the_chat_list_is_text_deletes_only_after_a_yes_and_every_change_waits_in_line(tmp_path):
+    seen = _run(_PAGE_STATE + """
+const listed = { active: "c-aaaaaaaaaaaa", most: 50, retired: { cost: 0.5, requests: 3, rough: false },
+  conversations: [
+    { id: "c-aaaaaaaaaaaa", title: "Sword", updated: 1, usage: { cost: 0.12, requests: 2 }, bytes: 2048 },
+    { id: "c-bbbbbbbbbbbb", title: "<img src=x onerror=alert(1)>", updated: 2,
+      usage: { cost: 0, requests: 0 }, bytes: 900 },
+  ] };
+T.route("/api/conversation/", () => ({ status: 200, body: Object.assign({}, listed,
+  { restored: "all", model: "claude-opus-5-5", adopted: false }) }));
+const rows = [];
+$("chatlist").replaceChildren = (...items) => { rows.length = 0; rows.push(...items); };
+$("chatlist").append = (...items) => { rows.push(...items); };
+let closed = 0;
+$("chatsdlg").close = () => { closed++; };
+showConversations(listed);
+const texts = rows.map((row) => row.children.filter((c) => c.tag !== "span").map((c) => c.textContent));
+const buttons = (row) => row.children.find((c) => c.tag === "span").children;
+const openNow = buttons(rows[0])[0];
+answer = false; buttons(rows[1])[2].onclick(); await T.settle();       // Delete, declined
+const afterNo = posts().length;
+answer = true; buttons(rows[1])[2].onclick(); await T.settle();        // Delete, accepted
+const afterYes = posts().slice();
+T.requests.length = 0;
+const gate = T.deferred();
+const held = queued(() => gate.promise);                               // a write still in the line
+buttons(rows[1])[0].onclick(); await T.settle();                       // Open
+const whileHeld = posts().length;
+gate.go(); await held; await T.settle();
+return { texts, openNowDisabled: openNow.disabled, openNowText: openNow.textContent,
+  note: $("chatnote").textContent, afterNo, afterYes, whileHeld, afterHeld: posts(),
+  dialogClosed: closed, transcriptFetched: T.requests.some((r) => r.path === "/api/transcript"),
+  imgBuilt: made.some((n) => n.tag === "img") };
+""", tmp_path)
+
+    # Titles are shown as text: the markup in one is a string, and no img node was made.
+    assert [row[0] for row in seen["texts"]] == ["Sword", "<img src=x onerror=alert(1)>"]
+    assert seen["texts"][0][1].endswith("about $0.12 (estimate), 2 KB")
+    assert seen["texts"][1][1].endswith("about $0.00 (estimate), 1 KB")
+    assert seen["imgBuilt"] is False
+    assert seen["openNowDisabled"] is True and seen["openNowText"] == "Open now"
+    assert seen["note"] == ("2 of 50 conversations kept in this workspace. Costs are estimates. "
+                            "Deleted conversations: about $0.50.")
+    # Delete: nothing sent on a no, one request on a yes.
+    assert seen["afterNo"] == 0
+    assert seen["afterYes"] == [["/api/conversation/delete", {"id": "c-bbbbbbbbbbbb"}]]
+    # Open waits behind the write already in the line, then goes, reloads the transcript
+    # and closes the dialog.
+    assert seen["whileHeld"] == 0
+    assert seen["afterHeld"] == [["/api/conversation/open", {"id": "c-bbbbbbbbbbbb"}]]
+    assert seen["transcriptFetched"] is True and seen["dialogClosed"] == 1
+
+
+def test_new_chat_waits_behind_a_write_in_the_line_and_a_refusal_does_not_reload(tmp_path):
+    seen = _run(_PAGE_STATE + """
+T.route("/api/reset", () => ({ status: 200, body: { ok: true } }));
+const gate = T.deferred();
+const held = queued(() => gate.promise);
+const clicked = $("reset").onclick(); await T.settle();
+const whileHeld = posts().length;
+gate.go(); await held; await clicked; await T.settle();
+const after = posts().map(([p]) => p);
+const reloaded = T.requests.some((r) => r.path === "/api/transcript");
+T.route("/api/reset", () => ({ status: 400, body: { error:
+  "There are 50 conversations, which is the most the studio keeps. Delete one first." } }));
+T.requests.length = 0;
+await $("reset").onclick(); await T.settle();
+return { whileHeld, after, reloaded, refusedReloaded: T.requests.some((r) => r.path === "/api/transcript") };
+""", tmp_path)
+
+    assert seen["whileHeld"] == 0                    # held behind the write in the line
+    assert seen["after"] == ["/api/reset"] and seen["reloaded"] is True
+    assert seen["refusedReloaded"] is False          # at the cap: said, and nothing reloaded

@@ -95,9 +95,11 @@
       <button class="tab" data-pane="inspect">Inspect</button>
       <span class="grow"></span>
       <button id="styleopen" class="btn quiet" title="Notes Claude follows for every drawing in this workspace">Style</button>
-      <button id="reset" class="btn quiet" title="Start a new conversation. Files stay as they are.">New chat</button>
+      <button id="chats" class="btn quiet" title="The conversations kept in this workspace: switch, rename or delete">Chats</button>
+      <button id="reset" class="btn quiet" title="Start a new conversation. The others are kept, and files stay as they are.">New chat</button>
     </div>
     <div id="talk" class="pane">
+      <p id="pagenote" class="msg note" role="status" hidden></p>
       <div id="log" aria-live="polite"></div>
       <div id="keybox" hidden>
         <p>Add your Anthropic API key to start. Anthropic bills you for what the studio uses.</p>
@@ -232,6 +234,15 @@
     <div class="rowwrap" id="presets"></div>
     <label><textarea id="styletext" class="field" rows="8" maxlength="4000" spellcheck="false"></textarea></label>
     <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Save style</button></div>
+  </form>
+</dialog>
+
+<dialog id="chatsdlg">
+  <form method="dialog">
+    <h2>Conversations</h2>
+    <p id="chatnote"></p>
+    <div id="chatlist"></div>
+    <div class="end"><button class="btn cancel" type="button">Close</button></div>
   </form>
 </dialog>
 

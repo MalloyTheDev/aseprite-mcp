@@ -698,3 +698,84 @@ def test_a_tile_made_from_a_selection_is_one_undo_step_in_the_file(live, made):
     live.post("/api/undo", {})
     layers = live.get(f"/api/sprite?file={name}")["layers"]
     assert next(layer for layer in layers if layer["name"] == "tiles")["tileCount"] == 2
+
+
+# --- the undo history kept in the workspace --------------------------------------------
+
+
+@contextlib.contextmanager
+def _studio_on(demo, workspace: Path):
+    """One run of the studio on `workspace` with the history kept there, as a start does."""
+    from aseprite_mcp.studio.history import DurableCheckpoints
+
+    session = Session(lambda: demo.ScriptedClaude([]), review_passes=0,
+                      checkpoints=DurableCheckpoints.open(workspace))
+    server = make_server(session, keys=demo.NoKeychain(), check_key=lambda _key: keys.KEY_OK)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield Page(server)
+    finally:
+        session.stop()
+        server.shutdown()
+        server.server_close()
+        thread.join(30)
+
+
+@pytest.fixture
+def own_workspace(tmp_path, monkeypatch):
+    """A workspace of this test's own, so its `.studio/undo` is nobody else's."""
+    workspace = tmp_path / "ws"
+    (workspace / ".studio").mkdir(parents=True)
+    monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(workspace))
+    return workspace.resolve()
+
+
+def test_undo_and_redo_work_after_the_studio_is_closed_and_opened_again(demo, own_workspace):
+    name = "kept.aseprite"
+    with _studio_on(demo, own_workspace) as page:
+        page.post("/api/sprite/new", {"name": name, "width": SIZE, "height": SIZE})
+        page.stroke(name, 5, 6, RED)
+
+    with _studio_on(demo, own_workspace) as page:
+        state = page.get("/api/state")
+        assert state["can_undo"] and state["undo_kept"] and state["undo_note"] is None
+        page.post("/api/undo", {})
+        assert page.pixel(name, 5, 6) == "#00000000"
+
+    with _studio_on(demo, own_workspace) as page:
+        assert page.get("/api/state")["can_redo"]
+        page.post("/api/redo", {})
+        assert page.pixel(name, 5, 6) == RED + "ff"
+        page.post("/api/undo", {})
+        page.stroke(name, 1, 1, BLUE)
+        assert page.get("/api/state")["can_redo"] is False, "a new write ends the redo list"
+
+    with _studio_on(demo, own_workspace) as page:
+        assert page.get("/api/state")["can_redo"] is False
+
+
+def test_a_sprite_changed_outside_the_studio_is_undone_only_when_confirmed(demo, own_workspace):
+    from aseprite_mcp.studio import toolbox
+
+    name = "outside.aseprite"
+    with _studio_on(demo, own_workspace) as page:
+        page.post("/api/sprite/new", {"name": name, "width": SIZE, "height": SIZE})
+        page.stroke(name, 5, 6, RED)
+
+    # Another program (here the tool itself, not through the studio) edits the sprite.
+    outside = toolbox.call("draw_pixels", {"filename": name, "color": BLUE,
+                                            "pixels": [{"x": 2, "y": 2}]})
+    assert not outside.is_error
+
+    with _studio_on(demo, own_workspace) as page:
+        code, said = page.refused("/api/undo", {})
+        assert code == 409 and "changed outside the studio since this step" in said
+        assert page.pixel(name, 2, 2) == BLUE + "ff", "nothing moved"
+
+        page.post("/api/undo", {"force": True})
+        assert page.pixel(name, 5, 6) == "#00000000" and page.pixel(name, 2, 2) == "#00000000"
+
+        page.post("/api/redo", {})
+        assert page.pixel(name, 2, 2) == BLUE + "ff", "the outside edit is recoverable"
+        assert page.pixel(name, 5, 6) == RED + "ff"

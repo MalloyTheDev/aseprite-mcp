@@ -22,10 +22,14 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import secrets
+import stat
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+import time
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..tools.common import resolve_path
@@ -37,6 +41,23 @@ VERSION = 1
 # Past this the file is not written: a conversation that large is mostly rendered
 # previews, and rewriting it every round would cost more than it protects.
 MAX_BYTES = 64_000_000
+# A conversation's id, made by the studio. Checked on every route and every read, and
+# the only thing a conversation's file name is ever built from.
+CONVERSATION_ID = re.compile(r"c-[0-9a-f]{12}")
+
+
+def read_json(raw: bytes | str) -> Any:
+    """Parse JSON read from the workspace. Raises ValueError for anything malformed.
+
+    A workspace can come from someone else, and `json.loads` raises RecursionError, not
+    ValueError, on a document nested deeper than the interpreter's stack (200 KB of
+    brackets is enough). That would end the start-up instead of being refused like any
+    other damaged file, so it is turned into the error every caller already handles.
+    """
+    try:
+        return json.loads(raw)
+    except RecursionError:
+        raise ValueError("the JSON is nested too deeply") from None
 
 
 def plain(value: Any) -> Any:
@@ -109,7 +130,7 @@ class ConversationFile:
     def load(self) -> dict[str, Any] | None:
         """The saved conversation, or None when there is none worth restoring."""
         try:
-            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            saved = read_json(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         if not isinstance(saved, dict) or saved.get("version") != VERSION:
@@ -121,6 +142,409 @@ class ConversationFile:
     def forget(self) -> None:
         with contextlib.suppress(OSError):
             self.path.unlink()
+
+
+# -- several conversations ----------------------------------------------------------------
+
+CONVERSATIONS = "conversations"
+CONVERSATIONS_INDEX = "index.json"
+FILE_VERSION = 2
+INDEX_VERSION = 1
+MAX_CONVERSATIONS = 50
+MAX_TITLE = 120
+# What a conversation remembers about the files it worked on, at most.
+MAX_KNOWN_FILES = 500
+MIGRATED = NAME + ".migrated"
+_SHA = re.compile(r"[0-9a-f]{64}")
+_CHUNK = 1 << 20
+# An index larger than this is not one the studio wrote; it is rebuilt from the files.
+_MAX_INDEX_BYTES = 4_000_000
+
+
+class ConversationsRefused(Exception):
+    """The conversations folder will not be used. The message says what to do."""
+
+
+def new_conversation_id() -> str:
+    return "c-" + secrets.token_hex(6)
+
+
+def file_hash(path: Path) -> str | None:
+    """The SHA-256 of what `path` holds, or None when it is not a file. Raises OSError."""
+    if not path.is_file():
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def plain_file(path: Path) -> os.stat_result | None:
+    """`path`'s status if it is a regular file known by this one name, else None."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(status.st_mode) or locks.is_link(path) or status.st_nlink != 1:
+        return None
+    return status
+
+
+def plain_folder(path: Path) -> bool:
+    """Whether `path` is a real folder: not a link, not a junction, not a file."""
+    try:
+        status = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(status.st_mode) and not locks.is_link(path)
+
+
+def workspace_file(rel: Any, workspace: Path) -> Path | None:
+    """Where `rel` is, if it is a plain relative path (forward slashes, no `..`, not in
+    .studio) that resolves inside `workspace`; otherwise None. For paths read from a
+    file in the workspace, which may have come from someone else."""
+    if not isinstance(rel, str) or not rel or len(rel) > 260 or "\x00" in rel or "\\" in rel:
+        return None
+    if PurePosixPath(rel).is_absolute() or PureWindowsPath(rel).is_absolute() \
+            or PureWindowsPath(rel).drive or rel.startswith("/"):
+        return None
+    parts = PurePosixPath(rel).parts
+    if ".." in parts or "." in parts or not parts:
+        return None
+    try:
+        path = resolve_path(rel)
+    except Exception:
+        return None
+    return path if relative_name(path, workspace) is not None else None
+
+
+def inside(path: Path, folder: Path) -> bool:
+    """Whether `path` is `folder` or under it, both resolved, compared the way the file
+    system compares names (without regard to case on Windows). A string test on the
+    unresolved parts would let `.STUDIO`, `.studio.` or a short 8.3 name past it."""
+    try:
+        child = os.path.normcase(str(Path(path).resolve()))
+        parent = os.path.normcase(str(Path(folder).resolve()))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def relative_name(path: Path, workspace: Path) -> str | None:
+    """`path` as a workspace-relative name with forward slashes, or None when it is
+    outside the workspace or inside the studio's own folder."""
+    workspace = Path(workspace).resolve()
+    if not inside(path, workspace) or inside(path, workspace / FOLDER):
+        return None
+    try:
+        resolved = Path(path).resolve()
+        rel = resolved.relative_to(workspace).as_posix()
+    except (OSError, ValueError):
+        # Inside by the file system's comparison, but spelled with another case.
+        resolved_text = str(Path(path).resolve())
+        rel = PureWindowsPath(resolved_text[len(str(workspace)):].lstrip(os.sep)).as_posix()
+    return rel or None
+
+
+def _summary(usage: Any) -> dict[str, Any]:
+    """The part of a usage record the list shows: an estimate of cost, and requests."""
+    usage = usage if isinstance(usage, dict) else {}
+    cost = usage.get("cost")
+    requests = usage.get("requests")
+    return {"cost": float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool)
+            and cost >= 0 else 0.0,
+            "requests": requests if isinstance(requests, int) and not isinstance(requests, bool)
+            and requests >= 0 else 0,
+            "rough": bool(usage.get("rough"))}
+
+
+class Conversations:
+    """The conversations kept in `.studio/conversations`, one file each, and which is open.
+
+    The files are the truth. `index.json` beside them is a cache of what the list shows,
+    plus the active id and the spend of deleted conversations (`retired`); a missing or
+    corrupt index is rebuilt by reading the files, and only `retired` is lost then. Ids
+    are made here, checked against `CONVERSATION_ID` wherever one arrives, and a file
+    name is only ever built from a checked id.
+    """
+
+    def __init__(self, studio: Path) -> None:
+        self.studio = Path(studio)
+        self.folder = self.studio / CONVERSATIONS
+        self.legacy = self.studio / NAME
+        self._index = self.folder / CONVERSATIONS_INDEX
+        self.active: str | None = None
+        self.retired: dict[str, Any] = _summary(None)
+        # Whether conversation.json from before was brought in, so it never is twice.
+        self.imported = False
+        self._entries: dict[str, dict[str, Any]] = {}
+
+    # -- starting -----------------------------------------------------------------------
+
+    def start(self) -> str | None:
+        """Make the folder, bring in a conversation.json from before, and read the index.
+
+        Returns a sentence for the page when something was left alone. Raises
+        ConversationsRefused when the folder is a link.
+        """
+        if os.path.lexists(self.folder) and not plain_folder(self.folder):
+            raise ConversationsRefused(
+                f"The {FOLDER}/{CONVERSATIONS} folder in this workspace is a link or not a "
+                f"folder, so the studio will not read or write through it: {self.folder}. "
+                "Delete the link (not what it points to) and start the studio again.")
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self._read_index()
+        return self._migrate()
+
+    def _migrate(self) -> str | None:
+        """conversation.json, from a studio before several conversations, as one of them.
+
+        Safe at any point of a crash: the old file is renamed only after its copy and
+        the index are written. The index records that the import happened (`imported`),
+        so deleting every conversation later does not bring it in again; if the index
+        was lost, a copy marked `migrated` says the same. An import happens only while
+        no conversation exists.
+        """
+        if not os.path.lexists(self.legacy):
+            return None
+        existing = self.ids()
+        if not self.imported and any((self.load(ident) or {}).get("migrated") for ident in existing):
+            self.imported = True
+            self._write_index()
+        if self.imported:
+            return self._retire_legacy()
+        if existing:
+            return None
+        status = plain_file(self.legacy)
+        if status is None or status.st_size > MAX_BYTES:
+            return (f"{NAME} from an earlier version is not an ordinary file of a size the "
+                    "studio reads, so it was left where it is and not brought in.")
+        old = ConversationFile(self.legacy).load()
+        if old is None:
+            return (f"{NAME} from an earlier version could not be read, so it was left where "
+                    "it is and the studio started a new conversation.")
+        ident = new_conversation_id()
+        now = time.time()
+        record = {"title": _title_of(old.get("events")), "created": now, "updated": now,
+                  "model": None, "effort": None, "usage": None, "files": {},
+                  "fingerprint": old.get("fingerprint"), "style": old.get("style"),
+                  "messages": old["messages"], "events": old["events"], "migrated": True}
+        self.imported = True
+        if not self.save(ident, record):
+            self.imported = False
+            return f"{NAME} from an earlier version could not be copied, so it was left where it is."
+        self.active = ident
+        self._write_index()
+        return self._retire_legacy()
+
+    def _retire_legacy(self) -> str | None:
+        """Rename the brought-in conversation.json out of the way, never over anything:
+        to conversation.json.migrated, or .migrated.1 to .migrated.99 when that is taken.
+        One that cannot be renamed stays where it is, is never brought in again, and is
+        mentioned at each start until it is gone."""
+        for n in range(100):
+            target = self.studio / (MIGRATED if n == 0 else f"{MIGRATED}.{n}")
+            if os.path.lexists(target):
+                continue
+            try:
+                os.rename(self.legacy, target)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                return (f"{NAME} was brought in but could not be renamed ({exc}). It will not "
+                        "be brought in again; delete it once you no longer need it.")
+            return None
+        return (f"{NAME} was brought in, but every name it could be renamed to is taken, so it "
+                "was left where it is. It will not be brought in again; delete it once you no "
+                "longer need it.")
+
+    # -- the files ----------------------------------------------------------------------
+
+    def _path(self, ident: Any) -> Path:
+        if not isinstance(ident, str) or not CONVERSATION_ID.fullmatch(ident):
+            raise ValueError("That is not a conversation id.")
+        return self.folder / f"{ident}.json"
+
+    def ids(self) -> list[str]:
+        """The conversations on disk, by their files."""
+        found = []
+        with contextlib.suppress(OSError), os.scandir(self.folder) as entries:
+            for entry in entries:
+                ident = entry.name[:-5] if entry.name.endswith(".json") else ""
+                if CONVERSATION_ID.fullmatch(ident) and plain_file(Path(entry.path)) is not None:
+                    found.append(ident)
+        return sorted(found)
+
+    def load(self, ident: Any) -> dict[str, Any] | None:
+        """A conversation as saved, or None when it is missing or not one to trust."""
+        path = self._path(ident)
+        status = plain_file(path)
+        if status is None or status.st_size > MAX_BYTES:
+            return None
+        try:
+            saved = read_json(path.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(saved, dict) or saved.get("version") != FILE_VERSION or saved.get("id") != ident:
+            return None
+        if not isinstance(saved.get("messages"), list) or not isinstance(saved.get("events"), list):
+            return None
+        title = saved.get("title")
+        saved["title"] = title[:MAX_TITLE] if isinstance(title, str) else ""
+        for key in ("model", "effort"):
+            if not isinstance(saved.get(key), str) or len(saved[key]) > 80:
+                saved[key] = None
+        files = saved.get("files")
+        saved["files"] = {rel: sha for rel, sha in (files.items() if isinstance(files, dict) else [])
+                          if isinstance(rel, str) and isinstance(sha, str) and _SHA.fullmatch(sha)
+                          }
+        if len(saved["files"]) > MAX_KNOWN_FILES:
+            saved["files"] = dict(list(saved["files"].items())[-MAX_KNOWN_FILES:])
+        saved["usage"] = saved.get("usage") if isinstance(saved.get("usage"), dict) else None
+        saved["bytes"] = status.st_size
+        return saved
+
+    def save(self, ident: str, record: dict[str, Any]) -> bool:
+        """Write one conversation and its line in the index. Never raises."""
+        try:
+            path = self._path(ident)
+            packed = json.dumps({**{key: plain(value) for key, value in record.items()},
+                                 "version": FILE_VERSION, "id": ident}).encode("utf-8")
+            if len(packed) > MAX_BYTES:
+                print("aseprite-studio: the conversation is too large to keep saving", file=sys.stderr)
+                return False
+            _replace_with(path, packed)
+            self._entries[ident] = self._entry(record, len(packed))
+            self._write_index()
+            return True
+        except Exception as exc:
+            print(f"aseprite-studio: the conversation was not saved ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+            return False
+
+    @staticmethod
+    def _entry(record: dict[str, Any], size: int) -> dict[str, Any]:
+        def number(value: Any) -> float:
+            return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+        title = record.get("title")
+        return {"title": title[:MAX_TITLE] if isinstance(title, str) else "",
+                "created": number(record.get("created")), "updated": number(record.get("updated")),
+                "model": record.get("model") if isinstance(record.get("model"), str) else None,
+                "usage": _summary(record.get("usage")), "bytes": size}
+
+    # -- the index ----------------------------------------------------------------------
+
+    def _read_index(self) -> None:
+        on_disk = set(self.ids())
+        saved: Any = None
+        status = plain_file(self._index)
+        if status is not None and status.st_size <= _MAX_INDEX_BYTES:
+            with contextlib.suppress(OSError, ValueError):
+                saved = read_json(self._index.read_bytes().decode("utf-8"))
+        entries = saved.get("conversations") if isinstance(saved, dict) else None
+        if (isinstance(saved, dict) and saved.get("version") == INDEX_VERSION
+                and isinstance(entries, dict) and set(entries) == on_disk):
+            self._entries = {}
+            for ident in on_disk:
+                entry = entries[ident] if isinstance(entries[ident], dict) else {}
+                size = entry.get("bytes")
+                self._entries[ident] = self._entry(entry, size if isinstance(size, int)
+                                                   and not isinstance(size, bool) else 0)
+            self.retired = _summary(saved.get("retired"))
+            self.imported = saved.get("imported") is True
+            active = saved.get("active")
+        else:
+            # Missing, damaged or out of step with the files: read the files instead.
+            retired = saved.get("retired") if isinstance(saved, dict) else None
+            self.retired = _summary(retired)
+            self.imported = isinstance(saved, dict) and saved.get("imported") is True
+            self._entries = {}
+            for ident in on_disk:
+                found = self.load(ident)
+                if found is not None:
+                    self._entries[ident] = self._entry(found, found["bytes"])
+            active = saved.get("active") if isinstance(saved, dict) else None
+        if not (isinstance(active, str) and active in self._entries):
+            active = max(self._entries, key=lambda ident: self._entries[ident]["updated"], default=None)
+        self.active = active
+        with contextlib.suppress(OSError):
+            self._write_index()
+
+    def _write_index(self) -> None:
+        _replace_with(self._index, json.dumps({
+            "version": INDEX_VERSION, "conversations": self._entries,
+            "retired": self.retired, "active": self.active,
+            "imported": self.imported}).encode("utf-8"))
+
+    def listing(self) -> dict[str, Any]:
+        """What the page's list shows, newest first."""
+        order = sorted(self._entries, key=lambda ident: self._entries[ident]["updated"], reverse=True)
+        return {"active": self.active, "retired": dict(self.retired), "most": MAX_CONVERSATIONS,
+                "conversations": [{"id": ident, **self._entries[ident]} for ident in order]}
+
+    # -- changes ------------------------------------------------------------------------
+
+    def create(self, model: str | None, effort: str | None) -> str:
+        """A new, empty conversation, made the active one. Raises ValueError at the cap."""
+        if len(self._entries) >= MAX_CONVERSATIONS:
+            raise ValueError(f"There are {MAX_CONVERSATIONS} conversations, which is the most "
+                             "the studio keeps. Delete one you no longer need first.")
+        ident = new_conversation_id()
+        now = time.time()
+        record = {"title": "", "created": now, "updated": now, "model": model, "effort": effort,
+                  "usage": None, "files": {}, "fingerprint": None, "style": None,
+                  "messages": [], "events": []}
+        if not self.save(ident, record):
+            raise ValueError("The new conversation could not be written to the workspace.")
+        self.set_active(ident)
+        return ident
+
+    def set_active(self, ident: str) -> None:
+        """Remember which is open. Written last in a switch, so a crash before it leaves
+        the old one open, intact."""
+        self._path(ident)
+        if ident not in self._entries:
+            raise ValueError("There is no such conversation.")
+        self.active = ident
+        self._write_index()
+
+    def rename(self, ident: str, title: str) -> None:
+        saved = self.load(ident)
+        if saved is None:
+            raise ValueError("There is no such conversation.")
+        saved["title"] = title
+        saved.pop("bytes", None)
+        if not self.save(ident, saved):
+            raise ValueError("The conversation could not be renamed.")
+
+    def delete(self, ident: str) -> None:
+        """Delete one conversation's file. Its spend moves to `retired`, so the total
+        of what the workspace has cost does not fall when a conversation goes."""
+        path = self._path(ident)
+        if ident == self.active:
+            raise ValueError("Switch to another conversation before deleting this one.")
+        entry = self._entries.get(ident)
+        if entry is None:
+            raise ValueError("There is no such conversation.")
+        if plain_file(path) is not None:
+            path.unlink()
+        spent = entry["usage"]
+        self.retired = {"cost": self.retired["cost"] + spent["cost"],
+                        "requests": self.retired["requests"] + spent["requests"],
+                        "rough": self.retired["rough"] or spent["rough"]}
+        del self._entries[ident]
+        self._write_index()
+
+
+def _title_of(events: Any) -> str:
+    """A title from the first thing the person said: its first line, cut short."""
+    for event in events if isinstance(events, list) else []:
+        if isinstance(event, dict) and event.get("type") == "user" and isinstance(event.get("text"), str):
+            line = event["text"].strip().splitlines()[0] if event["text"].strip() else ""
+            return line[:60]
+    return ""
 
 
 # -- what was on the stage --------------------------------------------------------------
@@ -171,7 +595,7 @@ class LastOpened:
     def load(self) -> dict[str, Any] | None:
         """{file, frame} as last saved, or None when there is nothing that can be reopened."""
         try:
-            saved = json.loads(self.path.read_text(encoding="utf-8"))
+            saved = read_json(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         if not isinstance(saved, dict) or saved.get("version") != VERSION:

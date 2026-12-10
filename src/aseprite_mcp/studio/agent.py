@@ -15,16 +15,29 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
-from ..app import INSTRUCTIONS
+from .. import config
+from ..app import ART_HEADING, ART_NOTES, INTRO, WORKFLOW_NOTES
+from ..core import asefile
+from ..tools.common import resolve_path
 from . import toolbox as default_toolbox
-from .checkpoints import Checkpoints
+from .checkpoints import Checkpoints, named_files
 from .keys import redact
-from .project import fingerprint
+from .project import (
+    CONVERSATION_ID,
+    MAX_KNOWN_FILES,
+    MAX_TITLE,
+    file_hash,
+    fingerprint,
+    relative_name,
+    workspace_file,
+)
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_EFFORT = "medium"
@@ -49,17 +62,34 @@ MAX_STYLE_CHARS = 4000
 MAX_ATTACHMENTS = 4
 
 _REVIEW = """\
-[studio] Review pass {number} for {where}. Above is the sprite as it stands \
-now, in colour, in value and as a silhouette. Its measurements follow. They can find \
-faults but they cannot tell you the art is good, so trust the picture over the numbers.
+[studio] Review pass {number} for {where}. The person asked for: "{asked}"
 
-{measurements}
+Above is each frame you drew, newest first, as it stands now: in colour, in value, as a \
+silhouette and at the size a player sees it. Its measurements follow, and for a small \
+frame its pixel map. The measurements can find faults but they cannot tell you the art is \
+good, so trust the picture over the numbers.
+
+{frames}
 
 Look at it the way someone meeting it in a game would. Does the silhouette read on its \
 own? Do the forms survive in grey? Does the light come from one side? Is anything muddy, \
-lumpy, or unlike what was asked for? If something is wrong, fix it now with the tools. If \
-it holds up, say so in a sentence and stop; do not change things for the sake of it.\
+lumpy, or unlike what was asked for? Before you change anything, name up to three faults, \
+most serious first, each with where it is (the frame, and the part or the rows and \
+columns). Then fix those. If it holds up, say so in one sentence and stop; do not change \
+things for the sake of it.\
 """
+# A review pass is a look and a few fixes, not a second turn: it stops after this many
+# model steps.
+REVIEW_STEPS = 12
+# Frames looked at in one pass, newest first.
+REVIEW_FRAMES = 3
+# A frame this size or smaller goes to the review with its pixel map as text too.
+REVIEW_MAP_SIDE = 64
+# Each preview panel's long edge is brought to at least this many pixels (and, for a
+# sprite of 8 px or more, at most twice that), within render_preview's own scale limit.
+REVIEW_PANEL = 256
+# The part of the person's request a review quotes.
+MAX_ASKED = 2000
 
 # Streamed, so a large ceiling costs nothing unless it is used, and a pixel map for a
 # big sprite is a long argument.
@@ -135,11 +165,25 @@ In the studio:
   * A new drawing gets a new filename. Change an existing file only when they asked for
     that file to change.
   * Keep replies short: what you made, the filename, and anything you are unsure of.
-  * There is no pixel-art converter here, so PixelPrep is not available. A reference
-    picture the person attaches is for you to look at; to bring one in as pixels, use
-    `import_image` and then `quantize_palette`.
+  * Working at the grid. Up to 64 px a side, read the whole layer as a map and write
+    whole rows back, so every change is seen in its place. Larger, take one region of
+    at most 64x64 at a time. Keep one legend per sprite, passed back to `get_pixels` as
+    `legend`, so a symbol keeps its colour. Render once after the block-in, before
+    detailing, while a shape is cheap to change. Do not send coordinate lists worked
+    out by arithmetic: they come out smooth and generic.
   * A message may say what is on the person's screen: the file, frame and layer they
     have open, and a selected box. "This", "here" and "the arm" mean that.
+"""
+
+# The studio's own "Pick the route" bullet, in place of the server's. The studio has no
+# pixel-art converter, so it must not be told to use one.
+_ART_ROUTE = """\
+  * Pick the route by subject. Icons, props and sprites up to about 32 px draw well by
+    hand, as below. A full character or a scene is the weak case for hand-placed
+    pixels: say so to the person in one sentence. Then work from a reference they
+    attached, if there is one (`import_image`, then `quantize_palette`, then clean it
+    up by hand); otherwise build it in parts, one part to a layer. There is no
+    pixel-art converter in the studio.
 """
 
 _FIND_THE_REST = """\
@@ -149,12 +193,34 @@ _FIND_THE_REST = """\
     done, and before doing by hand what a tool would do in one call.
 """
 
-# The server's own instructions go in whole, so the studio and an MCP client are told
-# the same things about the tools. Joined, not interpolated: every part is a constant,
-# and the prompt has to be byte-identical on every request to stay in the cache.
-SYSTEM = _ROLE + INSTRUCTIONS + _IN_THE_STUDIO
+# The server's own instructions, with the studio's route bullet in place of the one that
+# recommends a converter, so the studio and an MCP client are told the same things about
+# the tools. Joined, not interpolated: every part is a constant, and the prompt has to be
+# byte-identical on every request to stay in the cache.
+SYSTEM = _ROLE + INTRO + WORKFLOW_NOTES + ART_HEADING + _ART_ROUTE + ART_NOTES + _IN_THE_STUDIO
 
 Emit = Callable[[dict[str, Any]], None]
+
+# How many file names the line about files changed elsewhere may carry.
+MAX_STALE_NAMES = 20
+
+
+def _stale_line(changed: list[str], gone: list[str]) -> str:
+    """The `[studio]` line naming files that moved on since this conversation saw them."""
+    shown_changed = changed[:MAX_STALE_NAMES]
+    shown_gone = gone[:max(0, MAX_STALE_NAMES - len(shown_changed))]
+    more = len(changed) + len(gone) - len(shown_changed) - len(shown_gone)
+    parts = []
+    if shown_changed:
+        parts.append("these files were changed since this conversation last worked on them "
+                     "(in another conversation, in Aseprite, or by an undo), so look at them "
+                     "again before building on what you remember: " + ", ".join(shown_changed))
+    if shown_gone:
+        parts.append("these files are gone: " + ", ".join(shown_gone))
+    line = "[studio] " + "; ".join(parts) + "."
+    if more:
+        line += f" ({more} more not named.)"
+    return line[0:9] + line[9].upper() + line[10:]
 
 
 class Busy(RuntimeError):
@@ -240,6 +306,23 @@ class Usage:
     def as_event(self) -> dict[str, Any]:
         return {"type": "usage", **asdict(self), "estimated_cost": self.cost}
 
+    @classmethod
+    def from_saved(cls, saved: Any) -> Usage:
+        """A usage record as a conversation file kept it; anything malformed counts as 0."""
+        usage = cls()
+        if not isinstance(saved, dict):
+            return usage
+        for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+                     "requests"):
+            value = saved.get(name)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                setattr(usage, name, value)
+        cost = saved.get("cost")
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and 0 <= cost < 1e9:
+            usage.cost = float(cost)
+        usage.rough = saved.get("rough") is True
+        return usage
+
 
 def describe_api_error(exc: BaseException) -> str | None:
     """A sentence for the page when `exc` is an API failure, or None when it is not."""
@@ -290,6 +373,45 @@ _PIXELS_ONLY = frozenset({
     "draw_rectangle", "draw_ellipse", "draw_ellipse_in_box", "fill_area", "fill_layer",
     "clear_layer",
 })
+
+
+def _label_for(tool: str | None, said: str = "") -> str:
+    """What the Undo button says a step was: a hand change by tool, or Claude's turn by
+    the first words of the message that started it."""
+    if tool is not None:
+        return "You: " + tool.replace("_", " ")
+    words = " ".join(said.split())
+    return "Claude: " + (words[:57] + "..." if len(words) > 60 else words)
+
+
+def _log_turn(calls: dict[str, int], searches: list[str]) -> None:
+    """One line in the studio's log: the tools a turn called and how often, and what it
+    searched the tool list for. Names, counts and search words only. Never raises."""
+    if not calls and not searches:
+        return
+    used = ", ".join(f"{name} x{count}" for name, count in sorted(calls.items())) or "none"
+    line = f"aseprite-studio: tools this turn: {used}"
+    if searches:
+        # Search words are short and chosen by the model; cut and made printable anyway.
+        shown = ["".join(c if c.isprintable() else " " for c in query)[:80] for query in searches]
+        line += f"; tool searches ({len(searches)}): " + "; ".join(repr(q) for q in shown[:20])
+    with contextlib.suppress(Exception):
+        print(line, file=sys.stderr)
+
+
+def _sprite_size(filename: str) -> tuple[int, int] | None:
+    """A sprite's width and height from its file header, or None when it cannot be read."""
+    try:
+        head = asefile.read_header(resolve_path(filename))
+    except Exception:
+        return None
+    return None if head is None else (head.width, head.height)
+
+
+def _review_scale(longest: int) -> int:
+    """The render_preview scale that brings a panel's long edge to REVIEW_PANEL pixels
+    or a little more (under twice that), within the scale limit of 1 to 32."""
+    return max(1, min(32, -(-REVIEW_PANEL // max(1, longest))))
 
 
 def _draws(tool: str) -> bool:
@@ -346,6 +468,8 @@ class Session:
         review_passes: int = DEFAULT_REVIEW_PASSES,
         store: Any = None,
         needs_key: bool = True,
+        conversations: Any = None,
+        history_note: str | None = None,
     ) -> None:
         self._client_factory = client_factory
         self._client: Any = None
@@ -380,6 +504,12 @@ class Session:
         self._attached: list[dict[str, Any]] = []
         self._queue = threading.Lock()      # guards the attachments, which requests add to
         self._wrote: list[tuple[str, int]] = []
+        # What the last review pass cost, to skip one the spending limit has no room for.
+        self._review_cost = 0.0
+        # For the studio's log at the end of a turn: tools called, by name and count,
+        # and what the model searched the tool list for. Never arguments or results.
+        self._calls: dict[str, int] = {}
+        self._searches: list[str] = []
         self._last_said = ""
         self._save_warned = False
         self._view = ""
@@ -388,6 +518,24 @@ class Session:
         # What the person did by hand since the model last looked, told to it once at
         # the start of its next turn so it does not build on a picture that has moved.
         self._since: list[str] = []
+        # The conversations kept in the workspace (`project.Conversations`), when there
+        # are several; then `_store` is not used. The one open is `conversation_id`.
+        self._conversations = conversations
+        self.conversation_id: str | None = None
+        self.title = ""
+        self._created = 0.0
+        # What this conversation has cost, across runs; `usage` is this run's, which the
+        # spending limit reads.
+        self.conversation_usage = Usage()
+        # The files this conversation worked on, workspace-relative, and the SHA-256 of
+        # each as its last turn left it. Compared at the start of the next turn, so a
+        # change made in another conversation or outside the studio is said once.
+        self._files: dict[str, str] = {}
+        self._known: set[Any] = set()
+        # Said on the page when the undo history is not the one kept in the workspace.
+        self.history_note = history_note
+        # Said on the page when an older conversation.json was left alone.
+        self.conversation_note: str | None = None
         self._busy = threading.Lock()
         self._cancel = threading.Event()
 
@@ -419,10 +567,19 @@ class Session:
             self.checkpoints.close()
 
     def reset(self) -> None:
-        """Start a new conversation. Spend and undo history carry over."""
+        """Start a new conversation. Spend and undo history carry over.
+
+        With several conversations kept, the one open is saved and stays in the list:
+        New chat deletes nothing. Raises ValueError at the cap on conversations.
+        """
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
+            if self._conversations is not None:
+                self.save()
+                ident = self._conversations.create(self.model, self.effort)
+                self._adopt({}, ident)
+                return
             self.messages.clear()
             self.events.clear()
             self._styled = False
@@ -432,12 +589,173 @@ class Session:
         finally:
             self._busy.release()
 
+    # -- several conversations --------------------------------------------------------
+
+    def _adopt(self, saved: dict[str, Any], ident: str | None) -> str:
+        """Make `saved` the conversation open. Returns `none`, `all` or `transcript`."""
+        self.messages.clear()
+        self.events.clear()
+        self._styled = self._answered = False
+        self._since.clear()
+        self._known.clear()
+        self.conversation_id = ident
+        self.title = saved.get("title") or ""
+        self._created = saved.get("created") if isinstance(saved.get("created"), (int, float)) \
+            else time.time()
+        self.conversation_usage = Usage.from_saved(saved.get("usage"))
+        self._files = dict(saved.get("files") or {})
+        if not saved.get("events"):
+            return "none"
+        self.events[:] = saved["events"]
+        if saved.get("fingerprint") == fingerprint(self._request()):
+            self.messages[:] = saved["messages"]
+            self._answered = bool(self.messages)
+            # Notes edited between runs go out again; notes that are as they were do not.
+            self._styled = bool(self.messages) and saved.get("style") == self.style
+            return "all"
+        self._record({"type": "notice", "text": (
+            "This conversation was saved under a different model or a different version of "
+            "the studio, so Claude does not remember it and starts fresh. The conversation "
+            "is still shown, and your files are as you left them."
+        )})
+        return "transcript"
+
+    def conversations(self) -> dict[str, Any] | None:
+        """The list the page shows, or None when only one conversation is kept."""
+        if self._conversations is None:
+            return None
+        return self._conversations.listing()
+
+    def open_conversation(self, ident: Any) -> dict[str, Any]:
+        """Switch to another saved conversation. Raises ValueError for a bad id."""
+        if self._conversations is None:
+            raise ValueError("This studio keeps one conversation.")
+        if not isinstance(ident, str) or not CONVERSATION_ID.fullmatch(ident):
+            raise ValueError("That is not a conversation id.")
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            if ident == self.conversation_id:
+                return {"restored": "same", "model": self.model, "adopted": False}
+            saved = self._conversations.load(ident)
+            if saved is None:
+                raise ValueError("There is no such conversation, or its file could not be read.")
+            self.save()
+            adopted = False
+            model = saved.get("model")
+            if isinstance(model, str) and _MODEL_ID.fullmatch(model) and model != self.model:
+                # Its history was made with that model, and is only replayed to that model.
+                self.model, adopted = model, True
+            restored = self._adopt(saved, ident)
+            if adopted:
+                self._record({"type": "notice", "text": (
+                    f"This conversation was made with {self.model}, so the studio switched "
+                    "to it. Change the model in Settings if you want another.")})
+            # The active id is written last: a crash before here leaves the old one open.
+            self._conversations.set_active(ident)
+            return {"restored": restored, "model": self.model, "adopted": adopted}
+        finally:
+            self._busy.release()
+
+    def rename_conversation(self, ident: Any, title: Any) -> None:
+        if self._conversations is None:
+            raise ValueError("This studio keeps one conversation.")
+        if not isinstance(ident, str) or not CONVERSATION_ID.fullmatch(ident):
+            raise ValueError("That is not a conversation id.")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > MAX_TITLE \
+                or any(ord(c) < 32 for c in title):
+            raise ValueError(f"A title is one line of up to {MAX_TITLE} characters.")
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            if ident == self.conversation_id:
+                self.title = title.strip()
+                self.save()
+            else:
+                self._conversations.rename(ident, title.strip())
+        finally:
+            self._busy.release()
+
+    def delete_conversation(self, ident: Any) -> None:
+        """Delete a saved conversation. Deleting the open one opens a new one first."""
+        if self._conversations is None:
+            raise ValueError("This studio keeps one conversation.")
+        if not isinstance(ident, str) or not CONVERSATION_ID.fullmatch(ident):
+            raise ValueError("That is not a conversation id.")
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            if ident == self.conversation_id:
+                self.save()
+                fresh = self._conversations.create(self.model, self.effort)
+                self._adopt({}, fresh)
+            self._conversations.delete(ident)
+        finally:
+            self._busy.release()
+
+    def _stale(self) -> str | None:
+        """The line about files that moved on since this conversation's last turn."""
+        changed, gone = [], []
+        workspace = config.workspace()
+        for rel, sha in list(self._files.items()):
+            path = workspace_file(rel, workspace)
+            if path is None:
+                continue
+            try:
+                now = file_hash(path)
+            except OSError:
+                continue
+            if now is None:
+                gone.append(rel)
+            elif now != sha:
+                changed.append(rel)
+        return _stale_line(changed, gone) if changed or gone else None
+
+    def _remember_files(self, paths: Any = None) -> None:
+        """Take the hashes of the files this conversation knows, as they are now.
+
+        With `paths`, only those of them it already knows (after a change of the
+        person's own, which `_since` tells it about). Never raises.
+        """
+        if self._conversations is None:
+            return
+        workspace = config.workspace()
+        wanted = set(self._known) if paths is None else set(paths)
+        if paths is None:
+            wanted |= {path for rel in self._files if (path := workspace_file(rel, workspace))}
+        for path in wanted:
+            rel = relative_name(path, workspace)
+            if rel is None or (paths is not None and rel not in self._files):
+                continue
+            try:
+                sha = file_hash(path)
+            except OSError:
+                continue
+            self._files.pop(rel, None)
+            if sha is not None:
+                self._files[rel] = sha          # newest last, so the cap drops the oldest
+        while len(self._files) > MAX_KNOWN_FILES:
+            self._files.pop(next(iter(self._files)))
+        if paths is None:
+            self._known.clear()
+
     def save(self) -> None:
         """Keep the conversation as it stands. Called after every round of a turn."""
-        if self._store is None:
+        if self._conversations is not None:
+            if self.conversation_id is None:
+                return
+            kept = self._conversations.save(self.conversation_id, {
+                "title": self.title, "created": self._created, "updated": time.time(),
+                "model": self.model, "effort": self.effort,
+                "usage": asdict(self.conversation_usage), "files": self._files,
+                "fingerprint": fingerprint(self._request()),
+                "style": self.style if self._styled else None,
+                "messages": self.messages, "events": self.events})
+        elif self._store is None:
             return
-        kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
-                                events=self.events, style=self.style if self._styled else None)
+        else:
+            kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
+                                    events=self.events, style=self.style if self._styled else None)
         if not kept and not self._save_warned:
             self._save_warned = True
             self._record({"type": "error", "text": (
@@ -453,6 +771,15 @@ class Session:
         when it was produced under this exact model, prompt and tool list; see
         `project.py` for why.
         """
+        if self._conversations is not None:
+            ident = self._conversations.active
+            saved = self._conversations.load(ident) if ident else None
+            if saved is None:
+                ident = self._conversations.create(self.model, self.effort)
+                saved = {}
+            # Started with the model the person chose, not the one it was saved under:
+            # a different one only means the history is not replayed.
+            return self._adopt(saved, ident)
         saved = self._store.load() if self._store is not None else None
         if not saved or not saved["events"]:
             return "none"
@@ -479,11 +806,14 @@ class Session:
         finally:
             self._busy.release()
 
-    def undo(self) -> dict[str, list[str]]:
+    def undo(self, force: bool = False) -> dict[str, list[str]]:
+        """Raises `history.OutsideChange` when a file was changed outside the studio
+        since the step and `force` is not given."""
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
-            moved = self.checkpoints.undo()
+            moved = self.checkpoints.undo(force=True) if force else self.checkpoints.undo()
+            self._remember_files([*map(Path, moved["restored"]), *map(Path, moved["removed"])])
             if moved["restored"] or moved["removed"]:
                 # The model's history still describes the files as it left them, and it
                 # would otherwise build on work that is no longer there.
@@ -497,11 +827,12 @@ class Session:
         finally:
             self._busy.release()
 
-    def redo(self) -> dict[str, list[str]]:
+    def redo(self, force: bool = False) -> dict[str, list[str]]:
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
-            moved = self.checkpoints.redo()
+            moved = self.checkpoints.redo(force=True) if force else self.checkpoints.redo()
+            self._remember_files([*map(Path, moved["restored"]), *map(Path, moved["removed"])])
             if moved["restored"] or moved["removed"]:
                 # Told for the same reason as an undo: the model last heard that this
                 # work was gone, and would otherwise draw it again or work around it.
@@ -591,7 +922,8 @@ class Session:
                 self._read_only = self._tools.read_only_names()
             writes = name not in self._read_only
             if writes:
-                self.checkpoints.begin_turn()
+                self.checkpoints.begin_turn(label=_label_for(name),
+                                            conversation=self.conversation_id)
                 try:
                     self.checkpoints.before_write(arguments)
                 except OSError as exc:
@@ -603,6 +935,9 @@ class Session:
             if writes and outcome.is_error:
                 # Nothing was written, so there is nothing for Undo to take back.
                 self.checkpoints.discard_turn()
+            elif writes:
+                self.checkpoints.end_turn()
+                self._remember_files(named_files(arguments))
             if writes and note and not outcome.is_error:
                 self._noted(note)
             return outcome
@@ -610,7 +945,7 @@ class Session:
             self._busy.release()
 
     def manual_steps(self, steps: Callable[[Callable[[str, dict[str, Any]], Any]], Any],
-                     note: str = "") -> Any:
+                     note: str = "", label: str = "You: a change") -> Any:
         """Several tool calls for the person as one undo step, such as a new tile and its
         pixels. `steps` gets a `run(name, arguments)` and returns the outcome to report.
 
@@ -623,11 +958,13 @@ class Session:
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
-            self.checkpoints.begin_turn()
+            self.checkpoints.begin_turn(label=label, conversation=self.conversation_id)
             wrote = False
+            touched: list[Any] = []
 
             def run(name: str, arguments: dict[str, Any]) -> Any:
                 nonlocal wrote
+                touched.extend(named_files(arguments))
                 try:
                     self.checkpoints.before_write(arguments)
                 except OSError as exc:
@@ -641,7 +978,10 @@ class Session:
             outcome = steps(run)
             if not wrote:
                 self.checkpoints.discard_turn()
-            elif note:
+            else:
+                self.checkpoints.end_turn()
+                self._remember_files(touched)
+            if wrote and note:
                 # The model hears of anything that was written, finished or not, or its
                 # picture of the file would miss a change Undo can take back.
                 self._noted(note if not outcome.is_error else
@@ -729,11 +1069,15 @@ class Session:
 
         try:
             self._view = view
+            self._calls, self._searches = {}, []
             reason = self._turn(text, emit)
             emit({"type": "done", "reason": reason})
             return reason
         finally:
+            _log_turn(self._calls, self._searches)
             try:
+                self.checkpoints.end_turn()
+                self._remember_files()
                 self.save()
             finally:
                 self._busy.release()
@@ -755,28 +1099,53 @@ class Session:
         if self._read_only is None:
             self._read_only = self._tools.read_only_names()
 
-        self.checkpoints.begin_turn()
+        if not self.title and text.strip():
+            self.title = text.strip().splitlines()[0][:60]
+        self.checkpoints.begin_turn(label=_label_for(None, text), conversation=self.conversation_id)
         self._wrote = []
         content, put_back = self._opening(text)
         self.messages.append({"role": "user", "content": content})
         reason = self._steps(emit, len(self.messages) - 1, put_back)
 
         # The critic's look. Only after a turn that finished and drew something, and
-        # each pass only if the one before it changed the drawing again.
+        # each pass only if the one before it changed the drawing again. The request,
+        # the effort and the tools stay exactly as for the turn, and earlier pictures
+        # stay in the history: changing any of them would throw the prompt cache away.
         done = 0
         while reason == "end" and self._wrote and done < self.review_passes:
             if self._cancel.is_set() or self._last_said.endswith("?"):
                 break       # stopped, or Claude asked something: the person answers first
             if self.spend_cap is not None and self.usage.cost >= self.spend_cap:
                 break
+            if self.spend_cap is not None and self.spend_cap - self.usage.cost < self._review_cost:
+                emit({"type": "notice", "text": (
+                    f"The review pass was skipped: the last one cost about "
+                    f"${self._review_cost:.2f}, more than is left under the spending limit."
+                )})
+                break
             done += 1
-            filename, frame = self._wrote[-1]
-            review = self._review(filename, frame, done, emit)
+            frames: list[tuple[str, int]] = []
+            for drawn in reversed(self._wrote):
+                if drawn not in frames:
+                    frames.append(drawn)
+            review = self._review(frames[:REVIEW_FRAMES], done, text, emit)
             if review is None:
                 break
+            # Its own undo step, so Undo takes back the review alone and keeps the turn.
+            self.checkpoints.end_turn()
+            self.checkpoints.begin_turn(label="Claude: review pass", conversation=self.conversation_id)
             self._wrote = []
             self.messages.append({"role": "user", "content": review})
-            reason = self._steps(emit, len(self.messages) - 1)
+            before = self.usage.cost
+            reason = self._steps(emit, len(self.messages) - 1, limit=REVIEW_STEPS)
+            self._review_cost = max(0.0, self.usage.cost - before)
+            # Kept on the pass's own event in the transcript, and told to the page.
+            for event in reversed(self.events):
+                if event.get("type") == "review":
+                    event["cost"] = round(self._review_cost, 4)
+                    break
+            emit({"type": "review_cost", "number": done, "cost": round(self._review_cost, 4),
+                  "rough": self.usage.rough})
         return reason
 
     def _opening(self, text: str) -> tuple[Any, Callable[[], None]]:
@@ -793,6 +1162,9 @@ class Session:
         styled = bool(self.style) and not self._styled
         parts: list[str] = []
         blocks: list[dict[str, Any]] = []
+        stale = self._stale()
+        if stale:
+            parts.append(stale)
         if since:
             parts.append("[studio] Since your last turn: " + " ".join(since))
         if self._view:
@@ -823,23 +1195,49 @@ class Session:
             return said, put_back
         return [*blocks, {"type": "text", "text": said}], put_back
 
-    def _review(self, filename: str, frame: int, number: int,
+    def _review(self, frames: list[tuple[str, int]], number: int, asked: str,
                 emit: Emit) -> list[dict[str, Any]] | None:
-        """The frame as it stands and its measurements, as a message asking for a critique."""
-        picture = self._tools.call("render_preview", {
-            "filename": filename, "frame": frame, "views": ["color", "value", "silhouette"]})
-        if picture.is_error:
+        """The frames as they stand, their measurements and, for a small frame, its
+        pixel map, as a message asking for a critique. None when nothing could be shown."""
+        content: list[dict[str, Any]] = []
+        images: list[dict[str, Any]] = []
+        sections: list[str] = []
+        names: list[str] = []
+        for filename, frame in frames:
+            where = filename if frame == 1 else f"{filename}, frame {frame}"
+            size = _sprite_size(filename)
+            scale = 8 if size is None else _review_scale(max(size))
+            picture = self._tools.call("render_preview", {
+                "filename": filename, "frame": frame, "scale": scale,
+                "views": ["color", "value", "silhouette", "actual"]})
+            if picture.is_error:
+                continue
+            content.extend(picture.content)
+            images.extend(picture.images)
+            names.append(where)
+            measured = self._tools.call("assess_sprite", {"filename": filename, "frame": frame})
+            section = f"{where}:\n" + (("The measurements could not be taken: " + measured.text)
+                                       if measured.is_error else measured.text)
+            if size is not None and max(size) <= REVIEW_MAP_SIDE:
+                drawn = self._tools.call("get_pixels", {"filename": filename, "frame": frame,
+                                                        "format": "map"})
+                if not drawn.is_error:
+                    section += "\n\nIts pixel map:\n" + drawn.text
+            sections.append(section)
+        if not names:
             return None
-        measured = self._tools.call("assess_sprite", {"filename": filename, "frame": frame})
-        measurements = ("The measurements could not be taken: " + measured.text) if measured.is_error \
-            else measured.text
-        where = filename if frame == 1 else f"{filename}, frame {frame}"
+        where = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
         emit({"type": "review", "text": f"Review pass {number}: Claude is looking over {where}.",
-              "images": picture.images})
-        words = _REVIEW.format(number=number, where=where, measurements=measurements)
-        return [*picture.content, {"type": "text", "text": words}]
+              "images": images})
+        quoted = " ".join(asked.split())
+        if len(quoted) > MAX_ASKED:
+            quoted = quoted[:MAX_ASKED] + "..."
+        words = _REVIEW.format(number=number, where=where, asked=quoted,
+                               frames="\n\n".join(sections))
+        return [*content, {"type": "text", "text": words}]
 
-    def _steps(self, emit: Emit, opened_at: int, put_back: Callable[[], None] | None = None) -> str:
+    def _steps(self, emit: Emit, opened_at: int, put_back: Callable[[], None] | None = None,
+               limit: int = MAX_STEPS) -> str:
         """Ask, run the tools asked for, and ask again, until the model has nothing to run."""
         json_retries = 0
 
@@ -852,7 +1250,7 @@ class Session:
                     put_back()
             return reason
 
-        for _ in range(MAX_STEPS):
+        for _ in range(limit):
             if self._cancel.is_set():
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
@@ -917,7 +1315,16 @@ class Session:
                 emit({"type": "notice", "text": "Stopped."})
                 return abandon("stopped")
 
-            self.usage.add(response.usage, getattr(response, "model", None) or self.model, self.model)
+            answered_by = getattr(response, "model", None) or self.model
+            for block in response.content:
+                # What the model searched the tool list for, for the studio's log.
+                if getattr(block, "type", None) == "server_tool_use":
+                    query = getattr(block, "input", None)
+                    query = query.get("query") if isinstance(query, dict) else None
+                    if isinstance(query, str):
+                        self._searches.append(query)
+            self.usage.add(response.usage, answered_by, self.model)
+            self.conversation_usage.add(response.usage, answered_by, self.model)
             emit(self.usage.as_event())
             if response.stop_reason is None:
                 # The stream ended without the message being closed. What arrived may
@@ -1010,7 +1417,7 @@ class Session:
                 return "stopped"
 
         emit({"type": "notice", "text": (
-            f"Stopped after {MAX_STEPS} steps without finishing. Say what to do next."
+            f"Stopped after {limit} steps without finishing. Say what to do next."
         )})
         return "max_steps"
 
@@ -1045,8 +1452,10 @@ class Session:
         usage = getattr(partial, "usage", None)
         if usage is None:
             return
-        self.usage.add(usage, getattr(partial, "model", None) or self.model, self.model)
-        self.usage.rough = True
+        answered_by = getattr(partial, "model", None) or self.model
+        self.usage.add(usage, answered_by, self.model)
+        self.conversation_usage.add(usage, answered_by, self.model)
+        self.usage.rough = self.conversation_usage.rough = True
         emit(self.usage.as_event())
 
     def _falls_back_to_all_tools(self, exc: BaseException) -> bool:
@@ -1077,6 +1486,8 @@ class Session:
     def _run_tool(self, block: Any, emit: Emit) -> dict[str, Any]:
         arguments = block.input
         emit({"type": "tool_call", "id": block.id, "name": block.name, "input": arguments})
+        # What this conversation has worked on, read or written, for `_stale`.
+        self._known.update(named_files(arguments))
         writes = block.name not in (self._read_only or ())
         if writes:
             try:
@@ -1088,6 +1499,7 @@ class Session:
                       "text": message, "images": []})
                 return _tool_result(block.id, message, is_error=True)
 
+        self._calls[block.name] = self._calls.get(block.name, 0) + 1
         outcome = self._tools.call(block.name, arguments)
         emit({"type": "tool_result", "id": block.id, "is_error": outcome.is_error,
               "text": outcome.text, "images": outcome.images})

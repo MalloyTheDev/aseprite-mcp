@@ -28,7 +28,8 @@ async function call(path, body) {
   let reply;
   try { reply = await api(path, body); } catch (problem) { return { ok: false, error: "The studio is not answering. Is it still running?" }; }
   const data = await reply.json().catch(() => ({}));
-  if (!reply.ok) return { ok: false, error: data.error || "The studio refused that." };
+  // `outside`: an undo or redo the person has to confirm first (see stepBack).
+  if (!reply.ok) return { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
   return Object.assign({ ok: true }, data);
 }
 function toast(text, bad) {
@@ -1219,13 +1220,18 @@ function copySelection() {
     if (rows) { sel.clip = { rows: masked(rows, r.mask), mask: r.mask || null, x: r.x, y: r.y }; toast("Copied"); }
   });
 }
-// A paste goes where the selection is when its turn comes (or, with none, where the copy
-// came from), and the pasted pixels become the selection once the server has them.
+// A paste goes where the selection it was asked on is when its turn comes (or, asked with
+// none, where the copy came from), and the pasted pixels become the selection once the
+// server has them.
 function pasteSelection() {
   if (!sel.clip || !canEdit() || !pixelLayer()) return Promise.resolve();
   const clip = sel.clip, asked = sel.rect;
   return lineWrite(targetNow(), () => {
-    const before = sel.rect, at = stillSelected(asked) || asked || clip;
+    // Like every queued change, a paste asked about a selection the person has since
+    // replaced is dropped: it would land where they no longer are and take the selection.
+    const now = stillSelected(asked);
+    if (asked && !now) return null;
+    const before = sel.rect, at = now || clip;
     const pasted = { x: at.x, y: at.y, w: clip.rows[0].length, h: clip.rows.length };
     if (clip.mask) pasted.mask = clip.mask;
     return {
@@ -1623,6 +1629,7 @@ function render(event, live) {
     case "notice": add(el("div", event.urgent ? "msg error" : "msg note", event.text), "note"); break;
     case "error": add(el("div", "msg error", event.text), "error"); break;
     case "usage": showSpend(event); break;
+    case "review_cost": add(el("div", "msg note", "Review pass " + event.number + " cost about $" + Number(event.cost || 0).toFixed(2) + (event.rough ? " or more" : "") + " (an estimate)."), "note"); break;
     case "done": for (const node of log.querySelectorAll(".msg:not(.user):not(.note):not(.error)")) withCode(node); break;
   }
   if (stick) log.scrollTop = log.scrollHeight;
@@ -1793,6 +1800,21 @@ function fillSelect(select, values, current) {
   if (!values.includes(current)) { const option = el("option", "", current); option.value = current; select.append(option); }
   select.value = current;
 }
+// Whose step the Undo or Redo button would act on: a few words saved with the step, and
+// whether it came from a conversation other than the one open.
+function stepTitle(verb, next, state, otherwise) {
+  if (!next) return otherwise;
+  const own = state.conversation && state.conversation.id;
+  const elsewhere = next.conversation && own && next.conversation !== own ? " (in another conversation)" : "";
+  return verb + ": " + next.label + elsewhere;
+}
+// What the studio could not do as usual this run, said once at the top of the
+// conversation: undo kept only until it closes, or an old conversation file left alone.
+function showPageNote(state) {
+  const said = [state.undo_note, state.conversation && state.conversation.note].filter(Boolean);
+  $("pagenote").hidden = !said.length;
+  $("pagenote").textContent = said.join(" ");
+}
 async function refresh() {
   const state = await call("/api/state");
   if (!state.ok) {
@@ -1822,6 +1844,9 @@ async function refresh() {
     : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY before starting the studio instead.";
   $("undo").disabled = state.busy || !state.can_undo;
   $("redo").disabled = state.busy || !state.can_redo;
+  $("undo").title = stepTitle("Undo", state.undo_next, state, "Take back the last change, yours or Claude's (Ctrl+Z)");
+  $("redo").title = stepTitle("Redo", state.redo_next, state, "Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)");
+  showPageNote(state);
   $("review").value = String(state.review_passes);
   showChips(state.attached);
   showSpend(state.usage);
@@ -1934,8 +1959,15 @@ function parsed(text) { try { return JSON.parse(text); } catch (problem) { retur
 // still being saved: an undo that overtook a stroke would take back the wrong change.
 // Not named `history`: a function declared at the top of a page script replaces the
 // browser's own `history`, which signing in uses to take the ticket out of the address.
+// A step whose file was changed outside the studio since (in Aseprite, say) is put back
+// only once the person says so: the server says what would happen, and keeps what is
+// there now so the opposite button brings it back.
 async function stepBack(kind) {
-  const moved = await queued(() => call("/api/" + kind, {}));
+  let moved = await queued(() => call("/api/" + kind, {}));
+  if (!moved.ok && moved.outside) {
+    if (!window.confirm(moved.error + " Go ahead?")) return;
+    moved = await queued(() => call("/api/" + kind, { force: true }));
+  }
   if (!moved.ok) { toast(moved.error, true); return; }
   const count = moved.restored.length + moved.removed.length;
   toast(kind === "undo" ? (count ? "Undone" : "Nothing to undo") : (count ? "Redone" : "Nothing to redo"));
@@ -1969,7 +2001,65 @@ $("undo").onclick = undo;
 $("redo").onclick = redo;
 $("refresh").onclick = () => loadFiles();
 $("find").oninput = showFiles;
-$("reset").onclick = async () => { const done = await call("/api/reset", {}); if (done.ok) await replay(); else toast(done.error, true); };
+$("reset").onclick = async () => { const done = await queued(() => call("/api/reset", {})); if (done.ok) { await replay(); await refresh(); } else toast(done.error, true); };
+// ---- conversations --------------------------------------------------------------------
+// The list is built from the server's answer with textContent only: titles are the
+// person's own words or the first line they sent. Every change waits its turn in the
+// write line, and ids are only ever ones the server listed.
+const money = (usage) => "about $" + (usage && usage.cost ? usage.cost : 0).toFixed(2) + (usage && usage.rough ? " or more" : "");
+const sizeWords = (bytes) => bytes >= 1e6 ? (bytes / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round((bytes || 0) / 1e3)) + " KB";
+function showConversations(listed) {
+  const rows = $("chatlist");
+  rows.replaceChildren();
+  for (const chat of listed.conversations || []) {
+    const row = el("div", chat.id === listed.active ? "chat on" : "chat");
+    const when = chat.updated ? new Date(chat.updated * 1000).toLocaleString() : "";
+    row.append(el("b", "", chat.title || "Untitled"),
+      el("small", "", [when, money(chat.usage) + " (estimate)", sizeWords(chat.bytes)].filter(Boolean).join(", ")));
+    const tools = el("span", "row");
+    const opener = el("button", "btn quiet", chat.id === listed.active ? "Open now" : "Open");
+    opener.type = "button";
+    opener.disabled = chat.id === listed.active;
+    opener.onclick = () => conversationAction("open", { id: chat.id });
+    const renamer = el("button", "btn quiet", "Rename");
+    renamer.type = "button";
+    renamer.onclick = async () => {
+      const id = chat.id;
+      const title = await ask("Rename the conversation", "Title", chat.title || "");
+      if (title) await conversationAction("rename", { id, title });
+    };
+    const deleter = el("button", "btn quiet", "Delete");
+    deleter.type = "button";
+    deleter.onclick = () => {
+      if (window.confirm("Delete the conversation " + (chat.title || "Untitled") + "? It cannot be brought back. Your files stay as they are, and its spend stays in the total.")) conversationAction("delete", { id: chat.id });
+    };
+    tools.append(opener, renamer, deleter);
+    row.append(tools);
+    rows.append(row);
+  }
+  const retired = listed.retired && listed.retired.requests ? " Deleted conversations: " + money(listed.retired) + "." : "";
+  $("chatnote").textContent = (listed.conversations || []).length + " of " + listed.most + " conversations kept in this workspace. Costs are estimates." + retired;
+}
+async function conversationAction(action, body) {
+  const done = await queued(() => call("/api/conversation/" + action, body));
+  if (!done.ok) { toast(done.error, true); return; }
+  if (action === "open") {
+    if (done.adopted) toast("This conversation was made with " + done.model + ", so the studio switched to it.");
+    await replay();
+    await refresh();
+    $("chatsdlg").close();
+    return;
+  }
+  if (action === "delete") { await replay(); await refresh(); }
+  showConversations(done);
+}
+$("chats").onclick = async () => {
+  const listed = await call("/api/conversations");
+  if (!listed.ok) { toast(listed.error, true); return; }
+  if (!listed.conversations) { toast("This studio keeps one conversation.", true); return; }
+  showConversations(listed);
+  show($("chatsdlg"));
+};
 for (const button of document.querySelectorAll(".tool[data-tool]")) button.onclick = () => setTool(button.dataset.tool);
 $("mirror").onclick = () => { pen.mirror = !pen.mirror; setTool(pen.tool); };
 $("solid").onclick = () => { pen.solid = !pen.solid; setTool(pen.tool); };

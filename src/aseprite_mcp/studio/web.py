@@ -56,6 +56,7 @@ from ..tools.common import resolve_path
 from . import keys as key_checks
 from . import launch
 from .agent import EFFORTS, MODELS, Busy, Session
+from .history import OutsideChange
 from .keys import KeyStore, check_shape, looks_like_key, redact
 from .project import FOLDER, OPENED, LastOpened
 
@@ -1014,6 +1015,15 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "busy": session.busy,
                 "can_undo": session.checkpoints.can_undo(),
                 "can_redo": session.checkpoints.can_redo(),
+                # Whose step each button would take back or put back, and whether the
+                # history outlasts the studio (and if not, why not).
+                "undo_next": session.checkpoints.next_undo(),
+                "redo_next": session.checkpoints.next_redo(),
+                "undo_kept": session.checkpoints.durable,
+                "undo_note": session.history_note,
+                "conversation": {"id": session.conversation_id, "title": session.title,
+                                 "usage": session.conversation_usage.as_event(),
+                                 "note": session.conversation_note},
                 # What to put back on the stage at start, if it is still there.
                 "last_open": opened.load(),
                 "usage": session.usage.as_event(),
@@ -1048,6 +1058,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     self._json(200, _sprite(query.get("file", [""])[0]))
                 elif url.path == "/api/transcript":
                     self._json(200, {"events": session.events})
+                elif url.path == "/api/conversations":
+                    self._json(200, session.conversations() or {"conversations": None})
                 elif url.path == "/api/preview":
                     self._send(200, previews.get(query), "image/png")
                 elif url.path == "/api/pixels":
@@ -1077,7 +1089,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 return None
             try:
                 payload = json.loads(self.rfile.read(length) or b"{}")
-            except ValueError:
+            except (ValueError, RecursionError):
                 self._refuse(400, "That is not JSON.")
                 return None
             if not isinstance(payload, dict):
@@ -1131,10 +1143,19 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
             elif path == "/api/stop":
                 session.stop()
                 self._json(200, {"ok": True})
-            elif path == "/api/undo":
-                self._json(200, session.undo())
-            elif path == "/api/redo":
-                self._json(200, session.redo())
+            elif path in ("/api/undo", "/api/redo"):
+                force = payload.get("force", False)
+                if not isinstance(force, bool):
+                    raise Refused("force is true or false.")
+                try:
+                    moved = session.undo(force) if path == "/api/undo" else session.redo(force)
+                except OutsideChange as exc:
+                    # Nothing was touched. The page asks, and sends it again with force.
+                    self._json(409, {"error": str(exc), "outside": True, "files": exc.names})
+                    return
+                self._json(200, moved)
+            elif path.startswith("/api/conversation/"):
+                self._conversation(path.rsplit("/", 1)[1], payload)
             elif path == "/api/opened":
                 file, frame = payload.get("file"), payload.get("frame")
                 if not opened.can_reopen(file, frame):
@@ -1143,7 +1164,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 # stage opens next time: not worth interrupting the person over.
                 self._json(200, {"ok": opened.save(file, frame)})
             elif path == "/api/reset":
-                session.reset()
+                try:
+                    session.reset()
+                except ValueError as exc:
+                    raise Refused(str(exc)) from None
                 self._json(200, {"ok": True})
             elif path == "/api/settings":
                 self._settings(payload)
@@ -1179,7 +1203,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._manual(*_tiles_call(payload))
             elif path == "/api/tile/new":
                 steps, note = _new_tile_steps(payload)
-                self._answer(session.manual_steps(steps, note), payload.get("file"))
+                self._answer(session.manual_steps(steps, note, label="You: new tile"),
+                             payload.get("file"))
             elif path == "/api/sprite/new":
                 self._manual(*_new_call(payload))
             elif path == "/api/frame":
@@ -1205,6 +1230,26 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._manual("assess_sprite", arguments, "")
             else:
                 self._refuse(404, "No such route.")
+
+        def _conversation(self, action: str, payload: dict[str, Any]) -> None:
+            """Switch, start, rename or delete a conversation. Ids are checked by the
+            session against the studio's own pattern before any path is built."""
+            try:
+                if action == "open":
+                    self._json(200, session.open_conversation(payload.get("id")))
+                    return
+                if action == "new":
+                    session.reset()
+                elif action == "rename":
+                    session.rename_conversation(payload.get("id"), payload.get("title"))
+                elif action == "delete":
+                    session.delete_conversation(payload.get("id"))
+                else:
+                    self._refuse(404, "No such route.")
+                    return
+            except ValueError as exc:
+                raise Refused(str(exc)) from None
+            self._json(200, session.conversations() or {"conversations": None})
 
         def _manual(self, tool: str, arguments: dict[str, Any], note: str) -> None:
             outcome = session.manual(tool, arguments, note)

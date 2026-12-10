@@ -52,6 +52,8 @@ EVERYDAY = frozenset({
     "specular_highlight", "outline_smart", "remove_stray_pixels", "add_layer", "add_frame",
     "duplicate_frame", "set_frame_duration", "add_tag", "export_png", "export_gif",
     "export_spritesheet", "offset_cels", "apply_operations",
+    # The route for a detailed subject from a reference, which the prompt names.
+    "import_image", "quantize_palette", "normalize_edge_runs",
 })
 
 SEARCH_TOOL = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}

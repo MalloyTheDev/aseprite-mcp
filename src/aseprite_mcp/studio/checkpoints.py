@@ -119,6 +119,9 @@ class _Turn:
     # The redo history this turn's first write ended, so a turn that turns out to have
     # written nothing (a stroke the tool refused) can hand it back.
     cleared: list[_Turn] | None = None
+    # Whose step it is, for the Undo button: a few words, and the conversation it was in.
+    label: str = ""
+    conversation: str | None = None
 
 
 class Checkpoints:
@@ -197,8 +200,27 @@ class Checkpoints:
             return False
         return True
 
-    def begin_turn(self) -> None:
-        self._turns.append(_Turn(before={}))
+    @property
+    def durable(self) -> bool:
+        """False: this history lasts for one run (see `history` for the one that stays)."""
+        return False
+
+    def begin_turn(self, label: str = "", conversation: str | None = None) -> None:
+        self._turns.append(_Turn(before={}, label=label, conversation=conversation))
+
+    def end_turn(self) -> None:
+        """Nothing to do here: `after` is taken when the turn is undone."""
+
+    def next_undo(self) -> dict[str, Any] | None:
+        for turn in reversed(self._turns):
+            if turn.before:
+                return {"label": turn.label, "conversation": turn.conversation}
+        return None
+
+    def next_redo(self) -> dict[str, Any] | None:
+        if not self._undone:
+            return None
+        return {"label": self._undone[-1].label, "conversation": self._undone[-1].conversation}
 
     def can_undo(self) -> bool:
         return any(turn.before for turn in self._turns)
@@ -270,8 +292,12 @@ class Checkpoints:
                 removed.append(str(path))
         return {"restored": restored, "removed": removed}
 
-    def undo(self) -> dict[str, list[str]]:
-        """Put back the most recent turn that touched a file. Returns what moved."""
+    def undo(self, force: bool = False) -> dict[str, list[str]]:
+        """Put back the most recent turn that touched a file. Returns what moved.
+
+        `force` is for the history kept in the workspace, which checks for changes made
+        outside the studio; this one copies aside whatever is there and needs no asking.
+        """
         while self._turns and not self._turns[-1].before:
             self._turns.pop()
         if not self._turns:
@@ -290,8 +316,8 @@ class Checkpoints:
         self._undone.append(turn)
         return moved
 
-    def redo(self) -> dict[str, list[str]]:
-        """Put back the most recently undone turn. Returns what moved.
+    def redo(self, force: bool = False) -> dict[str, list[str]]:
+        """Put back the most recently undone turn. Returns what moved. `force` as for undo.
 
         Any write through the studio since the undo would have ended the redo history,
         so the copies taken before the turn still describe the files as the studio left

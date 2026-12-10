@@ -8,6 +8,46 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Aseprite Studio: undo and redo survive closing the studio.** The history is kept in
+  `<workspace>/.studio/undo`, an index plus one copy of each earlier state of a file named
+  by the hash of its bytes, so a file that did not change between steps is stored once.
+  It holds at most 200 steps and a size budget set by `ASEPRITE_STUDIO_UNDO_MB` (256
+  megabytes by default, a whole number from 16 to 65536), dropping the oldest first. A
+  file changed outside the studio since a step, a file that has vanished, and a step the
+  studio never finished are not overwritten without a confirmation: Undo asks, what is
+  there is kept, and Redo brings it back. An undo or redo that stopped part way (the studio
+  closed, or a file could not be written) finishes on the next press without asking, unless
+  a file now holds neither picture, when it asks as for any outside change. The index is read as untrusted input, since
+  a workspace can come from someone else: a path outside the workspace, a copy that does
+  not match its name, a missing copy, a link where a folder should be, or a malformed or
+  oversized index is not used and nothing is deleted. The studio then falls back to the
+  old undo in a temporary folder for that run and says so, as it does when the workspace
+  cannot be locked. Files outside the workspace are undone for the run only. New chat and
+  `--fresh` do not clear the history. The workspace now keeps copies of earlier pictures
+  under `.studio`; see the Security section of the studio's documentation.
+
+- **Aseprite Studio: several conversations in one workspace.** A Chats dialog switches
+  between them, starts, renames and deletes, with each one's estimated cost and size. They
+  are kept one file each in `.studio/conversations`, at most 50; a conversation.json from
+  an earlier studio is imported once and renamed `conversation.json.migrated` (or
+  `.migrated.1` to `.migrated.99` when that name is taken; if it cannot be renamed it stays,
+  is not imported again, and the window says so at each start). Switching
+  is refused while a turn is running, and one shared undo history is kept, whose Undo and
+  Redo buttons say when a step belongs to another conversation. Each conversation
+  remembers which files it has seen, and at the start of a turn Claude is told which have
+  changed since (in another conversation, in Aseprite, or by an undo), naming up to 20.
+  The studio keeps the total spend of conversations that were deleted.
+
+- **Aseprite Studio: drawing guidance and a log of which tools were used.** The prompt no
+  longer points at a pixel-art converter the studio does not have; it says to work from an
+  attached reference with `import_image`, `quantize_palette` and a hand clean-up, or to
+  build a detailed subject in parts. A short block on working at the grid tells Claude to
+  read up to 64 by 64 as a map, write whole rows, keep one legend per sprite and render
+  once after the block-in. `import_image`, `quantize_palette` and `normalize_edge_runs`
+  are now loaded up front (31 everyday tools). Each turn writes one line to the studio's
+  log with the tools called and how many times, and the words searched for in the tool
+  list (cut to 80 characters, at most 20 a turn); never arguments or results.
+
 - **Aseprite Studio: tilemap editing.** When the layer chosen in Inspect is a tilemap,
   the stage draws its tile grid and switches the pixel tools off, each with a reason in
   its tooltip. A tileset strip in Inspect shows the tiles with their numbers (tile 0,
@@ -163,6 +203,22 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Studio review passes look harder.** A pass is its own undo step, so Undo takes back
+  the review and keeps the turn, and it stops after 12 model steps. It shows each frame in
+  colour, in value, as a silhouette and at the size a player sees it, attaches the pixel
+  map for a frame up to 64 by 64, quotes the request, looks at up to three frames, and
+  asks Claude to name up to three faults, most serious first, before editing. It is
+  skipped, with a notice, when what is left under the spending limit is less than the last
+  pass cost.
+
+- **Studio `--fresh` starts a new conversation and keeps the others.** It used to
+  discard the saved one. Because the prompt and the tool list changed, a conversation
+  saved by an earlier studio comes back as a transcript only, once: it is shown, Claude
+  starts fresh, and the window says so.
+
+- **Studio undo no longer lives in a temporary folder by default.** The temporary folder
+  is now the fallback for when the workspace history cannot be used or locked.
+
 - **Aseprite is started without API credentials in its environment.** Any variable whose
   name begins with `ANTHROPIC_` is left out of the editor's environment. Aseprite has no
   use for one, and its extensions run in batch mode too.
@@ -175,6 +231,11 @@ All notable changes to this project are documented here. The format is based on
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
 ### Fixed
+
+- **Studio: a paste queued on a selection that was then replaced** still went ahead where
+  the old selection had been, and took the selection from the one the person had drawn
+  since. It is now dropped, like any other change asked about a selection that has been
+  replaced, and a paste asked with no selection still lands where the copy came from.
 
 - **`set_tiles` reported cells it had not placed.** `placed` was the length of the list
   it was given, so an entry off the grid or naming a tile that does not exist was skipped

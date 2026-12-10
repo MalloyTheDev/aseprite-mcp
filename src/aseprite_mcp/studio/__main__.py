@@ -12,10 +12,17 @@ from pathlib import Path
 
 from .. import __version__, config
 from ..core.errors import WorkspaceError
-from . import checkpoints, launch, window
+from . import checkpoints, history, launch, window
 from .agent import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_SPEND_CAP, EFFORTS, MAX_SPEND_CAP, Session
 from .keys import API_URL, KeyStore, quiet_the_logs
-from .project import FOLDER, NAME, ConversationFile, WorkspaceRefused, claim_workspace, make_shortcut
+from .project import (
+    FOLDER,
+    Conversations,
+    ConversationsRefused,
+    WorkspaceRefused,
+    claim_workspace,
+    make_shortcut,
+)
 from .web import make_server, url_for
 
 _INSTALL = (
@@ -116,7 +123,8 @@ def _run(argv: list[str] | None) -> None:
                              f"reaches this (default {DEFAULT_SPEND_CAP:.0f}, or "
                              "ASEPRITE_STUDIO_MAX_SPEND)")
     parser.add_argument("--fresh", action="store_true",
-                        help="start a new conversation instead of picking up the saved one")
+                        help="start a new conversation instead of picking up the last one "
+                             "(the others are kept)")
     parser.add_argument("--shortcut", action="store_true",
                         help="put an Aseprite Studio shortcut on the desktop (Windows) and exit")
     how = parser.add_mutually_exclusive_group()
@@ -177,25 +185,50 @@ def _run(argv: list[str] | None) -> None:
     except WorkspaceRefused as exc:
         raise SystemExit(str(exc)) from None
     try:
-        _serve(args, cap, in_window, workspace)
+        _serve(args, cap, in_window, workspace, claimed=claim is not None)
     finally:
         if claim is not None:
             claim.release()
 
 
-def _serve(args: argparse.Namespace, cap: float | None, in_window: bool, workspace: Path) -> None:
+def _serve(args: argparse.Namespace, cap: float | None, in_window: bool, workspace: Path,
+           claimed: bool = True) -> None:
     # Before this run's own folder exists, so it cannot be mistaken for a leftover.
     checkpoints.sweep()
     keys = KeyStore()
-    store = ConversationFile(workspace / FOLDER / NAME)
-    if args.fresh:
-        store.forget()
+    conversations = Conversations(workspace / FOLDER)
+    try:
+        conversation_note = conversations.start()
+    except ConversationsRefused as exc:
+        raise SystemExit(str(exc)) from None
+    except OSError as exc:
+        raise SystemExit(f"The studio could not set up its conversations folder in the "
+                         f"workspace ({exc}).") from None
+    try:
+        # The undo history kept in the workspace, covered by the claim on it; without a
+        # claim, or with one that cannot be trusted, the temporary folder as before.
+        undo, undo_note = history.open_history(workspace, claimed)
+    except ValueError as exc:
+        raise SystemExit(f"The studio cannot start: {exc}") from None
     try:
         session = Session(_client_factory(keys), model=args.model, effort=args.effort,
-                          spend_cap=DEFAULT_SPEND_CAP if cap is None else cap, store=store)
+                          spend_cap=DEFAULT_SPEND_CAP if cap is None else cap,
+                          conversations=conversations, checkpoints=undo, history_note=undo_note)
     except ValueError as exc:
+        undo.close()
         raise SystemExit(f"The studio cannot start: {exc} Fix or unset "
                          "ASEPRITE_STUDIO_EFFORT or ASEPRITE_STUDIO_TOOLS, and start it again.") from None
+    session.conversation_note = conversation_note
+    if conversation_note:
+        print(f"aseprite-studio: {conversation_note}", file=sys.stderr)
+    if undo_note:
+        print(f"aseprite-studio: {undo_note}", file=sys.stderr)
+    if args.fresh:
+        # A new conversation; the others stay in the list, and undo is not cleared.
+        try:
+            session.reset()
+        except ValueError as exc:
+            raise SystemExit(f"--fresh could not start a new conversation: {exc}") from None
     try:
         try:
             server = make_server(session, keys=keys)

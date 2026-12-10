@@ -1188,8 +1188,8 @@ def test_after_drawing_the_model_is_shown_its_sprite_and_asked_to_look_again(tmp
     assert review["role"] == "user"
     words = review["content"][-1]["text"]
     assert "Review pass 1 for hero.aseprite." in words and "assess_sprite ok" in words
-    assert ("render_preview", {"filename": "hero.aseprite", "frame": 1,
-                               "views": ["color", "value", "silhouette"]}) in session._tools.calls
+    assert ("render_preview", {"filename": "hero.aseprite", "frame": 1, "scale": 8,
+                               "views": ["color", "value", "silhouette", "actual"]}) in session._tools.calls
     assert [e["text"] for e in events if e["type"] == "review"] == [
         "Review pass 1: Claude is looking over hero.aseprite."]
     assert _answered(session.messages)
@@ -3350,7 +3350,13 @@ def test_every_dialog_cancels_with_a_plain_button_and_no_markup_sets_a_style():
     dialogs = dict(re.findall(r"<dialog id=\"(\w+)\">(.*?)</dialog>", markup, re.S))
     assert {"askdlg", "entrydlg", "tagdlg"} <= set(dialogs)
     for name, body in dialogs.items():
-        if name != "helpdlg":           # it has only Close, which is its OK
+        if name == "helpdlg":           # it has only Close, which is its OK
+            continue
+        if name == "chatsdlg":
+            # Only Close: every change in it is made by its own buttons, so closing
+            # must not submit the form.
+            assert '<button class="btn cancel" type="button">Close</button>' in body, name
+        else:
             assert '<button class="btn cancel" type="button">Cancel</button>' in body, name
     assert " style=" not in markup and "setAttribute(\"style\"" not in script
     assert " onclick=" not in markup and " onkeydown=" not in markup
@@ -4053,6 +4059,7 @@ def _ready_to_start(monkeypatch, tmp_path):
     monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(tmp_path / "ws"))
     monkeypatch.delenv("ASEPRITE_STUDIO_MAX_SPEND", raising=False)
     monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    monkeypatch.delenv("ASEPRITE_STUDIO_UNDO_MB", raising=False)
     monkeypatch.setattr(app, "KeyStore", _Keys)
     monkeypatch.setattr(app.window, "available", lambda: True)
 
@@ -4107,6 +4114,33 @@ def _stop_in_use(monkeypatch, app, tmp_path, later):
     return [], "already open on this workspace"
 
 
+def _stop_conversations_link(monkeypatch, app, tmp_path, later):
+    def refuse(_self):
+        raise project.ConversationsRefused("The .studio/conversations folder in this workspace "
+                                           "is a link or not a folder")
+    monkeypatch.setattr(app.Conversations, "start", refuse)
+    return [], "conversations folder in this workspace is a link"
+
+
+def _stop_conversations_unwritable(monkeypatch, app, tmp_path, later):
+    def refuse(_self):
+        raise OSError("[Errno 28] No space left on device")
+    monkeypatch.setattr(app.Conversations, "start", refuse)
+    return [], "could not set up its conversations folder"
+
+
+def _stop_undo_budget(monkeypatch, app, tmp_path, later):
+    monkeypatch.setenv("ASEPRITE_STUDIO_UNDO_MB", "lots")
+    return [], "ASEPRITE_STUDIO_UNDO_MB is 'lots'"
+
+
+def _stop_fresh(monkeypatch, app, tmp_path, later):
+    def full(_self, _model, _effort):
+        raise ValueError("There are 50 conversations, which is the most the studio keeps.")
+    monkeypatch.setattr(app.Conversations, "create", full)
+    return ["--fresh"], "--fresh could not start a new conversation"
+
+
 def _stop_effort(monkeypatch, app, tmp_path, later):
     monkeypatch.setenv("ASEPRITE_STUDIO_EFFORT", "extreme")
     return [], "ASEPRITE_STUDIO_EFFORT"
@@ -4121,7 +4155,9 @@ def _stop_port(monkeypatch, app, tmp_path, later):
 
 # One per `raise SystemExit(...)` in the start-up, in the order they are reached.
 _EVERY_STOP = [_stop_shortcut, _stop_no_open, _stop_browser, _stop_sdk, _stop_spend, _stop_window,
-               _stop_workspace, _stop_in_use, _stop_effort, _stop_port]
+               _stop_workspace, _stop_in_use, _stop_conversations_link,
+               _stop_conversations_unwritable, _stop_undo_budget, _stop_effort, _stop_fresh,
+               _stop_port]
 
 
 def test_every_reason_the_start_up_stops_for_is_one_of_the_cases_below():
@@ -4421,13 +4457,16 @@ def test_a_session_tidies_its_undo_folder_only_once_no_turn_is_running(desktop):
     assert not idle.checkpoints.root.exists()
 
 
-def test_the_app_removes_its_undo_folder_and_frees_the_workspace_when_its_window_closes(
+def test_the_app_keeps_undo_in_the_workspace_and_frees_the_workspace_when_its_window_closes(
         monkeypatch, tmp_path, desktop):
+    """With the workspace claimed, the undo history is the one kept in `.studio/undo`, so
+    no temporary folder is made; the claim still ends with the window."""
     app = _ready_to_start(monkeypatch, tmp_path)
     seen = {}
 
     def window_run(_url):
         seen["folders"] = list(desktop.scratch.iterdir())
+        seen["undo"] = (tmp_path / "ws" / ".studio" / "undo").is_dir()
         with pytest.raises(project.WorkspaceInUse):
             project.claim_workspace(tmp_path / "ws")
         seen["held"] = True
@@ -4436,7 +4475,7 @@ def test_the_app_removes_its_undo_folder_and_frees_the_workspace_when_its_window
 
     app.main([])
 
-    assert len(seen["folders"]) == 1 and seen["held"]
+    assert seen["folders"] == [] and seen["undo"] and seen["held"]
     assert list(desktop.scratch.iterdir()) == []
     again = project.claim_workspace(tmp_path / "ws")
     assert again is not None, "a clean exit lets the next studio in"
