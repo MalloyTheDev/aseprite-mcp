@@ -42,7 +42,7 @@ _PAGE = _STATIC / "studio.js"
 _HARNESS = r"""
 const vm = require("vm");
 const fs = require("fs");
-const [, , scriptPath, scenarioPath] = process.argv;
+const [, , scriptPath, scenarioPath, markupPath] = process.argv;
 const scenario = fs.readFileSync(scenarioPath, "utf8");
 
 // A stand-in for anything the page touches that the scenario does not care about: it can
@@ -71,7 +71,26 @@ function stub(listeners = {}) {
       if (key === Symbol.iterator) return function* () {};
       if (key === "length") return 0;
       if (key === "children") return [];
-      if (key === "classList" || key === "style" || key === "dataset") return stub();
+      // A flag and a class list are what a real element has: `hidden` is false until it is
+      // set, and a class that was toggled on is there to be asked about.
+      if (key === "hidden") return false;
+      if (key === "classList") {
+        if (!store.has("__classes")) {
+          const names = new Set();
+          store.set("__classes", {
+            add: (...n) => n.forEach((x) => names.add(x)),
+            remove: (...n) => n.forEach((x) => names.delete(x)),
+            contains: (n) => names.has(n),
+            toggle: (n, force) => {
+              const on = force === undefined ? !names.has(n) : Boolean(force);
+              if (on) names.add(n); else names.delete(n);
+              return on;
+            },
+          });
+        }
+        return store.get("__classes");
+      }
+      if (key === "style" || key === "dataset") return stub();
       return stub();
     },
     set(_, key, value) { store.set(key, value); return true; },
@@ -87,11 +106,18 @@ let nextTimer = 1;
 const routes = [];       // [prefix, handler(request) -> {status, body} | Promise of it]
 const elements = new Map();   // one stub per id, so `$("view")` is the same element each time
 const handlers = new Map();   // id -> { type: [fn] } from addEventListener
+// What the page's own markup starts hidden, so `hidden` reads as it would in a browser.
+const startsHidden = new Set();
+for (const [tag] of fs.readFileSync(markupPath, "utf8").matchAll(/<[a-z][^>]*>/gi)) {
+  const id = /\sid="([^"]+)"/.exec(tag);
+  if (id && /\shidden(\s|>|=|\/)/.test(tag)) startsHidden.add(id[1]);
+}
 function element(id) {
   if (!elements.has(id)) {
     const listeners = {};
     handlers.set(id, listeners);
     elements.set(id, stub(listeners));
+    if (startsHidden.has(id)) elements.get(id).hidden = true;
   }
   return elements.get(id);
 }
@@ -194,7 +220,7 @@ def _run(scenario: str, tmp_path: pathlib.Path):
     harness.write_text(_HARNESS, encoding="utf-8")
     body = tmp_path / "scenario.js"
     body.write_text(scenario, encoding="utf-8")
-    done = subprocess.run([node, str(harness), str(page), str(body)],
+    done = subprocess.run([node, str(harness), str(page), str(body), str(_STATIC / "index.html")],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -3388,3 +3414,1286 @@ return out;
     assert seen["over"] is False
     assert seen["shown"] == ["100,100", "355,355"]
     assert seen["written"] == ["100,100=#ff0000", "355,355=#ff0000"]
+
+
+# ---- the on-canvas transform, snapping and the layout (canvas part 3) ----------------------
+
+_XFORM = r"""
+// Helpers for the on-canvas transform: a pointer at a fractional sprite position, the reads
+// made, a box as text, a selection made by dragging, a picture as text, and a paint with a
+// recording context, to see which handles are drawn. Snapping has its own tests.
+cam.snap = false;
+const at = (x, y, held) => Object.assign({ pointerId: 1, button: 0, altKey: false, shiftKey: false,
+  ctrlKey: false, preventDefault() {},
+  clientX: x * cam.zoom - doc.w * cam.zoom / 2, clientY: y * cam.zoom - doc.h * cam.zoom / 2 },
+  held || {});
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+const box = (r) => r && [r.x, r.y, r.w, r.h].join(",");
+const floatBox = () => carry && box(carry.t);
+const settle = async () => { for (let i = 0; i < 4; i++) await T.settle(); };
+const select = (x0, y0, x1, y1) => {
+  setTool("select"); key("Escape"); key("Escape");
+  fire("pointerdown", over(x0, y0)); fire("pointermove", over(x1, y1)); fire("pointerup", over(x1, y1));
+};
+const pull = (a, b, held) => {
+  fire("pointerdown", at(...a, held)); fire("pointermove", at(...b, held));
+  fire("pointerup", at(...b, held));
+};
+const snapshot = (pic) => {
+  const out = [];
+  for (let y = 0; y < doc.h; y++) for (let x = 0; x < doc.w; x++) out.push(pic.colour(x, y));
+  return out.join(" ");
+};
+const block = (pic, x = 8, y = 8) => {
+  pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(x, y, 4, 4);
+  pic.ctx.fillStyle = "#00ff00"; pic.ctx.fillRect(x, y, 1, 1);
+};
+const spy = (calls) => new Proxy({}, {
+  get: (t, k) => (k in t ? t[k] : k === "measureText" ? () => ({ width: 10 })
+    : () => { calls[k] = (calls[k] || 0) + 1; }),
+  set: (t, k, v) => { t[k] = v; return true; } });
+const arcs = () => { const c = {}; paint(spy(c)); return c.arc || 0; };
+const drawn = () => { const c = {}; paint(spy(c)); return c; };
+// What the page says to the person, kept: each refusal and each cancel has to say so.
+const said = [];
+toast = (text) => { said.push(text); };
+const heard = () => said.splice(0);
+// Text typed into an options field, with the field focused as it is in a browser (so the
+// page leaves what is typed alone), then Enter, or a change.
+const typeInto = (id, text, how = "change") => {
+  $(id).value = text; document.activeElement = $(id);
+  if (how === "enter") T.listeners(id, "keydown").forEach((fn) => fn({ key: "Enter", preventDefault() {} }));
+  else $(id).onchange();
+  document.activeElement = null;
+};
+"""
+
+
+def _xform(body: str):
+    return _tools(_XFORM + body)
+
+
+def test_a_transform_lifts_with_one_read_and_writes_nothing_until_it_is_committed(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const before = snapshot(pic);
+select(8, 8, 11, 11);
+const r0 = sel.rect, reads0 = reads(), out = {};
+fire("pointerdown", at(12, 12));
+out.grabbed = drag.xform && drag.xform.name;
+await settle();
+out.lifted = reads() - reads0;
+for (let i = 1; i <= 8; i++) fire("pointermove", at(12 + i, 12 + i));
+fire("pointerup", at(20, 20));
+let pos = 20;
+for (let k = 0; k < 3; k++) { pull([pos, pos], [pos - 1, pos - 1]); pos -= 1; }
+await settle();
+out.reads = reads() - reads0;
+out.writes = edits().length;
+out.buffer = snapshot(pic) === before;
+out.sameSelection = sel.rect === r0 && box(r0) === "8,8,4,4";
+out.floating = floatBox();
+return out;
+"""), tmp_path)
+
+    assert seen == {"grabbed": "se", "lifted": 1, "reads": 1, "writes": 0, "buffer": True,
+                    "sameSelection": True, "floating": "8,8,9,9"}
+
+
+_COMMITS = {
+    "enter": 'key("Enter")',
+    "apply": '$("xfapply").click()',
+    "click outside": 'fire("pointerdown", at(30, 30)); fire("pointerup", at(30, 30))',
+    "tool change": 'setTool("pencil")',
+}
+
+
+@pytest.mark.parametrize("how", list(_COMMITS))
+def test_each_way_of_committing_a_transform_is_exactly_one_write(how, tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+pull([12, 12], [14, 14]);
+await settle();
+const out = { floating: floatBox() };
+COMMIT;
+key("Enter");                              // a second commit before the first has reached the server
+await settle();
+out.writes = edits().length;
+out.written = edits().length ? written(0) : [];
+out.carry = carry;
+out.selection = box(sel.rect);
+key("Enter"); await settle();
+out.afterAgain = edits().length;
+return out;
+""".replace("COMMIT", _COMMITS[how])), tmp_path)
+
+    assert seen["floating"] == "8,8,6,6"
+    assert seen["writes"] == 1, "one write, so one undo step"
+    assert len(seen["written"]) == 36 and "8,8=#00ff00" in seen["written"]
+    # A press outside commits and starts a new selection there; a plain click selects nothing.
+    assert seen["carry"] is None and seen["selection"] == (None if how == "click outside" else "8,8,6,6")
+    assert seen["afterAgain"] == 1, "nothing is left floating to write again"
+
+
+_CANCELS = {"Escape": 'key("Escape")', "the Cancel button": '$("xfcancel").click()'}
+
+
+@pytest.mark.parametrize("how", list(_CANCELS))
+def test_cancelling_a_transform_writes_nothing_and_leaves_the_selection_as_it_was(how, tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const before = snapshot(pic);
+select(8, 8, 11, 11);
+const r0 = sel.rect;
+pull([12, 12], [16, 16]);
+await settle();
+const out = { floating: floatBox() }, reads1 = reads();
+CANCEL;
+await settle();
+out.carry = carry;
+out.sameSelection = sel.rect === r0 && box(r0) === "8,8,4,4";
+out.buffer = snapshot(pic) === before;
+out.reads = reads() - reads1;
+key("Enter"); await settle();
+out.writes = edits().length;
+return out;
+""".replace("CANCEL", _CANCELS[how])), tmp_path)
+
+    assert seen == {"floating": "8,8,8,8", "carry": None, "sameSelection": True, "buffer": True,
+                    "reads": 0, "writes": 0}
+
+
+_LOSES = {
+    "another file": 'open("b.aseprite")',
+    "another frame": "doc.frames = [{ duration: 0.1 }, { duration: 0.1 }]; showFrame(2)",
+    "another layer": 'doc.layer = "Other"; key("Enter")',
+    "the sprite read again": "open(doc.file, true)",
+    "Undo": 'press("z", { ctrlKey: true })',
+    "Redo": 'press("y", { ctrlKey: true })',
+    "Claude's turn starting": "setBusy(true)",
+}
+
+
+@pytest.mark.parametrize("how", list(_LOSES))
+def test_a_floating_transform_is_cancelled_with_nothing_written_by(how, tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+T.route("/api/undo", () => ({ status: 409, body: { error: "Nothing to undo" } }));
+T.route("/api/redo", () => ({ status: 409, body: { error: "Nothing to redo" } }));
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+const out = { began: Boolean(carry) };
+LOSE;
+out.dropped = carry === null;
+await settle();
+// Whatever the page was moved to is put back: a float that had survived would be there again.
+setBusy(false);
+doc.file = "a.aseprite"; doc.layer = "Layer 1"; doc.frame = 1; doc.buf = pic;
+doc.shown = { file: doc.file, frame: 1, w: 40, h: 40, version: doc.version };
+key("Enter"); await settle();
+out.writes = edits().length;
+return out;
+""".replace("LOSE", _LOSES[how])), tmp_path)
+
+    assert seen == {"began": True, "dropped": True, "writes": 0}
+
+
+def test_delete_cancels_a_floating_transform_and_then_erases_the_selection_as_it_was(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+press("ArrowRight"); press("ArrowRight"); press("ArrowRight"); await settle();
+const out = { floated: floatBox() };
+key("Delete"); await settle();
+out.carry = carry;
+out.writes = edits().length;
+out.written = written(0);
+return out;
+"""), tmp_path)
+
+    assert seen["floated"] == "11,8,4,4" and seen["carry"] is None and seen["writes"] == 1
+    cells = [w.split("=") for w in seen["written"]]
+    assert len(cells) == 16 and all(c == "#00000000" for _, c in cells), "an erase"
+    assert {tuple(map(int, p.split(","))) for p, _ in cells} == {
+        (x, y) for x in range(8, 12) for y in range(8, 12)}, "where the pixels were, not where they floated"
+
+
+def test_each_of_the_eight_handles_scales_the_edges_it_sits_on(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const spots = { nw: [8, 8], n: [12, 8], ne: [16, 8], e: [16, 12], se: [16, 16], s: [12, 16],
+                sw: [8, 16], w: [8, 12] };
+const out = {};
+for (const [name, [x, y]] of Object.entries(spots)) {
+  select(8, 8, 15, 15);
+  fire("pointerdown", at(x, y));
+  await settle();
+  fire("pointermove", at(x + 2, y + 3));
+  out[name] = [drag.xform && drag.xform.name, floatBox()];
+  fire("pointerup", at(x + 2, y + 3));
+}
+return out;
+"""), tmp_path)
+
+    # Each handle dragged 2 across and 3 down from the 8 x 8 box at 8, 8: the edges it sits on
+    # move by that much, the others stay.
+    assert seen == {
+        "nw": ["nw", "10,11,6,5"], "n": ["n", "8,11,8,5"], "ne": ["ne", "8,11,10,5"],
+        "e": ["e", "8,8,10,8"], "se": ["se", "8,8,10,11"], "s": ["s", "8,8,8,11"],
+        "sw": ["sw", "10,8,6,11"], "w": ["w", "10,8,6,8"]}
+
+
+def test_shift_keeps_the_proportions_alt_scales_about_the_centre_and_dragging_across_flips(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const out = {};
+const grab = async (x, y, to, held) => {
+  fire("pointerdown", at(x, y));
+  await settle();
+  fire("pointermove", at(...to, held));
+  const got = [floatBox(), carry.t.fx, carry.t.fy];
+  fire("pointerup", at(...to, held));
+  return got;
+};
+select(8, 8, 15, 11);                                     // 8 x 4
+out.freeCorner = (await grab(16, 12, [24, 14], {}))[0];
+select(8, 8, 15, 11);
+out.shiftCorner = (await grab(16, 12, [24, 14], { shiftKey: true }))[0];
+select(8, 8, 15, 11);
+out.shiftSide = (await grab(16, 10, [20, 10], { shiftKey: true }))[0];
+select(8, 8, 15, 15);                                     // 8 x 8
+out.alt = (await grab(16, 16, [18, 18], { altKey: true }))[0];
+select(8, 8, 15, 15);
+out.noAlt = (await grab(16, 16, [18, 18], {}))[0];
+select(8, 8, 11, 11);                                     // 4 x 4, the marker at its top left
+out.across = await grab(12, 12, [4, 4], {});
+key("Enter"); await settle();
+out.written = edits().length ? written(0) : [];
+return out;
+"""), tmp_path)
+
+    assert seen["freeCorner"] == "8,8,16,6", "without Shift the corner goes where the pointer is"
+    assert seen["shiftCorner"] == "8,8,16,8", "Shift: the same shape, scaled"
+    assert seen["shiftSide"] == "8,7,12,6", "a side handle scales the other way about the middle"
+    assert seen["alt"] == "6,6,12,12" and seen["noAlt"] == "8,8,10,10"
+    assert seen["across"] == ["4,4,4,4", True, True], "dragged past the opposite corner: mirrored"
+    assert len(seen["written"]) == 32
+    assert "7,7=#00ff00" in seen["written"] and "4,4=#ff0000" in seen["written"], \
+        "the marker that was top left is now bottom right"
+
+
+def test_the_turn_handle_turns_by_nearest_neighbour_while_dragged_and_shift_steps_fifteen_degrees(
+    tmp_path,
+):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);                      // centre 10, 10
+const k = 1 + (TURN_GAP / cam.zoom) / Math.hypot(2, 2);
+const spot = [10 + 2 * k, 10 - 2 * k];     // beyond the top right corner, at -45 degrees
+const to = (deg, held) => at(10 + 6 * Math.cos((-45 + deg) * Math.PI / 180),
+                             10 + 6 * Math.sin((-45 + deg) * Math.PI / 180), held);
+const out = {};
+fire("pointerdown", at(...spot));
+out.grabbed = drag.xform && drag.xform.name;
+await settle();
+fire("pointermove", to(20, { shiftKey: true })); out.shift20 = carry.t.angle;
+fire("pointermove", to(40, { shiftKey: true })); out.shift40 = carry.t.angle;
+fire("pointermove", to(40)); out.free40 = carry.t.angle;
+out.whileDragging = carry.fine;
+fire("pointerup", to(40));
+out.afterRelease = carry.fine;
+out.writesBefore = edits().length;
+key("Enter"); await settle();
+out.writes = edits().length;
+return out;
+"""), tmp_path)
+
+    assert seen == {"grabbed": "turn", "shift20": 15, "shift40": 45, "free40": 40,
+                    "whileDragging": False, "afterRelease": True, "writesBefore": 0, "writes": 1}
+
+
+def test_arrows_nudge_one_pixel_and_shift_arrows_eight_and_the_whole_nudge_is_one_write(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(60, 60); block(pic); await settle();
+select(8, 8, 11, 11);
+const reads0 = reads(), out = { steps: [] };
+const step = (name, held) => { press(name, held); out.steps.push(floatBox()); };
+step("ArrowRight"); step("ArrowRight"); step("ArrowRight");
+step("ArrowDown", { shiftKey: true });
+step("ArrowLeft", { shiftKey: true });
+step("ArrowUp");
+await settle();
+out.reads = reads() - reads0;
+out.writesBefore = edits().length;
+key("Enter"); await settle();
+out.writes = edits().length;
+out.selection = box(sel.rect);
+return out;
+"""), tmp_path)
+
+    assert seen["steps"] == ["9,8,4,4", "10,8,4,4", "11,8,4,4", "11,16,4,4", "3,16,4,4", "3,15,4,4"]
+    assert seen == {"steps": seen["steps"], "reads": 1, "writesBefore": 0, "writes": 1,
+                    "selection": "3,15,4,4"}
+
+
+def test_the_typed_fields_set_the_transform_and_apply_writes_it(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const fields = () => ["xfx", "xfy", "xfw", "xfh", "xfangle"].map((id) => $(id).value);
+// As in a browser, the field being typed in is the focused one and is left as typed.
+const type = (id, text) => {
+  $(id).value = text; document.activeElement = $(id); $(id).onchange(); document.activeElement = null;
+};
+select(8, 8, 11, 11);
+paint(spy({}));
+const out = { before: fields(), applyBefore: $("xfapply").disabled };
+type("xfx", "12.6"); type("xfy", "14"); type("xfw", "6"); type("xfh", "5");
+out.box = floatBox();
+type("xfw", "abc"); type("xfh", "");
+out.junk = floatBox();
+type("xfangle", "30");
+out.angle = [floatBox(), carry.t.angle];
+out.fields = fields();
+out.applyDuring = $("xfapply").disabled;
+out.writesBefore = edits().length;
+$("xfapply").click(); await settle();
+out.writes = edits().length;
+out.written = edits().length > 0 && written(0).length > 0;
+out.carry = carry;
+paint(spy({}));
+out.applyAfter = $("xfapply").disabled;
+return out;
+"""), tmp_path)
+
+    assert seen == {"before": ["8", "8", "4", "4", "0"], "applyBefore": True, "box": "13,14,6,5",
+                    "junk": "13,14,6,5", "angle": ["13,14,6,5", 30],
+                    "fields": ["13", "14", "6", "5", "30"], "applyDuring": False, "writesBefore": 0,
+                    "writes": 1, "written": True, "carry": None, "applyAfter": True}
+
+
+def test_a_transform_larger_than_a_selection_can_be_is_refused_and_writes_nothing(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const out = {};
+// Typed: the box stays as it was, the note says why, and Apply has nothing to write.
+select(8, 8, 11, 11);
+$("xfw").value = "70000"; document.activeElement = $("xfw"); $("xfw").onchange();
+document.activeElement = null;
+out.typed = [floatBox(), carry.hint, carry.note];
+$("xfapply").click(); await settle();
+out.typedWrites = edits().length;
+// Dragged: the handle stops at the last size that fitted; Enter writes that and no more.
+select(8, 8, 11, 11);
+fire("pointerdown", at(12, 12)); await settle();
+fire("pointermove", at(30, 30));
+fire("pointermove", at(400, 400));
+out.dragged = [floatBox(), carry.hint, carry.note];
+fire("pointerup", at(400, 400));
+key("Enter"); await settle();
+out.draggedWrites = edits().length;
+out.draggedCells = edits().length ? written(0).length : 0;
+return out;
+"""), tmp_path)
+
+    # Said while it is asked for (the hint); it is not a refusal of anything that can be applied.
+    assert seen["typed"] == ["8,8,4,4", "Too large: a selection holds up to 65,536 pixels", ""]
+    assert seen["typedWrites"] == 0
+    assert seen["dragged"] == ["8,8,22,22", "Too large: a selection holds up to 65,536 pixels", ""]
+    assert seen["draggedWrites"] == 1 and seen["draggedCells"] == 22 * 22
+
+
+def test_a_commit_that_cannot_be_made_is_refused_with_a_message_and_the_float_is_kept(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(200, 200); block(pic); block(pic, 194, 194); await settle();
+const out = {};
+// The write is counted when the handle is let go, so the note is read after pointerup.
+const outcome = async () => {
+  const before = edits().length; heard();
+  key("Enter"); await settle();
+  return { writes: edits().length - before, kept: Boolean(carry), said: heard().length };
+};
+const dragTo = async (to, corner = 8) => {
+  select(corner, corner, corner + 3, corner + 3);
+  fire("pointerdown", at(corner + 4, corner + 4)); await settle();
+  fire("pointermove", at(...to));
+  const during = carry.note;
+  fire("pointerup", at(...to));
+  return [during, carry.note, carry.warn];
+};
+out.tooMany = [await dragTo([150, 150]), await outcome()];      // 142 x 142 is 20,164 pixels
+key("Escape");
+out.fits = [await dragTo([100, 100]), await outcome()];         // 92 x 92 is 8,464
+out.partOff = [await dragTo([215, 215], 194), await outcome()]; // 21 x 21 from 194, 200 wide
+out.partSelection = box(sel.rect);
+out.partCells = written(edits().length - 1).length;
+// Wholly off the canvas, by a nudge of eight past the right edge.
+pic.ctx.clearRect(0, 0, 200, 200); block(pic, 194, 194);
+select(194, 194, 197, 197); press("ArrowRight", { shiftKey: true }); await settle();
+out.wholly = [carry.note, carry.warn, await outcome()];
+key("Escape");
+// Too large for a selection, after one change that fitted: the float stays at the last size
+// that fits, the hint says why, and Enter applies that float.
+pic.ctx.clearRect(0, 0, 200, 200); block(pic);
+select(8, 8, 11, 11); press("ArrowDown"); await settle();
+typeInto("xfw", "70000");
+out.large = [carry.hint, carry.note, floatBox(), await outcome()];
+return out;
+"""), tmp_path)
+
+    over = "Too many pixels for one change: 20,164 of 20,000"
+    # Nothing is counted while the pointer moves; the note appears when it is let go.
+    assert seen["tooMany"] == [["", over, ""], {"writes": 0, "kept": True, "said": 1}]
+    assert seen["fits"] == [["", "", ""], {"writes": 1, "kept": False, "said": 0}]
+    part = "Part is off the canvas and will be cut"
+    assert seen["partOff"] == [["", "", part], {"writes": 1, "kept": False, "said": 0}]
+    assert seen["partSelection"] == "194,194,6,6" and seen["partCells"] == 36, "cut, art and selection"
+    off = "Off the canvas: move it back in to apply"
+    assert seen["wholly"] == [off, "", {"writes": 0, "kept": True, "said": 1}]
+    large = "Too large: a selection holds up to 65,536 pixels"
+    assert seen["large"] == [large, "", "8,9,4,4", {"writes": 1, "kept": False, "said": 0}]
+
+
+def test_a_tilemap_layer_has_no_handles_and_the_arrows_lift_nothing(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); await settle();
+const out = {};
+select(8, 8, 11, 11);
+paint(spy({}));
+out.pixels = [arcs(), handlesShown()];
+doc.layers = [{ name: "Tiles", isTilemap: true, isVisible: true, opacity: 255, stackIndex: 1,
+  tileWidth: 8, tileHeight: 8, tileCount: 2 }];
+doc.layer = "Tiles";
+out.tiles = [arcs(), handlesShown()];
+const reads0 = reads();
+press("ArrowRight"); await settle();
+out.arrow = [carry, reads() - reads0];
+out.fields = ["xfx", "xfy", "xfw", "xfh", "xfangle"].map((id) => $(id).disabled);
+out.why = $("xfwhy").textContent;
+return out;
+"""), tmp_path)
+
+    assert seen["pixels"] == [2, True], "the turn handle is drawn as a ring and a disc"
+    assert seen["tiles"] == [0, False] and seen["arrow"] == [None, 0]
+    assert seen["fields"] == [True] * 5 and "tilemap" in seen["why"]
+
+
+def test_a_dragged_selection_snaps_to_each_target_within_the_reach_and_not_outside_it(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(64, 48); block(pic, 4, 4); await settle();
+cam.snap = true;
+// A floating 4 x 4 box at 4, 4, dragged from its middle by (dx, dy); the reach is 6 CSS
+// pixels, which at this zoom is 0.75 of a sprite pixel. Reported: where the box went, and
+// the target it snapped to on the axis it was moved along (null when it did not). The box's
+// own starting edges are targets too, so the other axis reads as snapped when it is not moved.
+const moved = async (dx, dy) => {
+  select(4, 4, 7, 7); press("ArrowRight"); press("ArrowLeft"); await settle();
+  fire("pointerdown", at(6, 6));
+  fire("pointermove", at(6 + dx, 6 + dy));
+  const got = floatBox(), s = drag.snapped, along = dy ? "y" : "x";
+  const target = s && s[along] !== undefined ? s[along] : null;
+  fire("pointerup", at(6 + dx, 6 + dy));
+  return [got, target];
+};
+const out = {};
+viewOf().guides.x = [30];
+out.guide = await moved(21.3, 0);            // the right edge 0.7 from the guide at 30
+out.guideOut = await moved(21, 0);           // 1 away: too far
+viewOf().guides.x = [];
+Object.assign(viewOf().grid, { on: true, x: 0, y: 0, w: 10, h: 10 });
+out.grid = await moved(11.3, 0);             // the right edge 0.7 from the grid line at 20
+out.gridOut = await moved(11, 0);
+viewOf().grid.on = false;
+out.left = await moved(-3.3, 0);             // the left edge 0.7 from the canvas's left edge
+out.leftOut = await moved(-3, 0);
+out.right = await moved(55.4, 0);            // the right edge 0.6 from the canvas's right edge, 64
+out.centreX = await moved(25.4, 0);          // the middle 0.6 from the canvas's middle, 32
+out.centreY = await moved(0, 17.4);          // and down the middle, 24
+out.top = await moved(0, -3.3);
+out.own = await moved(3.3, 0);               // the left edge 0.7 from where the selection's right was
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "guide": ["26,4,4,4", 30], "guideOut": ["25,4,4,4", None],
+        "grid": ["16,4,4,4", 20], "gridOut": ["15,4,4,4", None],
+        "left": ["0,4,4,4", 0], "leftOut": ["1,4,4,4", None],
+        "right": ["60,4,4,4", 64],
+        "centreX": ["30,4,4,4", 32], "centreY": ["4,22,4,4", 24],
+        "top": ["4,0,4,4", 0],
+        "own": ["8,4,4,4", 8],
+    }
+
+
+def test_a_scale_handle_snaps_the_side_it_drags_and_ctrl_and_shift_s_turn_snapping_over(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(64, 48); block(pic, 4, 4); await settle();
+viewOf().guides.x = [30];
+const out = {};
+// The right side handle dragged to 29.4, 0.6 from the guide; the box's width says where it went.
+const scaled = async (held) => {
+  select(4, 4, 7, 7);
+  fire("pointerdown", at(8, 6)); await settle();
+  fire("pointermove", at(29.4, 6, held));
+  const w = carry.t.w, snapped = drag.snapped && drag.snapped.x;
+  fire("pointerup", at(29.4, 6, held));
+  return [w, snapped];
+};
+// A floating box moved so that its right edge is 0.7 from the guide.
+const moved = async (held) => {
+  select(4, 4, 7, 7); press("ArrowRight"); press("ArrowLeft"); await settle();
+  fire("pointerdown", at(6, 6, held)); fire("pointermove", at(27.3, 6, held));
+  const x = carry.t.x;
+  fire("pointerup", at(27.3, 6, held));
+  return x;
+};
+cam.snap = true;
+out.on = [await scaled({}), await moved({})];
+out.onCtrl = [await scaled({ ctrlKey: true }), await moved({ ctrlKey: true })];
+cam.snap = false;
+out.off = [await scaled({}), await moved({})];
+out.offCtrl = [await scaled({ ctrlKey: true }), await moved({ ctrlKey: true })];
+// Shift+S turns the setting over, and the button says so.
+cam.snap = true;
+shifted("s"); out.toggled = [cam.snap, await moved({})];
+shifted("s"); out.toggledBack = [cam.snap, await moved({})];
+return out;
+"""), tmp_path)
+
+    # The guide at 30: snapped, the side lands on it (width 26) and the box's right edge does
+    # (x = 26); unsnapped, the pointer's own position rounds (width 25, x = 25).
+    assert seen["on"] == [[26, 30], 26] and seen["onCtrl"] == [[25, None], 25]
+    assert seen["off"] == [[25, None], 25] and seen["offCtrl"] == [[26, 30], 26]
+    assert seen["toggled"] == [False, 25] and seen["toggledBack"] == [True, 26]
+
+
+def test_a_shapes_end_snaps_and_ctrl_turns_snapping_over_for_the_line_but_fills_the_others(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(64, 48); await settle();
+cam.zoom = 2;                                  // the reach is then 3 sprite pixels
+viewOf().guides.x = [30];
+pen.size = 1; pen.shape = "square"; pen.symmetry = "off"; pen.dither = false; pen.solid = false;
+pen.ink = "#ff0000";
+// The right-most column drawn by a drag from 2, 2 to x, 9.
+const ends = async (tool, held, snap, x = 27.4) => {
+  cam.snap = snap;
+  setTool(tool);
+  const n = edits().length;
+  pull([2, 2], [x, 9], held); await settle();
+  return edits().length > n ? Math.max(...written(n).map((s) => +s.split(",")[0])) : null;
+};
+const out = {};
+out.line = [await ends("line", {}, true), await ends("line", { ctrlKey: true }, true),
+            await ends("line", {}, false), await ends("line", { ctrlKey: true }, false),
+            await ends("line", {}, true, 25.5)];
+out.rect = [await ends("rect", {}, true), await ends("rect", { ctrlKey: true }, true),
+            await ends("rect", { ctrlKey: true }, false), await ends("rect", {}, false)];
+out.ellipse = [await ends("ellipse", {}, true), await ends("ellipse", { ctrlKey: true }, true),
+               await ends("ellipse", { ctrlKey: true }, false)];
+return out;
+"""), tmp_path)
+
+    # The pixel touching the guide at 30 on the pointer's side is 29; unsnapped, the pixel under
+    # the pointer at 27.4 is 27; 4.5 from the guide is out of the reach, so 25.
+    assert seen["line"] == [29, 27, 27, 29, 25], "Ctrl turns it over for the line, both ways"
+    assert seen["rect"] == [29, 29, 27, 27], "Ctrl fills the rectangle; only Snap decides"
+    assert seen["ellipse"] == [29, 29, 27]
+
+
+def test_changing_tool_never_hides_the_bars_and_saving_changes_only_its_own_place(tmp_path):
+    # The fake has no layout, so this is the state a layout would follow: the options bar and
+    # its row keep their attributes whatever the tool, only the groups a tool uses are shown,
+    # and the status bar's other cells keep their text while Saving comes and goes.
+    seen = _run(_xform("""
+const groups = [
+  { dataset: { tools: "pencil eraser" }, hidden: false },
+  { dataset: { tools: "select lasso" }, hidden: false },
+  { dataset: { tools: "fill wand" }, hidden: false },
+];
+document.querySelectorAll = (q) => (String(q).includes("data-tools") ? groups : []);
+const pic = sprite(16, 16); await settle();
+$("options").hidden = false; $("options").className = "bar";
+$("optrow").hidden = false; $("optrow").className = "row";
+const out = { shown: {} };
+for (const tool of ["pencil", "select", "wand", "lasso", "fill", "eraser"]) {
+  setTool(tool);
+  out.shown[tool] = groups.map((g) => (g.hidden ? "-" : "x")).join("");
+}
+out.bars = [$("options").hidden, $("options").className, $("optrow").hidden, $("optrow").className];
+const status = () => ["selsize", "spot", "toolname", "footzoom"].map((id) => String($(id).textContent));
+setTool("pencil"); paint(spy({}));
+const before = status();
+fire("pointerdown", over(2, 2)); fire("pointermove", over(5, 2)); fire("pointerup", over(5, 2));
+out.saving1 = [$("saving").hidden, $("saving").textContent];
+const during = status();
+await settle(); paint(spy({}));
+out.saving2 = [$("saving").hidden, $("saving").textContent];
+// A write the server refuses leaves "Not saved", in the same place.
+T.route("/api/edit", () => ({ status: 500, body: { error: "no" } }));
+fire("pointerdown", over(2, 6)); fire("pointermove", over(5, 6)); fire("pointerup", over(5, 6));
+await settle();
+out.refused = [$("saving").hidden, $("saving").textContent];
+out.statusSame = JSON.stringify(before) === JSON.stringify(during)
+  && JSON.stringify(before) === JSON.stringify(status());
+return out;
+"""), tmp_path)
+
+    assert seen["shown"] == {"pencil": "x--", "select": "-x-", "wand": "--x", "lasso": "-x-",
+                             "fill": "--x", "eraser": "x--"}
+    assert seen["bars"] == [False, "bar", False, "row"]
+    assert seen["saving1"] == [False, "Saving"]
+    assert seen["saving2"] == [True, ""] and seen["refused"] == [False, "Not saved"]
+    assert seen["statusSame"] is True
+
+
+def test_the_options_bar_moves_what_does_not_fit_into_more_from_the_end_and_back(tmp_path):
+    seen = _run(_xform("""
+const names = ["a", "b", "c", "d"];
+const groups = names.map((name) => ({ name, hidden: false }));
+const rowList = [...groups], popList = [];
+const row = $("optrow"), pop = $("optpop"), more = $("optmore");
+const take = (g) => {
+  for (const l of [rowList, popList]) { const i = l.indexOf(g); if (i >= 0) l.splice(i, 1); }
+};
+const width = () => { row.scrollWidth = rowList.filter((g) => !g.hidden).length * 100; };
+row.children = rowList; pop.children = popList;
+row.append = (...gs) => { for (const g of gs) { take(g); rowList.push(g); } width(); };
+pop.prepend = (...gs) => { for (const g of gs) take(g); popList.unshift(...gs); width(); };
+row.clientWidth = 250; width();
+const where = () => [rowList.map((g) => g.name).join(""), popList.map((g) => g.name).join("")];
+const out = {};
+fitOptions();
+out.tight = [...where(), more.hidden];
+row.clientWidth = 450; fitOptions();
+out.roomy = [...where(), more.hidden, pop.hidden];
+// A group the tool does not use takes no room, and is not worth a More button.
+groups[3].hidden = true; row.clientWidth = 250; fitOptions();
+out.hiddenGroup = [...where(), more.hidden];
+groups[0].hidden = true; groups[1].hidden = true; groups[2].hidden = true; fitOptions();
+out.allHidden = [...where(), more.hidden];
+return out;
+"""), tmp_path)
+
+    assert seen["tight"] == ["ab", "cd", False], "the last groups go first, in order"
+    assert seen["roomy"] == ["abcd", "", True, True], "they come back when there is room"
+    assert seen["hiddenGroup"] == ["ab", "cd", False]
+    assert seen["allHidden"] == ["abcd", "", True]
+
+
+def test_each_flyout_leads_with_the_tool_used_last_and_opening_one_closes_the_other(tmp_path):
+    seen = _run(_xform("""
+const button = (tool) => ({ dataset: { tool }, lead: null,
+  classList: { toggle(name, on) { if (name === "lead") this.owner.lead = on; } } });
+const make = (tools) => tools.map((t) => { const b = button(t); b.classList.owner = b; return b; });
+const shapes = make(["line", "rect", "ellipse"]), selects = make(["select", "lasso", "wand"]);
+$("shapeset").querySelectorAll = () => shapes;
+$("selectset").querySelectorAll = () => selects;
+for (const id of ["shapeset", "selectset"]) {
+  const state = { open: false };
+  $(id).classList = { toggle(name, on) { if (name === "open") state.open = on; },
+                      contains(name) { return name === "open" && state.open; } };
+  $(id).state = state;
+}
+const lead = (set) => set.filter((b) => b.lead).map((b) => b.dataset.tool).join();
+const leads = () => [shapes, selects].map(lead);
+const out = {};
+setTool("pencil"); out.start = leads();
+setTool("ellipse"); out.ellipse = leads();
+setTool("pencil"); out.kept = leads();
+setTool("line"); setTool("wand"); out.both = leads();
+// Opening one closes the other.
+$("shapemore").onclick(); out.opened = [$("shapeset").state.open, $("selectset").state.open];
+$("selectmore").onclick(); out.swapped = [$("shapeset").state.open, $("selectset").state.open];
+$("selectmore").onclick(); out.closed = [$("shapeset").state.open, $("selectset").state.open];
+return out;
+"""), tmp_path)
+
+    assert seen["start"] == ["rect", "select"], "the rectangle and the select tool lead to begin with"
+    assert seen["ellipse"] == ["ellipse", "select"] and seen["kept"] == ["ellipse", "select"]
+    assert seen["both"] == ["line", "wand"]
+    assert seen["opened"] == [True, False] and seen["swapped"] == [False, True]
+    assert seen["closed"] == [False, False]
+
+
+def test_a_freehand_stroke_at_the_cap_keeps_the_same_pixels_on_the_row_path_and_the_stamp_path(
+    tmp_path, monkeypatch,
+):
+    # One long move with a big brush fills the stroke up. The stamps reach pixels one brush
+    # position at a time, so the cap cuts the stroke short along its length with every row
+    # complete; the row path lists pixels row by row, and used to cut it by rows instead.
+    scenario = _tools("""
+const pic = sprite(1500, 60);
+pen.tool = "pencil"; pen.size = 16; pen.shape = "square"; pen.ink = "#ff0000";
+pen.symmetry = "off"; pen.dither = false; pen.perfect = false;
+fire("pointerdown", over(0, 10)); fire("pointermove", over(1499, 10)); fire("pointerup", over(1499, 10));
+for (let i = 0; i < 4; i++) await T.settle();
+const px = written(0);
+const xs = px.map((s) => +s.split(",")[0]), ys = new Set(px.map((s) => s.split(",")[1].split("=")[0]));
+return { count: px.length, widest: Math.max(...xs), rows: ys.size, pixels: px };
+""")
+    page = pathlib.Path(os.environ.get("STUDIO_JS_UNDER_TEST") or _PAGE)
+    source = page.read_text(encoding="utf-8")
+    assert source.count("const STAMP_WORK = 2000000;") == 1
+    rows = tmp_path / "rows.js"
+    rows.write_text(source.replace("const STAMP_WORK = 2000000;", "const STAMP_WORK = 0;"),
+                    encoding="utf-8")
+    stamps = _run(scenario, tmp_path)
+    monkeypatch.setenv("STUDIO_JS_UNDER_TEST", str(rows))
+    by_rows = _run(scenario, tmp_path)
+
+    assert stamps["count"] == 20000, "the stroke stopped at the cap"
+    assert stamps["rows"] == 16 and stamps["widest"] < 1300, "every row of the brush, cut along its length"
+    assert (by_rows["count"], by_rows["rows"], by_rows["widest"]) == (
+        stamps["count"], stamps["rows"], stamps["widest"])
+    assert sorted(by_rows["pixels"]) == sorted(stamps["pixels"]), "the same pixels, whichever path"
+
+
+def test_every_preview_is_built_from_the_lifted_pixels_never_from_the_last_preview(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const out = {};
+const scaled = async (via) => {
+  pic.ctx.clearRect(0, 0, 40, 40); block(pic);              // a write is painted on the stage
+  select(8, 8, 11, 11);
+  fire("pointerdown", at(12, 12)); await settle();
+  let from = [12, 12];
+  for (const to of via) { fire("pointermove", at(...to)); from = to; }
+  fire("pointerup", at(...from));
+  const shown = JSON.stringify(carry.built.out);            // the preview, as it was built
+  const before = edits().length;
+  key("Enter"); await settle();
+  return [shown, written(before)];
+};
+const direct = await scaled([[16, 16]]);                  // 4 x 4 to 8 x 8 at once
+const viaSmall = await scaled([[10, 10], [16, 16]]);      // down to 2 x 2, then up to 8 x 8
+out.same = JSON.stringify(direct[1]) === JSON.stringify(viaSmall[1]);
+out.sameShown = direct[0] === viaSmall[0];
+out.cells = direct[1].length;
+out.marker = direct[1].filter((c) => c.endsWith("#00ff00"));
+return out;
+"""), tmp_path)
+
+    assert seen["same"] is True and seen["sameShown"] is True and seen["cells"] == 64
+    assert len(seen["marker"]) == 4, "the marker pixel, scaled to 2 x 2, with nothing blurred into it"
+
+
+def test_a_plain_drag_inside_a_selection_with_nothing_floating_still_moves_it_and_writes_at_once(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+pull([9.5, 9.5], [12.5, 9.5]); await settle();
+return { carry, writes: edits().length, selection: box(sel.rect), cells: written(0).length };
+"""), tmp_path)
+
+    assert seen == {"carry": None, "writes": 1, "selection": "11,8,4,4", "cells": 28}
+
+
+def test_a_symmetry_axis_is_a_snap_target_only_while_symmetry_is_on(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(64, 48); block(pic, 4, 4); await settle();
+cam.snap = true;
+viewOf().axisX = 40;                         // the axis at x = 20
+const moved = async () => {
+  select(4, 4, 7, 7); press("ArrowRight"); press("ArrowLeft"); await settle();
+  fire("pointerdown", at(6, 6)); fire("pointermove", at(17.3, 6));   // the right edge 0.7 from 20
+  const x = carry.t.x;
+  fire("pointerup", at(17.3, 6));
+  return x;
+};
+const out = {};
+pen.symmetry = "lr"; out.lr = await moved();
+pen.symmetry = "tb"; out.tb = await moved();
+pen.symmetry = "off"; out.off = await moved();
+return out;
+"""), tmp_path)
+
+    assert seen == {"lr": 16, "tb": 15, "off": 15}
+
+
+_STILL = "The last transform is still being written. Try again once it lands."
+
+
+def test_after_enter_with_a_slow_server_the_float_stays_drawn_and_nothing_new_starts_on_it(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const gate = T.deferred();
+T.route("/api/edit", async () => { await gate.promise; return { status: 200, body: {} }; });
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+press("Enter"); await settle();
+const out = { floating: carry, drawn: box(shownCarry() && shownCarry().t), handles: arcs() };
+out.pictureDrawn = (drawn().drawImage || 0) > 0;
+heard();
+press("ArrowRight");                                   // a nudge
+press("Enter");                                        // another commit
+typeInto("xfw", "9");                                  // a field
+fire("pointerdown", at(12, 12)); fire("pointerup", at(12, 12));    // a handle
+fire("pointerdown", at(9.5, 9.5)); fire("pointerup", at(9.5, 9.5)); // inside it
+await settle();
+out.refused = heard();
+out.writes = edits().length;
+out.carry = carry;
+// A press outside starts a new selection, and the write still completes.
+fire("pointerdown", over(20, 12)); fire("pointermove", over(24, 15)); fire("pointerup", over(24, 15));
+out.newSelection = box(sel.rect);
+gate.go(); await settle(); await settle();
+out.landed = { applying, writes: edits().length, selection: box(sel.rect), cells: written(0).length };
+return out;
+"""), tmp_path)
+
+    assert seen["floating"] is None and seen["drawn"] == "9,8,4,4" and seen["handles"] == 0
+    assert seen["pictureDrawn"] is True
+    assert seen["refused"] == [_STILL] * 4, "the nudge, the field, the handle and a press inside"
+    assert seen["writes"] == 1 and seen["carry"] is None, "nothing lost, nothing written twice"
+    assert seen["newSelection"] == "20,12,5,4"
+    assert seen["landed"] == {"applying": None, "writes": 1, "selection": "20,12,5,4", "cells": 20}
+
+
+def test_a_commit_stopped_by_claudes_turn_or_by_a_changed_pixel_says_so(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const out = {};
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+heard();
+const edits0 = edits().length;
+press("Enter");
+setBusy(true);
+await settle(); await settle();
+out.claude = [edits().length - edits0, heard().filter((t) => t.includes("Claude")).length, applying];
+setBusy(false);
+// A selected pixel changed between the lift and the write.
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+pic.ctx.fillStyle = "#0000ff"; pic.ctx.fillRect(9, 9, 1, 1);
+heard();
+const edits1 = edits().length;
+press("Enter"); await settle(); await settle();
+out.changed = [edits().length - edits1, heard().filter((t) => t.includes("changed while")).length];
+return out;
+"""), tmp_path)
+
+    assert seen["claude"] == [0, 1, None] and seen["changed"] == [0, 1]
+
+
+@pytest.mark.parametrize("keyname,held,route", [("z", {}, "undo"), ("y", {}, "redo"),
+                                                ("z", {"shiftKey": True}, "redo")])
+def test_ctrl_z_and_redo_with_a_float_cancel_only_the_float_and_the_next_press_acts(
+    keyname, held, route, tmp_path,
+):
+    held = dict(held, ctrlKey=True)
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+T.route("/api/undo", () => ({ status: 409, body: { error: "Nothing to undo" } }));
+T.route("/api/redo", () => ({ status: 409, body: { error: "Nothing to redo" } }));
+const asked = () => T.requests.filter((r) => r.path.startsWith("/api/ROUTE")).length;
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+heard();
+press("KEY", HELD); await settle();
+const out = { first: { carry, asked: asked(), said: heard() } };
+out.first.writes = edits().length;
+press("KEY", HELD); await settle();
+out.second = asked();
+return out;
+""".replace("ROUTE", route).replace("KEY", keyname).replace("HELD", json.dumps(held))), tmp_path)
+
+    assert seen["first"] == {"carry": None, "asked": 0, "said": ["Transform cancelled"], "writes": 0}
+    assert seen["second"] == 1
+
+
+def test_escape_closes_the_innermost_popover_and_does_nothing_else(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+const r0 = sel.rect, out = { order: [] };
+openFlyout("selectset", true); showOptionsPopover(true); openViewPanel(true);
+const state = () => [flyOpen, $("optpop").hidden === false, $("viewpanel").hidden === false];
+// Nothing floating: the popups close one at a time, and the selection stays throughout.
+out.start = state();
+for (let i = 0; i < 3; i++) { key("Escape"); out.order.push([state(), sel.rect === r0]); }
+// A float and a flyout: Escape closes the flyout first, then cancels the float, then lets go.
+press("ArrowRight"); await settle();
+openFlyout("shapeset", true);
+key("Escape"); out.flyout = [flyOpen, Boolean(carry), sel.rect === r0];
+key("Escape"); out.float = [Boolean(carry), sel.rect === r0];
+key("Escape"); out.last = sel.rect;
+return out;
+"""), tmp_path)
+
+    assert seen["start"] == ["selectset", True, True]
+    assert seen["order"] == [[[None, True, True], True], [[None, False, True], True],
+                             [[None, False, False], True]]
+    assert seen["flyout"] == [None, True, True] and seen["float"] == [False, True]
+    assert seen["last"] is None
+
+
+def test_play_is_refused_with_a_message_while_a_float_is_up(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+heard();
+play();
+return { carry: Boolean(carry), playing: Boolean(doc.playing), said: heard() };
+"""), tmp_path)
+
+    assert seen["carry"] is True and seen["playing"] is False
+    assert len(seen["said"]) == 1 and "transform" in seen["said"][0]
+
+
+def test_a_lasso_float_commits_over_a_changed_unselected_pixel_and_not_a_changed_selected_one(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40);
+const ring = (x, y) => ({ x, y, w: 3, h: 3,
+  mask: [[true, true, true], [true, false, true], [true, true, true]] });
+const run = async (changeAt) => {
+  pic.ctx.clearRect(0, 0, 40, 40); block(pic);
+  setTool("select"); key("Escape"); key("Escape");
+  sel.rect = ring(8, 8);
+  press("ArrowDown"); await settle();
+  pic.ctx.fillStyle = "#0000ff"; pic.ctx.fillRect(...changeAt, 1, 1);
+  heard();
+  const before = edits().length;
+  press("Enter"); await settle(); await settle();
+  return [edits().length - before, heard().filter((t) => t.includes("changed while")).length];
+};
+await settle();
+return { hole: await run([9, 9]), ring: await run([8, 8]) };
+"""), tmp_path)
+
+    assert seen == {"hole": [1, 0], "ring": [0, 1]}
+
+
+def test_enter_in_a_field_applies_the_value_and_keeps_the_float_and_a_second_enter_commits(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+typeInto("xfw", "6", "enter");
+const out = { first: [floatBox(), edits().length] };
+await settle();
+typeInto("xfw", "7", "enter");                // a float is up now: a new value is applied only
+await settle();
+out.changed = [floatBox(), Boolean(carry), edits().length];
+typeInto("xfw", "7", "enter");                // nothing new typed: this one commits
+await settle();
+out.second = [Boolean(carry), edits().length];
+return out;
+"""), tmp_path)
+
+    assert seen == {"first": ["8,8,6,4", 0], "changed": ["8,8,7,4", True, 0], "second": [False, 1]}
+
+
+def test_copy_during_a_float_copies_what_is_shown_where_it_is_shown(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+pull([12, 12], [16, 16]); await settle();                  // 4 x 4 scaled to 8 x 8
+press("ArrowRight");
+press("c", { ctrlKey: true }); await settle();
+const clip = sel.clip;
+return { box: [clip.x, clip.y, clip.rows[0].length, clip.rows.length],
+         corner: clip.rows[0][0], second: clip.rows[2][2], reads: reads() };
+"""), tmp_path)
+
+    assert seen["box"] == [9, 8, 8, 8], "the 8 x 8 float, one pixel along, not the 4 x 4 layer"
+    assert seen["corner"].startswith("#00ff00") and seen["second"].startswith("#ff0000")
+
+
+def test_a_flip_of_a_scaled_float_is_the_mirror_of_what_is_shown(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+typeInto("xfw", "6"); await settle();      // 4 wide scaled to 6 by nearest neighbour
+const greens = (row) => row.map((c, i) => (c.startsWith("#00ff00") ? i : -1)).filter((i) => i >= 0);
+const before = greens(carry.built.out[0]);
+const shown = carry.built.out.map((row) => row.slice());
+shifted("h");
+const after = greens(carry.built.out[0]);
+const mirror = shown.map((row) => row.slice().reverse());
+return { before, after, mirrored: JSON.stringify(carry.built.out) === JSON.stringify(mirror) };
+"""), tmp_path)
+
+    assert seen == {"before": [0], "after": [5], "mirrored": True}, "flipping first would give 4 and 5"
+
+
+def test_a_turned_box_does_not_snap_and_the_same_drag_unturned_does(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(64, 64); block(pic); await settle();
+cam.snap = true;
+viewOf().guides.y = [30];
+// The bottom middle handle of the 4 x 4 box at 8, 8, dragged down to 0.6 from the guide.
+const dragged = async (turn) => {
+  select(8, 8, 11, 11);
+  if (turn) typeInto("xfangle", "180");
+  fire("pointerdown", at(10, 12)); await settle();
+  fire("pointermove", at(10, 29.4));
+  const out = [drag.xform && drag.xform.name, drag.snapped && drag.snapped.y];
+  fire("pointerup", at(10, 29.4));
+  return out;
+};
+const out = { plain: await dragged(false) };
+key("Escape");
+out.turned = await dragged(true);
+return out;
+"""), tmp_path)
+
+    assert seen["plain"] == ["s", 30]
+    assert seen["turned"][1] is None and seen["turned"][0] is not None
+
+
+def test_a_move_partly_off_the_canvas_cuts_art_and_selection_and_wholly_off_is_refused(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic, 34, 8); await settle();
+const out = {};
+select(34, 8, 37, 11);
+press("ArrowRight"); press("ArrowRight"); press("ArrowRight"); await settle();   // x = 37
+out.part = [floatBox(), carry.note, carry.warn];
+heard();
+press("Enter"); await settle();
+out.written = [edits().length, written(0).filter((c) => !c.endsWith("#00000000")).length,
+               written(0).filter((c) => c.endsWith("#00000000")).length];
+out.selection = box(sel.rect);
+pic.ctx.clearRect(0, 0, 40, 40); block(pic, 34, 8);
+select(34, 8, 37, 11);
+press("ArrowRight", { shiftKey: true }); await settle();                           // x = 42
+out.wholly = [carry.note, carry.warn];
+heard();
+press("Enter"); await settle();
+out.refused = [edits().length, Boolean(carry), heard().length];
+return out;
+"""), tmp_path)
+
+    assert seen["part"] == ["37,8,4,4", "", "Part is off the canvas and will be cut"]
+    assert seen["written"] == [1, 12, 12], "three columns put down, the four old ones' pixels erased"
+    assert seen["selection"] == "37,8,3,4"
+    assert seen["wholly"] == ["Off the canvas: move it back in to apply", ""]
+    assert seen["refused"] == [1, True, 1], "no second write, the float kept, one message"
+
+
+def test_a_selection_over_65536_pixels_is_refused_before_any_read(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(300, 300); await settle();
+setTool("select");
+sel.rect = { x: 0, y: 0, w: 300, h: 300 };            // 90,000 pixels
+heard(); const reads0 = reads();
+press("ArrowRight"); await settle();
+return { carry, reads: reads() - reads0, said: heard() };
+"""), tmp_path)
+
+    assert seen["carry"] is None and seen["reads"] == 0
+    assert len(seen["said"]) == 1 and "90,000" in seen["said"][0]
+
+
+def test_alt_on_a_handle_scales_from_the_centre_instead_of_picking_a_colour(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+pen.ink = "#123456";
+select(8, 8, 15, 15);
+fire("pointerdown", at(16, 16, { altKey: true })); await settle();
+const grabbed = drag.xform && drag.xform.name;
+fire("pointermove", at(18, 18, { altKey: true }));
+const box1 = floatBox();
+fire("pointerup", at(18, 18, { altKey: true }));
+return { grabbed, box: box1, ink: pen.ink };
+"""), tmp_path)
+
+    assert seen == {"grabbed": "se", "box": "6,6,12,12", "ink": "#123456"}
+
+
+def test_angles_are_whole_tenths_of_a_degree(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+const out = {};
+for (const text of ["30.04", "30.06", "-0.04", "359.97", "-90", "0.3"]) {
+  typeInto("xfangle", text); out[text] = carry.t.angle;
+}
+typeInto("xfangle", "30"); shifted("h"); out.flipped = carry.t.angle;
+return out;
+"""), tmp_path)
+
+    assert seen == {"30.04": 30, "30.06": 30.1, "-0.04": 0, "359.97": 0, "-90": 270, "0.3": 0.3,
+                    "flipped": 330}
+
+
+_QUEUED = {
+    "nothing drops it": ("", None),
+    "the next frame by key": ('key(".")', "frame, layer or file changed"),
+    "a frame cell": ("cellClick(2)", "frame, layer or file changed"),
+    "another layer": ('doc.layer = "Other"; key("Enter")', "frame, layer or file changed"),
+    "another file": ('open("b.aseprite")', "sprite was read again"),
+    "the sprite read again": ("open(doc.file, true)", "sprite was read again"),
+    "Claude's turn": ("setBusy(true)", "Claude started drawing"),
+    "a replaced selection": ("sel.rect = { x: 0, y: 0, w: 2, h: 2 }", "selection changed"),
+    "a failed lift read": ("failing = true", "The transform was not applied: boom"),
+    "Escape": ('key("Escape")', "The transform was not applied."),
+    "Ctrl+Z": ('press("z", { ctrlKey: true })', "Transform cancelled"),
+}
+
+
+@pytest.mark.parametrize("how", list(_QUEUED))
+def test_an_enter_queued_while_the_lift_is_read_writes_once_or_says_once_why_not(how, tmp_path):
+    drop, expected = _QUEUED[how]
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+T.route("/api/undo", () => ({ status: 409, body: { error: "Nothing to undo" } }));
+// The cells of the frame strip, to click one as a person does.
+const made = [];
+document.createElement = (tag) => {
+  const node = { tag, children: [], className: "", textContent: "", dataset: {}, style: {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, setAttribute() {},
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    getContext: () => ({ clearRect() {}, fillRect() {}, putImageData() {}, drawImage() {},
+      createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) }) };
+  made.push(node);
+  return node;
+};
+showReel();
+const cellClick = (n) => made.filter((x) => x.title && x.title.startsWith("Frame " + n)).pop().onclick();
+// The lift's read is held back, so the Enter comes in while it is still being read.
+let failing = false;
+const gate = T.deferred();
+const lifted = Array.from({ length: 4 }, () => Array(4).fill("#ff0000ff"));
+T.route("/api/pixels", async () => {
+  await gate.promise;
+  return failing ? { status: 500, body: { error: "boom" } } : { status: 200, body: { rows: lifted } };
+});
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+heard();
+const before = edits().length;
+key("Enter"); await settle();
+const queued = Boolean(carry && carry.whenRead), writesBefore = edits().length - before;
+DROP;
+gate.go(); await settle(); await settle();
+return { queued, writesBefore, writes: edits().length - before, said: heard(), carry: Boolean(carry) };
+""".replace("DROP", drop or "0")), tmp_path)
+
+    assert seen["queued"] is True and seen["writesBefore"] == 0 and seen["carry"] is False
+    if expected is None:
+        assert seen["writes"] == 1 and seen["said"] == [], "one write when the read lands"
+    else:
+        assert seen["writes"] == 0 and len(seen["said"]) == 1, "nothing written, one message"
+        assert expected in seen["said"][0]
+
+
+def test_copy_of_a_float_partly_off_the_canvas_is_cut_and_paste_puts_back_what_was_shown(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+typeInto("xfx", "-2"); await settle();           // 4 x 4 with two columns left of the canvas
+heard();
+press("c", { ctrlKey: true }); await settle();
+const k = sel.clip;
+const out = { said: heard(), clip: k && [k.x, k.y, k.rows[0].length, k.rows.length] };
+// Nothing selected, so the paste lands where the copy came from.
+key("Escape"); key("Escape");
+const before = edits().length;
+press("v", { ctrlKey: true }); await settle();
+out.written = written(before).slice().sort();
+return out;
+"""), tmp_path)
+
+    assert seen["said"] == ["Copied"] and seen["clip"] == [0, 8, 2, 4]
+    # Columns 0 and 1 of the canvas, rows 8 to 11: the green marker was off the canvas.
+    assert seen["written"] == sorted(f"{x},{y}=#ff0000" for x in (0, 1) for y in range(8, 12))
+
+
+def test_copy_of_a_float_wholly_off_the_canvas_copies_nothing_and_says_so(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+typeInto("xfx", "-10"); await settle();
+sel.clip = null;
+heard();
+press("c", { ctrlKey: true }); await settle();
+return { said: heard(), clip: sel.clip, kept: Boolean(carry) };
+"""), tmp_path)
+
+    assert seen["clip"] is None and seen["kept"] is True
+    assert seen["said"] == ["None of it is on the canvas, so nothing was copied."]
+
+
+_NOUNS = {
+    "transform": ('select(8, 8, 11, 11); press("ArrowRight"); await settle(); key("Enter")',
+                  "That transform"),
+    "selection change": ('select(8, 8, 11, 11); shifted("h")', "That change to the selection"),
+    "erase": ('select(8, 8, 11, 11); key("Delete")', "That erase"),
+    "paste": ('select(8, 8, 11, 11); sel.clip = { x: 8, y: 8, rows: [["#ff0000ff"]], mask: null }; '
+              'press("v", { ctrlKey: true })', "That paste"),
+    "stroke": ("setTool('pencil'); fire('pointerdown', over(20, 20)); fire('pointerup', over(20, 20))",
+               "That stroke"),
+}
+
+
+@pytest.mark.parametrize("what", list(_NOUNS))
+def test_a_refused_write_is_named_for_what_was_asked(what, tmp_path):
+    todo, start = _NOUNS[what]
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+T.route("/api/edit", () => ({ status: 500, body: { error: "disk full" } }));
+heard();
+TODO;
+await settle(); await settle();
+return heard();
+""".replace("TODO", todo)), tmp_path)
+
+    assert seen == [start + " was not saved. disk full"]
+
+
+def test_while_a_handle_is_dragged_nothing_is_built_and_it_is_built_once_on_release(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+// Every result worked out from the lifted pixels goes through transformChange(...).grid.
+const real = transformChange;
+let builds = 0;
+transformChange = (t, fine) => {
+  const change = real(t, fine), grid = change.grid;
+  change.grid = (...args) => { builds += 1; return grid(...args); };
+  return change;
+};
+const out = {};
+select(8, 8, 11, 11);
+fire("pointerdown", at(12, 12)); await settle();          // the corner handle: the lift is built
+builds = 0;
+for (let i = 1; i <= 8; i++) fire("pointermove", at(12 + i * 0.5, 12 + i * 0.5));
+out.duringScale = builds;
+out.sketch = [carry.sketch, carry.note, carry.hint];
+fire("pointerup", at(16, 16));
+out.onRelease = builds; builds = 0;
+out.box = floatBox();
+const before = edits().length;
+key("Enter"); await settle();
+out.commitBuilds = builds;                                // the write's own build, from a fresh read
+out.writes = edits().length - before;
+out.cells = written(before).filter((c) => c.endsWith("#ff0000") || c.endsWith("#00ff00")).sort();
+
+// A turn handle is the same.
+pic.ctx.clearRect(0, 0, 40, 40); block(pic);
+select(8, 8, 11, 11);
+const k = 1 + (TURN_GAP / cam.zoom) / Math.hypot(2, 2);
+fire("pointerdown", at(10 + 2 * k, 10 - 2 * k)); await settle();
+builds = 0;
+for (let deg = 5; deg <= 40; deg += 5) {
+  const a = (-45 + deg) * Math.PI / 180;
+  fire("pointermove", at(10 + 6 * Math.cos(a), 10 + 6 * Math.sin(a)));
+}
+out.duringTurn = builds;
+fire("pointerup", at(10 + 6 * Math.cos(-5 * Math.PI / 180), 10 + 6 * Math.sin(-5 * Math.PI / 180)));
+out.turnOnRelease = builds;
+return out;
+"""), tmp_path)
+
+    assert seen["duringScale"] == 0 and seen["sketch"] == [True, "", ""]
+    assert seen["onRelease"] == 1 and seen["box"] == "8,8,8,8"
+    assert seen["commitBuilds"] == 1 and seen["writes"] == 1
+    # 4 x 4 scaled to 8 x 8 by nearest neighbour, worked out here from the picture itself:
+    # every pixel becomes a 2 x 2 block, and the green marker the one at the top left.
+    expected = [f"{x},{y}=" + ("#00ff00" if x < 10 and y < 10 else "#ff0000")
+                for x in range(8, 16) for y in range(8, 16)]
+    assert seen["cells"] == sorted(expected)
+    assert seen["duringTurn"] == 0 and seen["turnOnRelease"] == 1

@@ -5165,7 +5165,7 @@ def _canvas_js(names, body):
     which a body can set lower (`globalThis.STAMP_WORK = 0`) to take that path every time."""
     names, head = list(names), _CANVAS_HEAD
     if "pixelSet" in names and "pixelRuns" not in names:
-        names.append("pixelRuns")
+        names += ["pixelRuns", "stampWork"]
         head += _page_const("STAMP_WORK")
     return _node(head + _page_functions(*names)
                  + "\nconsole.log(JSON.stringify((() => {" + body + "})()));")
@@ -5993,6 +5993,332 @@ return out;""")
     assert stamps.index("> STAMP_WORK) return pixelRuns(") < stamps.index("for (const [cx, cy] of points)")
 
 
+def test_a_stroke_that_fills_up_keeps_the_same_pixels_on_either_path():
+    """A freehand move past STAMP_WORK takes the row path, which lists pixels in another
+    order; when the stroke fills up part way, `reachedFirst` keeps what the stamps reach
+    first. Random moves, brushes, axes, dither, selections, strokes already part drawn and
+    pixels the tool leaves (the eraser over nothing), the row path forced for every call:
+    the pixels drawn and whether it says it is full are those of the stamp by stamp list
+    run through extendStroke's loop. Then the reviewer's case at full size."""
+    got = _canvas_js([*_BRUSH, "reachedFirst"], _UNBOUNDED_JS + """
+const loop = (want, stroke, leaves, edit) => {
+  const s = new Set(stroke), drawn = [];
+  let full = false;
+  for (const [x, y] of want) {
+    const k = x + "," + y;
+    if (s.has(k) || leaves(x, y)) continue;
+    if (s.size >= edit) { full = true; break; }
+    s.add(k); drawn.push(k);
+  }
+  return drawn.sort().join(" ") + (full ? " full" : "");
+};
+const trial = (W, H, points, o, stroke, leaves, edit) => {
+  const room = edit - stroke.size, counts = ([x, y]) => !stroke.has(x + "," + y) && !leaves(x, y);
+  Object.assign(o, { w: W, h: H, cap: stroke.size + edit });
+  let want = reference(points, o);
+  if (want.length > o.cap) want = want.slice(0, o.cap + 1);
+  globalThis.STAMP_WORK = 0;
+  let calls = 0;
+  const plain = pixelSet;
+  pixelSet = (p, q) => { calls++; return plain(p, q); };
+  const got = reachedFirst(points, o, counts, room, plain(points, o));
+  pixelSet = plain;
+  globalThis.STAMP_WORK = 2000000;
+  return { same: loop(want, stroke, leaves, edit) === loop(got, stroke, leaves, edit),
+           full: loop(want, stroke, leaves, edit).endsWith("full"), calls, n: points.length };
+};
+const differ = [];
+let fills = 0, capped = 0, maxCalls = 0;
+for (let t = 0; t < 500; t++) {
+  const W = ri(4, 40), H = ri(4, 40), points = [];
+  let at = [ri(-5, W + 5), ri(-5, H + 5)];
+  for (let k = ri(1, 160); k > 0; k--) { points.push(at); at = [at[0] + ri(-2, 2), at[1] + ri(-2, 2)]; }
+  const stroke = new Set();
+  for (let k = ri(0, 60); k > 0; k--) stroke.add(ri(0, W - 1) + "," + ri(0, H - 1));
+  const m = ri(2, 7), leaves = R() < 0.4 ? (x, y) => (x * 7 + y * 3) % m === 0 : () => false;
+  let s = null;
+  if (R() < 0.3) {
+    s = { x: ri(0, W - 1), y: ri(0, H - 1), w: ri(1, W), h: ri(1, H) };
+    if (R() < 0.5) s.mask = Array.from({ length: s.h }, () => Array.from({ length: s.w }, () => R() < 0.6));
+  }
+  const o = { size: ri(1, 9), shape: R() < 0.5 ? "round" : "square", sel: s,
+              axes: R() < 0.5
+                ? { x: R() < 0.7 ? ri(0, 2 * W) : null, y: R() < 0.5 ? ri(0, 2 * H) : null } : null,
+              dither: [false, "checker", "25", "75"][ri(0, 3)] };
+  const edit = Math.max(stroke.size, ri(1, 300));
+  const r = trial(W, H, points, o, stroke, leaves, edit);
+  if (r.full) fills++;
+  if (reference(points, o).length > o.cap) capped++;
+  maxCalls = Math.max(maxCalls, r.calls / Math.max(1, Math.log2(r.n + 1)));
+  if (!r.same && differ.length < 4) differ.push({ t, W, H, points: points.length, o, edit });
+}
+// The reviewer's probe: a stroke of 19,000 pixels, then one fast move 3,601 pixels long
+// with a round 16 brush mirrored both ways on a 4000 x 4000 sprite.
+const big = new Set();
+for (let i = 0; i < 19000; i++) big.add((i % 100) + "," + (3000 + Math.floor(i / 100)));
+const move = line({ x: 100, y: 500 }, { x: 3700, y: 500 });
+const o = { size: 16, shape: "round", axes: { x: 4000, y: 4000 }, w: 4000, h: 4000, cap: 19000 + 20000 };
+const rowPath = move.length * brushOffsets(16, true).length * 4 > 2000000;
+const t0 = Date.now();
+const fast = reachedFirst(move, o, ([x, y]) => !big.has(x + "," + y), 1000, pixelSet(move, o));
+const ms = Date.now() - t0;
+const slow = reference(move, o).slice(0, o.cap + 1);
+const never = () => false;
+return { differ, fills, capped, maxCalls, rowPath, ms,
+         big: loop(fast, big, never, 20000) === loop(slow, big, never, 20000),
+         bigFull: loop(fast, big, never, 20000).endsWith("full") };""")
+
+    assert got["differ"] == [], "the same pixels drawn, and the same full or not"
+    assert got["fills"] > 100 and got["capped"] > 5, "the trials do fill up, and hit the cap"
+    assert got["maxCalls"] < 4, "halving: a few pixelSet calls for each doubling of the move"
+    assert got["rowPath"] and got["big"] and got["bigFull"]
+    assert got["ms"] < 1500, "the whole move stays a bounded piece of work"
+    stroke = _page_functions("extendStroke")
+    assert "reachedFirst(path, o, counts, EDIT_CAP - drag.stroke.size, want)" in stroke
+    assert stroke.index("if (!colour) continue;") < stroke.index("if (drag.stroke.size >= EDIT_CAP)")
+
+
+_TRANSFORM = ["angleOf", "angleFrame", "angleBox", "turnedBox", "turnedRows", "scaledRows", "angleRows",
+              "pixelIds", "scale2x", "nearestRows", "transformChange", "transformFits", "liftedTransform",
+              "onlyMoved", "tenthOf", "turnOf", "fromBox", "intoBox", "handleSpots", "handleUnder",
+              "scaledBy", "turnedBy", "transformWords"]
+
+
+def _transform_js(body):
+    return _canvas_js(_TRANSFORM, _page_const("SIDES") + "globalThis.SELECTION_CAP = 65536;\n" + body)
+
+
+def test_a_scale_handle_keeps_the_opposite_side_or_the_centre_and_mirrors_across_it():
+    """The bottom right handle of a box at (10, 20), 8 x 4: dragged to (22, 30) the top left
+    stays put; with Alt the centre does; with Shift the proportions are kept (the larger of
+    the two scales wins); a side handle with Shift scales the other way about the centre;
+    dragged past the opposite side the box mirrors; a turned box scales along its own sides."""
+    got = _transform_js("""
+const t0 = { x: 10, y: 20, w: 8, h: 4, fx: false, fy: false, angle: 0 };
+const box = (t) => [t.x, t.y, t.w, t.h, t.fx, t.fy];
+const turned = { x: 0, y: 0, w: 10, h: 4, fx: false, fy: false, angle: 90 };
+return {
+  plain: box(scaledBy(t0, "se", { x: 22, y: 30 }, {})),
+  alt: box(scaledBy(t0, "se", { x: 22, y: 30 }, { alt: true })),
+  shift: box(scaledBy(t0, "se", { x: 22, y: 28 }, { shift: true })),
+  shiftAlt: box(scaledBy(t0, "se", { x: 18, y: 24 }, { shift: true, alt: true })),
+  side: box(scaledBy(t0, "e", { x: 30, y: 99 }, {})),
+  sideShift: box(scaledBy(t0, "e", { x: 26, y: 99 }, { shift: true })),
+  top: box(scaledBy(t0, "n", { x: 0, y: 14 }, {})),
+  crossed: box(scaledBy(t0, "e", { x: 4, y: 22 }, {})),
+  crossedBoth: box(scaledBy(t0, "se", { x: 6, y: 17 }, {})),
+  twiceCrossed: box(scaledBy(scaledBy(t0, "e", { x: 4, y: 22 }, {}), "w", { x: 14, y: 22 }, {})),
+  tiny: box(scaledBy(t0, "se", { x: 10, y: 20 }, {})),
+  turnedSide: (() => {
+    const t = scaledBy(turned, "e", fromBox(turned, 9, 0), {});
+    return [t.w, t.h, fromBox(t, -t.w / 2, 0)];
+  })(),
+};""")
+
+    assert got["plain"] == [10, 20, 12, 10, False, False], "the top left corner stays put"
+    assert got["alt"] == [6, 14, 16, 16, False, False], "the centre (14, 22) stays put"
+    assert got["shift"] == [10, 20, 16, 8, False, False], "x1.5 across, x2 down: the larger, both ways"
+    assert got["shiftAlt"] == [10, 20, 8, 4, False, False], "about the centre, proportions kept"
+    assert got["side"] == [10, 20, 20, 4, False, False], "a side handle leaves the other size alone"
+    assert got["sideShift"] == [10, 18, 16, 8, False, False], "with Shift the height follows, centred"
+    assert got["top"] == [10, 14, 8, 10, False, False], "the bottom stays put"
+    assert got["crossed"] == [4, 20, 6, 4, True, False], "past the left side: mirrored, from x 4 to 10"
+    assert got["crossedBoth"] == [6, 17, 4, 3, True, True]
+    assert got["twiceCrossed"] == [10, 20, 4, 4, False, False], "mirrored twice is not mirrored"
+    assert got["tiny"][2:4] == [1, 1], "never smaller than a pixel"
+    w, h, left = got["turnedSide"]
+    assert [w, h] == [14, 4], "a box turned 90 degrees scales along its own width"
+    assert abs(left["x"] - 5) < 1e-9 and abs(left["y"] + 3) < 1e-9, "its own left side, now on top, stays put"
+
+
+def test_the_turn_handle_turns_by_the_angle_swept_and_shift_steps_by_fifteen_degrees():
+    got = _transform_js("""
+const t0 = { x: 0, y: 0, w: 10, h: 10, fx: false, fy: false, angle: 0 };
+const c = { x: 5, y: 5 }, rad = (deg) => deg * Math.PI / 180;
+const around = (deg) => ({ x: c.x + 10 * Math.cos(rad(deg)), y: c.y + 10 * Math.sin(rad(deg)) });
+const from = around(-45);
+return {
+  quarter: turnedBy(t0, from, around(45), {}).angle,
+  back: turnedBy(t0, from, around(-90), {}).angle,
+  free: turnedBy(t0, from, around(-45 + 23.456), {}).angle,
+  stepped: [7, 8, 22, 23, 37.4, 37.6].map((d) => turnedBy(t0, from, around(-45 + d), { shift: true }).angle),
+  fromTurned: turnedBy(Object.assign({}, t0, { angle: 350 }), from, around(-25), {}).angle,
+  spots: (() => { const s = handleSpots(t0, 2); return [s.nw, s.se, s.n, s.turn.x > 10, s.turn.y < 0]; })(),
+  under: [handleUnder(t0, { x: 10.2, y: 0.3 }, 0.6, 2), handleUnder(t0, { x: 5, y: 5 }, 0.6, 2),
+          handleUnder(t0, { x: 5, y: -0.4 }, 0.6, 2), handleUnder(t0, { x: 20, y: 20 }, 0.6, 2),
+          handleUnder({ x: 0, y: 0, w: 2, h: 2, angle: 0 }, { x: 0.1, y: 0.1 }, 0.6, 2)],
+  words: transformWords({ x: 3, y: -2, w: 5, h: 6, fx: true, fy: false, angle: 30 }),
+};""")
+
+    assert got["quarter"] == 90, "clockwise on the screen is positive"
+    assert got["back"] == 315
+    assert got["free"] == 23.5, "to a tenth of a degree"
+    assert got["stepped"] == [0, 15, 15, 30, 30, 45], "Shift: the nearest 15 degrees"
+    assert got["fromTurned"] == 10, "added to the angle the drag started at, round to 0..360"
+    nw, se, n, right, above = got["spots"]
+    assert nw == {"x": 0, "y": 0} and se == {"x": 10, "y": 10} and n == {"x": 5, "y": 0}
+    assert right and above, "the turn handle is outside the top right corner"
+    assert got["under"] == ["ne", "inside", "n", None, "inside"], "a box too small for both: inside moves"
+    assert got["words"] == "x 3, y -2, 5 x 6, 30 deg, mirrored"
+
+
+def test_a_transform_is_built_from_the_lifted_pixels_and_never_degrades():
+    """Scaled down to 1 x 1 and back up, a transform is worked out from the pixels lifted,
+    so it equals the direct scale. Mirror then scale, the turn by RotSprite or by nearest
+    neighbour, quarter turns exact either way; the size cap is asked before anything is
+    built."""
+    got = _transform_js("""
+const R = "#ff0000", G = "#00ff00", B = "#0000ff", _ = "#00000000";
+const rows = [[R, G, _, B], [R, R, G, B], [_, R, R, G]];
+const t = (o) => Object.assign({ x: 0, y: 0, w: 4, h: 3, fx: false, fy: false, angle: 0 }, o);
+const build = (o, fine) => transformChange(t(o), fine).grid(rows, false);
+const kept = (g) => g.flat().every((c) => c === false || rows.flat().includes(c));
+return {
+  up: JSON.stringify(build({ w: 8, h: 6 }, true)) === JSON.stringify(scaledRows(rows, 8, 6)),
+  identity: JSON.stringify(build({}, true)) === JSON.stringify(rows),
+  mirrored: build({ fx: true }, true)[0],
+  flipped: build({ fy: true }, true)[0],
+  quarter: JSON.stringify(build({ angle: 90 }, false)) === JSON.stringify(turnedRows(rows, "cw")),
+  quarterFine: JSON.stringify(build({ angle: 90 }, true)) === JSON.stringify(turnedRows(rows, "cw")),
+  coloursKept: kept(build({ w: 9, h: 7, angle: 33 }, false)),
+  fineKept: kept(build({ w: 9, h: 7, angle: 33 }, true)),
+  sameFrame: (() => {
+    const a = build({ angle: 33 }, false), b = build({ angle: 33 }, true);
+    return [a.length, a[0].length, b.length, b[0].length];
+  })(),
+  fits: [transformFits(t({ w: 256, h: 256 })), transformFits(t({ w: 257, h: 256 })),
+         transformFits(t({ w: 256, h: 256, angle: 45 })),
+         transformFits(t({ w: 100, h: 100, angle: 45 }))],
+  moved: [{ x: 5 }, { angle: 360 }, { fx: true }].map((o) => onlyMoved(t(o), { w: 4, h: 3 })),
+};""")
+
+    assert got["up"] and got["identity"]
+    assert got["mirrored"] == ["#0000ff", "#00000000", "#00ff00", "#ff0000"]
+    assert got["flipped"] == ["#00000000", "#ff0000", "#ff0000", "#00ff00"]
+    assert got["quarter"] and got["quarterFine"], "quarter turns are the exact rearrangement"
+    assert got["coloursKept"] and got["fineKept"], "only colours that went in come out"
+    assert got["sameFrame"][:2] == got["sameFrame"][2:], "the preview turn and RotSprite share a frame"
+    assert got["fits"] == [True, False, False, True], "the scaled box and the turned box are each capped"
+    assert got["moved"] == [True, True, False]
+
+
+def test_snapping_takes_the_nearest_target_within_reach_and_ties_go_to_the_first():
+    got = _canvas_js(["snapFind", "snapTo", "snapShift", "snapPixel", "rulerStep", "rulerMinor"], """
+return {
+  nearest: snapFind(10.4, [0, 12, 10, 16], 3),
+  tie: [snapFind(5, [4, 6], 1), snapFind(5, [6, 4], 1)],
+  outside: [snapFind(5, [7.01], 2), snapFind(5, [7], 2), snapFind(5, [], 9)],
+  to: [snapTo(5.2, [5], 0.5), snapTo(5.2, [9], 0.5)],
+  shift: [snapShift([3.6, 11.6, 7.6], [12, 4], 1), snapShift([3.5, 11.5], [12, 3], 0.5),
+          snapShift([3, 11], [20], 1)],
+  pixel: [15.7, 16.2, 13.2, 16].map((v) => snapPixel(v, [16], 1)),
+  minor: [rulerMinor(10, 8, 5), rulerMinor(10, 2, 5), rulerMinor(10, 0.5, 5), rulerMinor(1, 64, 5),
+          rulerMinor(50, 1, 5), rulerMinor(5, 4, 5)],
+};""")
+
+    assert got["nearest"] == 10
+    assert got["tie"] == [4, 6], "of two as near, the first listed"
+    assert got["outside"] == [None, 7, None], "the reach is inclusive, and nothing past it snaps"
+    assert got["to"] == [5, 5.2]
+    shift, tie, none = got["shift"]
+    assert abs(shift["d"] - 0.4) < 1e-9 and shift["at"] == 4, "the nearest edge to its nearest target"
+    assert tie == {"d": -0.5, "at": 3}, "a tie between edges goes to the first edge"
+    assert none is None
+    assert got["pixel"] == [{"pixel": 15, "at": 16}, {"pixel": 16, "at": 16}, {"pixel": 13, "at": None},
+                            {"pixel": 16, "at": 16}], "the pixel touching the target on the pointer's side"
+    assert got["minor"] == [1, 5, 0, 0, 5, 0]
+
+
+def test_the_transform_writes_once_and_reads_once_before_it():
+    """The commit is one lineWrite; the lift is one read in the write line; the preview is an
+    overlay and never touches the stage's picture or the layer."""
+    commit = _page_functions("commitCarry")
+    assert commit.count("lineWrite(") == 1 and "readSelected(" in commit
+    assert "sameSelected(rows, c.rows, r.mask)" in commit, "what was lifted is written over"
+    assert "transformChange(t, true)" in commit, "RotSprite is what is written"
+    lift = _page_functions("beginCarry")
+    assert lift.count("readSelected(") == 1 and "keeps()" in lift
+    preview = _page_functions("buildCarry") + _page_functions("overlayCarry") + _page_functions("setCarry") \
+        + _page_functions("moveTransform") + _page_functions("overlayHandles") + _page_functions("countCarry")
+    for writing in ("plot(", "commit(", "lineWrite(", "queued(", "call(", "setPixel(", "doc.buf", "lay."):
+        assert writing not in preview, writing
+    assert "transformFits(t)" in _page_functions("buildCarry").split("changed(")[0], "the cap before building"
+    rule = _page_functions("setTool") + _page_functions("setBusy") + _page_functions("stepBack") \
+        + _page_functions("open") + _page_functions("showFrame") + _page_functions("eraseSelection")
+    assert "commitCarry(true)" in _page_functions("setTool")
+    for cancelled in ("setBusy", "stepBack", "open", "eraseSelection"):
+        assert "dropCarry(" in _page_functions(cancelled), cancelled
+    moving = _page_functions("moveTransform")
+    assert "setCarry(c, t, c.fine, false);" in moving, "a move does not count"
+    assert "setCarry(c, t, false, false, true);" in moving, "a handle drag sketches and builds nothing"
+    assert "buildCarry(" not in _page_functions("sketchCarry"), "a sketch builds nothing"
+    assert "carrying();" in _page_functions("showFrame") and rule
+
+
+def test_every_control_has_a_name_none_is_out_of_reach_and_the_options_bar_has_one_height():
+    """Static markup: every input and select is labelled (by a label around it or an
+    aria-label), every button has text or an aria-label, nothing is taken out of the tab
+    order, no element carries a style, a disabled control names its reason, the flyout
+    sets each have their opening button, and the options bar is one row of a fixed height
+    that never wraps, so switching tools never moves the stage."""
+    import re
+    from html.parser import HTMLParser
+
+    markup = web.resources.files("aseprite_mcp.studio").joinpath("static", "index.html").read_text("utf-8")
+    css = web.resources.files("aseprite_mcp.studio").joinpath("static", "studio.css").read_text("utf-8")
+
+    class Walk(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack, self.unnamed, self.styled, self.untabbable, self.buttons = [], [], [], [], []
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            if "style" in a:
+                self.styled.append(tag)
+            if a.get("tabindex", "0").startswith("-"):
+                self.untabbable.append(a.get("id"))
+            if tag in ("input", "select", "textarea") and a.get("type") != "hidden" and "hidden" not in a:
+                labelled = "aria-label" in a or "aria-labelledby" in a \
+                    or any(t == "label" for t, _ in self.stack)
+                if not labelled:
+                    self.unnamed.append(a.get("id"))
+            if tag == "button":
+                self.buttons.append([a, ""])
+            if tag not in ("input", "br", "hr", "meta", "img", "link"):
+                self.stack.append((tag, a))
+
+        def handle_endtag(self, tag):
+            while self.stack:
+                if self.stack.pop()[0] == tag:
+                    break
+
+        def handle_data(self, data):
+            for entry in self.buttons:
+                if any(t == "button" and a is entry[0] for t, a in self.stack):
+                    entry[1] += data.strip()
+
+    walk = Walk()
+    walk.feed(markup)
+    assert walk.unnamed == [], "every field has a name"
+    assert walk.styled == [] and walk.untabbable == []
+    nameless = [a.get("id") for a, text in walk.buttons if not text and "aria-label" not in a]
+    assert nameless == [], "every button says what it does"
+    for control in ("selfliph", "selflipv", "selturncw", "selturnccw", "selturn", "selscale", "cropsel"):
+        assert re.search(rf'id="{control}"[^>]*aria-describedby="selwhy"', markup), control
+    assert 'id="selwhy"' in markup and 'id="histwhy"' in markup and 'id="xfwhy"' in markup
+    for fly, more in (("shapeset", "shapemore"), ("selectset", "selectmore")):
+        assert re.search(rf'id="{more}"[^>]*aria-expanded="false" aria-controls="{fly}"', markup)
+    options = re.search(r"#options \{([^}]*)\}", css).group(1)
+    assert "flex-wrap: nowrap" in options and "height: 38px" in options and "min-height" not in options
+    assert "overflow: hidden" in re.search(r"#optrow \{([^}]*)\}", css).group(1)
+    assert re.search(r"#work \{[^}]*grid-template-rows: 40px auto minmax\(0, 1fr\) auto", css)
+    saving = r"#foot #saving\[hidden\] \{ display: inline-block !important; visibility: hidden; \}"
+    assert re.search(saving, css), "Saving and Not saved come and go without moving the status bar"
+    fit = _page_functions("fitOptions")
+    assert "optpop" in fit and "scrollWidth > row.clientWidth" in fit
+
+
 _MIRROR = [*_BRUSH, "putColour"]
 
 
@@ -6269,7 +6595,7 @@ return {
 
 
 def test_guides_snap_to_pixel_edges_and_the_axis_to_edges_and_centres():
-    got = _canvas_js(["guideAt", "axisAt", "snapTo", "gridLines", "rulerStep", "onionFrames"], """
+    got = _canvas_js(["guideAt", "axisAt", "snapFind", "snapTo", "gridLines", "rulerStep", "onionFrames"], """
 return {
   guides: [3.49, 3.5, -2, 40.2, 15.7].map((v) => guideAt(v, 16)),
   axes: [5.2, 5.3, 5.74, 5.76, -1, 99].map((v) => axisAt(v, 16)),
@@ -6313,14 +6639,15 @@ def test_the_overlays_are_drawn_in_one_ordered_pass_and_the_brush_cursor_writes_
     assert "for (const overlay of OVERLAYS) overlay(ctx, view2);" in painting
     order = re.search(r"const OVERLAYS = \[([^\]]*)\]", script).group(1).split(",")
     assert [name.strip() for name in order] == [
-        "overlayPreview", "overlayMoving", "overlayGrids", "overlayGuides", "overlayAxes", "overlaySelection",
-        "overlayCursor", "overlayReadout", "overlayRulers"]
+        "overlayPreview", "overlayMoving", "overlayCarry", "overlayGrids", "overlayGuides", "overlayAxes",
+        "overlaySnap", "overlaySelection", "overlayHandles", "overlayCursor", "overlayReadout",
+        "overlayRulers"]
     cursor = _page_functions("cursorPixels") + _page_functions("overlayCursor")
     assert "pixelSet(" in cursor and "brushOptions(pen.tool)" in cursor
     for writing in ("plot(", "commit(", "drag.stroke", "lay.", "queued(", "call("):
         assert writing not in cursor, writing
-    for name in ("snapTargets", "snapTo"):
-        assert f"function {name}(" in script, "the snap targets part 3's handles use"
+    for name in ("snapTargets", "snapTo", "snapFind", "snapShift", "snapPixel"):
+        assert f"function {name}(" in script, "the snap targets the handles, guides and shapes use"
 
 
 def test_every_key_is_in_the_key_table_and_no_key_does_two_things():
@@ -6339,14 +6666,14 @@ def test_every_key_is_in_the_key_table_and_no_key_does_two_things():
             plain += dict.fromkeys(re.findall(r'key === "([^"]+)"', line))
     ignored = ("Delete", "Backspace", "Escape", "Shift", "Alt", "Control", " ")
     plain = [k for k in plain if k not in ignored]
-    shifted = re.findall(r"^  (\w): ", script[script.index("const SHIFTED = {"):], re.M)[:9]
+    shifted = re.findall(r"^  (\w): ", script[script.index("const SHIFTED = {"):], re.M)[:10]
 
     zooms = re.findall(r"(\d): \d+", script[script.index("const KEY_ZOOMS = {"):].split("}")[0])
     assert zooms == ["1", "2", "3", "4", "5", "6"]
     assert tools["w"] == "wand" and "g: () => setTool(\"gradient\")" in script
     singles = list(tools) + plain + zooms
     assert len(singles) == len(set(singles)), "one key, one job"
-    assert sorted(shifted) == ["g", "i", "j", "k", "m", "o", "p", "r", "t"]
+    assert sorted(shifted) == ["g", "i", "j", "k", "m", "o", "p", "r", "s", "t"]
     assert not set(shifted) & {"h", "v"}, "Shift+H and Shift+V flip the selection"
     table = " ".join(re.findall(r"<dt>(.*?)</dt>", markup))
     for needed in ("1 to 6",
@@ -6439,3 +6766,948 @@ return [png(32, 16), png(4097, 1), gif, bmp, bmpCore, vp8, lossless(16384, 1), e
     assert loader.index("imageSize(") < loader.index("createImageBitmap(file)"), "the header is read first"
     assert "REFERENCE_SIDE" in loader and "bitmap.close()" in loader
     assert _page_const("REFERENCE_SIDE") == "globalThis.REFERENCE_SIDE = 4096;\n"
+
+
+# s39: the on-canvas transform, run against the page by the JS suite's own harness.
+_TRANSFORM_SCENARIO = r"""
+// The on-canvas transform: a preview reads once and writes nothing; Enter is one write;
+// Escape leaves everything as it was; the cancel and commit rule; arrow nudges; snapping;
+// the turn handle; a tile layer; the size cap.
+const pic = sprite(32, 24);
+const block = () => {
+  pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(4, 4, 4, 4);
+  pic.ctx.fillStyle = "#00ff00"; pic.ctx.fillRect(4, 4, 1, 1);
+};
+block();
+const at = (x, y, mods = {}) => Object.assign({
+  pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false, preventDefault() {},
+  clientX: x * ZOOM - doc.w * ZOOM / 2, clientY: y * ZOOM - doc.h * ZOOM / 2 }, mods);
+const press = (name, mods = {}) => onWindow("keydown", Object.assign({
+  key: name, target: { tagName: "CANVAS" }, preventDefault() {},
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false }, mods));
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+const picture = () => {
+  const out = [];
+  for (let y = 0; y < doc.h; y++) for (let x = 0; x < doc.w; x++) out.push(pic.colour(x, y));
+  return out.join(" ");
+};
+const box = (r) => r && [r.x, r.y, r.w, r.h].join(",");
+const selectBox = (x0, y0, x1, y1) => {
+  setTool("select"); press("Escape");
+  fire("pointerdown", over(x0, y0)); fire("pointermove", over(x1, y1)); fire("pointerup", over(x1, y1));
+};
+const out = {};
+await T.settle();
+
+// 1. Scale by the bottom right handle: the lift is the one read, the preview writes nothing.
+selectBox(4, 4, 7, 7);
+out.selected = box(sel.rect);
+const before = picture(), r0 = sel.rect, reads0 = reads();
+fire("pointerdown", at(8, 8));
+out.grabbed = drag.xform && drag.xform.name;
+await T.settle();
+for (let i = 0; i <= 8; i++) fire("pointermove", at(8 + i / 2, 8 + i / 2));
+fire("pointerup", at(12, 12));
+await T.settle();
+for (let i = 0; i < 5; i++) {
+  fire("pointerdown", at(12, 12)); fire("pointermove", at(12 + i, 12));
+  fire("pointermove", at(12, 12)); fire("pointerup", at(12, 12));
+}
+await T.settle();
+out.previewReads = reads() - reads0;
+out.previewWrites = edits().length;
+out.previewBuffer = picture() === before;
+out.previewSelection = sel.rect === r0;
+out.floating = carry && [carry.t.x, carry.t.y, carry.t.w, carry.t.h].join(",");
+out.drawnFrom = carry && carry.rows && carry.rows.length;
+// Enter: one write, read once more inside the write line, and the selection follows it.
+press("Enter");
+await T.settle();
+out.commitWrites = edits().length;
+out.commitReads = reads() - reads0;
+out.written = written(0);
+out.afterCommit = box(sel.rect);
+out.carryAfterCommit = carry;
+
+// 2. Escape: nothing read again, nothing written, the selection object itself unchanged.
+const before2 = picture(), r1 = sel.rect, reads1 = reads(), edits1 = edits().length;
+fire("pointerdown", at(12, 4));               // the top right corner
+fire("pointermove", at(16, 2)); fire("pointerup", at(16, 2));
+await T.settle();
+out.beforeEscape = carry && [carry.t.x, carry.t.y, carry.t.w, carry.t.h].join(",");
+press("Escape");
+await T.settle();
+out.escaped = { carry, same: sel.rect === r1, buffer: picture() === before2,
+  reads: reads() - reads1, writes: edits().length - edits1 };
+
+// 3. Arrow nudges: one, eight with Shift, all one write on Enter.
+const edits2 = edits().length;
+press("ArrowRight"); press("ArrowRight"); press("ArrowRight"); press("ArrowDown", { shiftKey: true });
+await T.settle();
+out.nudged = carry && [carry.t.x, carry.t.y].join(",");
+out.nudgeWritesBefore = edits().length - edits2;
+press("Enter");
+await T.settle();
+out.nudgeWrites = edits().length - edits2;
+out.nudgedBox = box(sel.rect);
+
+// 4. The rule. A tool change commits.
+press("ArrowLeft");
+await T.settle();
+const edits3 = edits().length;
+setTool("pencil");
+await T.settle();
+out.toolChange = { carry, writes: edits().length - edits3, box: box(sel.rect) };
+setTool("select");
+// Claude's turn starting cancels.
+press("ArrowLeft"); await T.settle();
+const began = [Boolean(carry)];
+setBusy(true); out.claudeTurn = carry; setBusy(false);
+// A layer change cancels: Enter afterwards writes nothing.
+press("ArrowLeft"); await T.settle();
+began.push(Boolean(carry));
+const edits4 = edits().length;
+doc.layer = "Other";
+press("Enter"); await T.settle();
+out.layerChange = { carry, writes: edits().length - edits4 };
+doc.layer = "Layer 1";
+// Undo cancels.
+press("ArrowLeft"); await T.settle();
+began.push(Boolean(carry));
+T.route("/api/undo", () => ({ status: 409, body: { error: "Nothing to undo" } }));
+press("z", { ctrlKey: true });
+out.undo = carry;
+await T.settle();
+doc.shown.version = doc.version;                // the undo was refused: the picture is still the file's
+// Delete cancels and erases the selection as it was.
+press("ArrowLeft"); await T.settle();
+began.push(Boolean(carry));
+out.began = began;
+const edits5 = edits().length, was = sel.rect;
+press("Delete"); await T.settle();
+out.deleted = { carry, writes: edits().length - edits5, area: was.w * was.h,
+  erased: edits().length > edits5 ? edits()[edits5].body.pixels.length : null };
+
+// 5. Snapping to a guide, by the box's right edge; Ctrl held turns it off; so does Shift+S.
+block();
+selectBox(4, 4, 7, 7);
+viewOf().guides.x = [25];
+press("ArrowRight"); press("ArrowLeft");       // floating, where it was
+await T.settle();
+// Dragged from the middle of the box so that its right edge would end at `edge`.
+const moveTo = (edge, mods) => {
+  const t0 = carry.t, cx = t0.x + t0.w / 2, cy = t0.y + t0.h / 2, dx = edge - (t0.x + t0.w);
+  fire("pointerdown", at(cx, cy)); fire("pointermove", at(cx + dx, cy, mods));
+  const s = drag.snapped, x = carry.t.x;
+  fire("pointerup", at(cx + dx, cy, mods));
+  return [x + t0.w, s && s.x];
+};
+out.snapped = moveTo(24.3);                    // 5.6 screen pixels from the guide at 25
+out.ctrlHeld = moveTo(24.3, { ctrlKey: true });
+out.farAway = moveTo(23.5);                    // 12 screen pixels away: too far
+press("S", { shiftKey: true });
+out.snapOff = [cam.snap, moveTo(24.3)];
+press("S", { shiftKey: true });
+// A scale by the right side snaps that side to the guide.
+const t5 = carry.t;
+fire("pointerdown", at(t5.x + t5.w, t5.y + t5.h / 2)); fire("pointermove", at(24.4, t5.y + t5.h / 2));
+out.scaleSnap = [carry.t.x, carry.t.w, drag.snapped && drag.snapped.x];
+fire("pointerup", at(24.4, t5.y + t5.h / 2));
+press("Escape"); await T.settle();
+// A rectangle's end snaps to the pixel touching the guide on the pointer's side.
+setTool("rect");
+fire("pointerdown", over(2, 2)); fire("pointermove", at(24.5, 9));
+out.shapeEnd = [drag.to.x, drag.to.y, drag.snapped && drag.snapped.x];
+press("Escape");
+setTool("select");
+viewOf().guides.x = [];
+
+// 6. The turn handle: nearest neighbour while dragged, RotSprite once let go, and that is
+// what is written.
+block();
+selectBox(4, 4, 7, 7);
+const r2 = sel.rect, edits6 = edits().length;
+const spots = handleSpots(liftedTransform(r2), TURN_GAP / ZOOM);
+fire("pointerdown", at(spots.turn.x, spots.turn.y));
+out.turnGrab = drag.xform && drag.xform.name;
+await T.settle();
+fire("pointermove", at(spots.turn.x + 2, spots.turn.y + 3));
+out.whileTurning = [carry.fine, carry.t.angle];
+fire("pointermove", at(spots.turn.x + 2, spots.turn.y + 3, { shiftKey: true }));
+out.shiftStep = carry.t.angle % 15 === 0;
+fire("pointerup", at(spots.turn.x + 2, spots.turn.y + 3, { shiftKey: true }));
+out.afterTurn = carry.fine;
+const t6 = carry.t, rows6 = carry.rows;
+press("Enter"); await T.settle();
+const want6 = [...changed(rows6, r2, transformChange(t6, true)).pixels]
+  .map(([k, c]) => k + "=" + c).sort();
+out.turnWrite = { writes: edits().length - edits6, angle: t6.angle,
+  same: JSON.stringify(written(edits6)) === JSON.stringify(want6) };
+
+// 7. Too large: the handles stop where they were and say why.
+block();
+selectBox(4, 4, 7, 7);
+fire("pointerdown", at(8, 8)); await T.settle();
+fire("pointermove", at(20, 20));
+const fitted = [carry.t.w, carry.t.h];
+fire("pointermove", at(400, 400));
+out.capped = { kept: [carry.t.w, carry.t.h].join(",") === fitted.join(","), note: carry.hint,
+  refusal: carryRefusal(carry) };
+fire("pointerup", at(400, 400));
+press("Escape"); await T.settle();
+
+// 8. A tilemap layer: no handles, and the arrows say why instead of lifting anything.
+doc.layers = [{ name: "Tiles", isTilemap: true, isVisible: true, opacity: 255, stackIndex: 1,
+  tileWidth: 8, tileHeight: 8, tileCount: 2 }];
+doc.layer = "Tiles";
+out.tileHandles = handlesShown();
+const reads8 = reads();
+press("ArrowRight"); await T.settle();
+out.tileArrow = { carry, reads: reads() - reads8 };
+doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }]; doc.layer = "Layer 1";
+
+// 10. Never degrading: scaled down to 2 x 2 and back up to 8 x 8 writes what scaling
+// straight to 8 x 8 wrote in part 1, because every preview starts from the lifted pixels.
+pic.ctx.fillStyle = "#00000000"; pic.ctx.clearRect(0, 0, 32, 24); block();
+selectBox(4, 4, 7, 7);
+const edits10 = edits().length;
+fire("pointerdown", at(8, 8)); await T.settle();
+fire("pointermove", at(6, 6)); out.down = [carry.t.w, carry.t.h];
+fire("pointermove", at(12, 12)); fire("pointerup", at(12, 12));
+const direct = transformChange(carry.t, true).grid(carry.rows, false);
+out.previewRoundTrip = JSON.stringify(carry.built.out) === JSON.stringify(direct)
+  && direct.length === 8 && direct.flat().filter((c) => c === "#00ff00ff").length === 4;
+press("Enter"); await T.settle();
+out.roundTrip = JSON.stringify(written(edits10)) === JSON.stringify(out.written);
+
+// 9. Another frame cancels, and so does another file.
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+press("ArrowRight"); await T.settle();
+const began9 = [Boolean(carry)];
+showFrame(2); out.frameChange = carry;
+await T.settle();
+doc.frame = 1; doc.buf = pic;
+doc.shown = { file: doc.file, frame: 1, w: doc.w, h: doc.h, version: doc.version };
+press("ArrowRight"); await T.settle();
+began9.push(Boolean(carry));
+out.began9 = began9;
+open("b.aseprite"); out.fileChange = carry;
+await T.settle();
+return out;
+"""
+
+
+def test_the_transform_previews_without_writing_commits_once_and_follows_its_rule(tmp_path):
+    """A float reads its pixels once and writes nothing until Enter, which is one write of
+    exactly what the preview showed; Escape leaves the picture and the selection as they
+    were; a tool change commits; Claude's turn, another layer, Undo, Delete, another frame
+    and another file cancel; arrows nudge by 1 and 8; the box, a scaled side and a shape's
+    end snap to a guide unless Ctrl or Shift+S says not to; the turn handle previews by
+    nearest neighbour and writes RotSprite; the cap stops the handles; a tile layer has
+    none; a scale down and back up writes what the straight scale wrote."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_TRANSFORM_SCENARIO), tmp_path)
+
+    assert got["selected"] == "4,4,4,4" and got["grabbed"] == "se"
+    assert got["previewReads"] == 1, "lifted once, however long the drag"
+    assert got["previewWrites"] == 0 and got["previewBuffer"] and got["previewSelection"]
+    assert got["floating"] == "4,4,8,8" and got["drawnFrom"] == 4, "always built from the 4 x 4 lifted"
+    assert got["commitWrites"] == 1 and got["commitReads"] == 2, "one write; one re-read in the line"
+    assert len(got["written"]) == 64 and "4,5=#00ff00" in got["written"] and "6,6=#ff0000" in got["written"]
+    assert got["afterCommit"] == "4,4,8,8" and got["carryAfterCommit"] is None
+    assert got["beforeEscape"] == "4,2,12,10"
+    assert got["escaped"] == {"carry": None, "same": True, "buffer": True, "reads": 1, "writes": 0}
+    assert got["nudged"] == "7,12" and got["nudgeWritesBefore"] == 0
+    assert got["nudgeWrites"] == 1 and got["nudgedBox"] == "7,12,8,8"
+    assert got["toolChange"] == {"carry": None, "writes": 1, "box": "6,12,8,8"}, "a tool change commits"
+    assert got["began"] == [True, True, True, True], "each case did have a float to lose"
+    assert got["claudeTurn"] is None and got["undo"] is None
+    assert got["layerChange"] == {"carry": None, "writes": 0}, "another layer: nothing is written"
+    assert got["deleted"] == {"carry": None, "writes": 1, "area": 64, "erased": 64}, \
+        "Delete drops the float and erases the selection as it is"
+    assert got["snapped"] == [25, 25], "the right edge to the guide"
+    assert got["ctrlHeld"] == [24, None] and got["farAway"] == [24, None]
+    assert got["snapOff"] == [False, [24, None]], "Shift+S turns snapping off"
+    assert got["scaleSnap"] == [20, 5, 25], "the side dragged lands on the guide"
+    assert got["shapeEnd"] == [24, 9, 25], "the pixel touching the guide on the pointer's side"
+    assert got["turnGrab"] == "turn" and got["whileTurning"] == [False, 39] and got["shiftStep"]
+    assert got["afterTurn"] is True, "RotSprite once let go"
+    assert got["turnWrite"] == {"writes": 1, "angle": 45, "same": True}
+    assert got["capped"]["kept"] and "65,536" in got["capped"]["note"]
+    assert got["capped"]["refusal"] == "", "the float that stays fits, so it is no reason to refuse"
+    assert got["tileHandles"] is False and got["tileArrow"] == {"carry": None, "reads": 0}
+    assert got["down"] == [2, 2] and got["previewRoundTrip"] and got["roundTrip"], "never degrades"
+    assert got["began9"] == [True, True] and got["frameChange"] is None and got["fileChange"] is None
+
+
+# s40 and s41: how a floating transform ends, and its details, by the JS suite's harness.
+_TRANSFORM_ENDS = r"""
+// s40: how a floating transform ends. A commit on its way stays drawn and nothing new floats
+// on its selection until it lands (said, never silent); off the canvas is cut, wholly off
+// is refused; Undo only cancels; a press outside commits and starts a new selection there;
+// over the write cap Enter refuses and keeps the float; a replaced selection, Play and
+// Claude's turn each say what happened; only selected pixels are compared at commit; Enter
+// in a field applies it, and Enter again commits.
+const pic = sprite(32, 24);
+const said = [];
+toast = (text) => { said.push(text); };
+const block = (x = 4, y = 4) => {
+  pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(x, y, 4, 4);
+  pic.ctx.fillStyle = "#00ff00"; pic.ctx.fillRect(x, y, 1, 1);
+};
+const clear = () => pic.ctx.clearRect(0, 0, 32, 24);
+const at = (x, y, mods = {}) => Object.assign({
+  pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false, preventDefault() {},
+  clientX: x * ZOOM - doc.w * ZOOM / 2, clientY: y * ZOOM - doc.h * ZOOM / 2 }, mods);
+const press = (name, mods = {}) => onWindow("keydown", Object.assign({
+  key: name, target: { tagName: "CANVAS" }, preventDefault() {},
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false }, mods));
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+const box = (r) => r && [r.x, r.y, r.w, r.h].join(",");
+const fresh = (x0, y0, x1, y1) => {
+  setTool("select"); press("Escape"); press("Escape");
+  fire("pointerdown", over(x0, y0)); fire("pointermove", over(x1, y1)); fire("pointerup", over(x1, y1));
+};
+const heard = () => said.splice(0);
+const boxOf = (r) => r && [r.x, r.y, r.w, r.h];
+const out = {};
+await T.settle();
+
+// 1. Enter with a slow server: the float stays drawn where it lands, without handles; a
+// nudge and a press on it are refused and say why; nothing is written twice; once the
+// write lands the selection is where the float was, and a nudge floats it again.
+clear(); block(); fresh(4, 4, 7, 7);
+let gate = T.deferred();
+T.route("/api/edit", async () => { await gate.promise; return { status: 200, body: {} }; });
+press("ArrowRight"); await T.settle();
+press("Enter"); await T.settle();
+const pending = { carry, drawn: box(shownCarry() && shownCarry().t), handles: handlesShown() };
+heard();
+press("ArrowRight"); press("Enter");
+fire("pointerdown", at(6, 6)); fire("pointerup", at(6, 6));
+await T.settle();
+pending.refused = heard();
+pending.writes = edits().length;
+pending.carryAfter = carry;
+gate.go(); await T.settle(); await T.settle();
+pending.landed = { applying, selection: box(sel.rect), drawn: box(shownCarry() && shownCarry().t),
+  writes: edits().length };
+press("ArrowRight"); await T.settle();
+pending.again = carry && box(carry.t);
+press("Escape");
+out.pending = pending;
+T.route("/api/edit", () => ({ status: 200, body: {} }));
+
+// 2. Off the canvas: wholly off is refused at Enter and the float stays; partly off is
+// written, cut to the canvas, and the selection is cut with it.
+clear(); block(); fresh(4, 4, 7, 7);
+const edits2 = edits().length;
+press("ArrowLeft", { shiftKey: true }); await T.settle();
+const off = { note: carry.note, box: box(carry.t) };
+heard();
+press("Enter"); await T.settle();
+off.refused = [heard().length, Boolean(carry), edits().length - edits2];
+press("ArrowRight"); press("ArrowRight"); await T.settle();
+off.part = [carry.note, carry.warn, box(carry.t)];
+press("Enter"); await T.settle();
+off.written = edits().length - edits2;
+off.cells = edits().length > edits2 ? written(edits2).length : 0;
+off.selection = box(sel.rect);
+out.off = off;
+
+// 3. Undo with a float cancels it and does nothing else; the next Undo undoes.
+clear(); block(); fresh(4, 4, 7, 7);
+T.route("/api/undo", () => ({ status: 409, body: { error: "Nothing to undo" } }));
+press("ArrowRight"); await T.settle();
+const undos = () => T.requests.filter((r) => r.path.startsWith("/api/undo")).length;
+const undo0 = undos();
+press("z", { ctrlKey: true }); await T.settle();
+out.undo = { carry, asked: undos() - undo0 };
+press("z", { ctrlKey: true }); await T.settle();
+out.undo.second = undos() - undo0;
+doc.shown.version = doc.version;                // the undo was refused: the picture is still the file's
+
+// 4. A press outside commits and starts a new selection there, in the same press.
+clear(); block(); fresh(4, 4, 7, 7);
+const edits4 = edits().length;
+press("ArrowRight"); await T.settle();
+fire("pointerdown", over(20, 12)); fire("pointermove", over(24, 15)); fire("pointerup", over(24, 15));
+await T.settle(); await T.settle();
+out.outside = { carry, writes: edits().length - edits4, selection: box(sel.rect) };
+
+// 6. The selection replaced under a float, Play, and Claude's turn after Enter: each says so.
+clear(); block(); fresh(4, 4, 7, 7);
+press("ArrowRight"); await T.settle();
+heard();
+sel.rect = { x: 0, y: 0, w: 2, h: 2 };
+out.replaced = [carrying(), heard()];
+fresh(4, 4, 7, 7);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+press("ArrowRight"); await T.settle();
+heard();
+play();
+out.play = [Boolean(carry), doc.playing, heard().length];
+const edits6 = edits().length;
+press("Enter");
+setBusy(true);
+await T.settle(); await T.settle();
+out.claude = [edits().length - edits6, heard().filter((t) => t.includes("Claude")).length, applying];
+setBusy(false);
+doc.frames = [{ duration: 0.1 }];
+
+// 7. A free-form selection: a change to an unselected pixel of its box between lift and
+// commit does not stop the commit; a change to a selected pixel does, and says so.
+const ring = (x0, y0) => ({ x: x0, y: y0, w: 3, h: 3,
+  mask: [[true, true, true], [true, false, true], [true, true, true]] });
+clear(); block();
+setTool("select"); press("Escape"); press("Escape");
+sel.rect = ring(4, 4);
+const edits7 = edits().length;
+press("ArrowDown"); await T.settle();
+pic.ctx.fillStyle = "#0000ff"; pic.ctx.fillRect(5, 5, 1, 1);      // the hole in the ring
+press("Enter"); await T.settle(); await T.settle();
+out.lasso = { writes: edits().length - edits7, selection: box(sel.rect) };
+clear(); block();
+press("Escape"); press("Escape");
+sel.rect = ring(4, 4);
+const edits7b = edits().length;
+press("ArrowDown"); await T.settle();
+pic.ctx.fillStyle = "#0000ff"; pic.ctx.fillRect(4, 4, 1, 1);      // on the ring
+heard();
+press("Enter"); await T.settle(); await T.settle();
+out.lassoChanged = { writes: edits().length - edits7b,
+  said: heard().filter((t) => t.includes("changed while")).length };
+
+// 8. Enter in a field: applied, the float stays; Enter again commits.
+clear(); block(); fresh(4, 4, 7, 7);
+const edits8 = edits().length;
+const field = (id, text) => {
+  $(id).value = text; document.activeElement = $(id);         // the focused field keeps its text
+  const event = { key: "Enter", preventDefault() {} };
+  T.listeners(id, "keydown").forEach((fn) => fn(event));
+  document.activeElement = null;
+};
+field("xfx", "10"); await T.settle();
+out.field = { first: [carry && carry.t.x, edits().length - edits8] };
+field("xfx", "10"); await T.settle();
+out.field.second = [carry, edits().length - edits8, box(sel.rect)];
+
+// 9. Nothing changed: Enter writes nothing and so makes no undo step.
+clear(); block(); fresh(4, 4, 7, 7);
+const edits9 = edits().length;
+press("ArrowRight"); press("ArrowLeft"); await T.settle();
+press("Enter"); await T.settle();
+out.unchanged = [carry, edits().length - edits9];
+
+// 5. Over the cap for one write: Enter refuses and the float stays to be made smaller.
+const big = sprite(200, 200);
+big.ctx.fillStyle = "#336699"; big.ctx.fillRect(0, 0, 150, 150);
+setTool("select"); press("Escape"); press("Escape");
+fire("pointerdown", over(0, 0)); fire("pointermove", over(149, 149)); fire("pointerup", over(149, 149));
+const edits5 = edits().length;
+press("ArrowRight"); await T.settle();
+heard();
+const note5 = carry && carry.note;
+press("Enter"); await T.settle();
+out.cap = { note: note5, kept: Boolean(carry), writes: edits().length - edits5, said: heard().length };
+press("Escape");
+return out;
+"""
+
+_TRANSFORM_DETAILS = r"""
+// s41: the details of a floating transform. Escape closes an open popover or flyout first
+// and does nothing else; Alt on a handle scales from the centre (no colour pick); a flip of
+// a scaled float mirrors what is shown; a flip of a turned float reverses the turn; after a
+// turn is let go the preview is RotSprite, and that (not nearest neighbour) is written,
+// also after a nudge; a turned box's side does not snap; Ctrl still snaps a rectangle's end
+// (Ctrl fills it) but not a line's; the write is not counted while a handle moves; a
+// selection over 65,536 pixels is refused before anything is read; Copy copies the float.
+const pic = sprite(40, 30);
+const said = [];
+toast = (text) => { said.push(text); };
+const heard = () => said.splice(0);
+const boxOf = (r) => r && [r.x, r.y, r.w, r.h];
+const block = (x = 4, y = 4) => {
+  pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(x, y, 4, 4);
+  pic.ctx.fillStyle = "#00ff00"; pic.ctx.fillRect(x, y, 1, 1);
+  pic.ctx.fillStyle = "#0000ff"; pic.ctx.fillRect(x + 3, y + 1, 1, 2);
+};
+const at = (x, y, mods = {}) => Object.assign({
+  pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false, preventDefault() {},
+  clientX: x * ZOOM - doc.w * ZOOM / 2, clientY: y * ZOOM - doc.h * ZOOM / 2 }, mods);
+const press = (name, mods = {}, target = "CANVAS") => {
+  const event = Object.assign({ key: name, target: { tagName: target }, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }, mods);
+  onWindow("keydown", event);
+  return event;
+};
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+const box = (r) => r && [r.x, r.y, r.w, r.h].join(",");
+const fresh = (x0, y0, x1, y1) => {
+  setTool("select"); press("Escape"); press("Escape"); press("Escape");
+  fire("pointerdown", over(x0, y0)); fire("pointermove", over(x1, y1)); fire("pointerup", over(x1, y1));
+};
+const grid = () => JSON.stringify(carry.built.out);
+const mirror = (rows) => JSON.stringify(JSON.parse(rows).map((row) => [...row].reverse()));
+const out = {};
+await T.settle();
+
+// 1. Escape with the More popover or a flyout open closes that, and the float stays.
+block(); fresh(4, 4, 7, 7);
+press("ArrowRight"); await T.settle();
+showOptionsPopover(true);
+const first = press("Escape", {}, "BUTTON");
+out.popover = { closed: $("optpop").hidden === true, floating: Boolean(carry),
+  taken: first.defaultPrevented };
+openFlyout("shapeset", true);
+press("Escape");
+out.flyout = { closed: flyOpen === null, floating: Boolean(carry) };
+press("Escape");
+out.thenFloat = carry;
+
+// 2. Alt on a handle scales about the centre; it does not pick a colour.
+const ink = pen.ink;
+fresh(4, 4, 7, 7);
+fire("pointerdown", at(8, 8, { altKey: true })); await T.settle();
+fire("pointermove", at(10, 10, { altKey: true }));
+out.alt = { grabbed: drag.xform && drag.xform.name, box: box(carry.t), ink: pen.ink === ink };
+fire("pointerup", at(10, 10, { altKey: true }));
+press("Escape");
+
+// 3. Scaled by 1.5, then flipped: exactly the mirror of what was shown.
+fresh(4, 4, 7, 7);
+fire("pointerdown", at(8, 8)); await T.settle();
+fire("pointermove", at(10, 10)); fire("pointerup", at(10, 10));
+const shown = grid();
+press("H", { shiftKey: true });
+out.flipScaled = { size: [carry.t.w, carry.t.h], mirror: grid() === mirror(shown) };
+// A turned float flipped: the turn reverses.
+changeCarry({ angle: 30 });
+const before3 = [carry.t.angle, carry.t.fx];
+changeCarry("h");
+out.flipTurned = [before3, [carry.t.angle, carry.t.fx]];
+press("Escape");
+
+// 4. The turn handle: drawn by the canvas while dragged, RotSprite once let go and after a
+// nudge, and what is written is the RotSprite grid shown.
+fresh(4, 4, 7, 7);
+const r4 = sel.rect, spots = handleSpots(liftedTransform(r4), TURN_GAP / ZOOM);
+fire("pointerdown", at(spots.turn.x, spots.turn.y)); await T.settle();
+fire("pointermove", at(spots.turn.x + 3, spots.turn.y + 2));
+const whileDragged = [carry.fine, carry.sketch];   // drawn by the canvas, nothing built
+fire("pointerup", at(spots.turn.x + 3, spots.turn.y + 2));
+const fine = () => grid() === JSON.stringify(transformChange(carry.t, true).grid(carry.rows, false));
+const released = [carry.fine, fine()];
+press("ArrowRight"); await T.settle();
+const nudged = [carry.fine, fine()];
+const t4 = carry.t, rows4 = carry.rows, edits4 = edits().length;
+press("Enter"); await T.settle();
+const want = [...changed(rows4, r4, transformChange(t4, true)).pixels]
+  .map(([k, c]) => k + "=" + c).sort();
+out.turn = { whileDragged, released, nudged, angle: t4.angle,
+  written: JSON.stringify(written(edits4)) === JSON.stringify(want) };
+
+// 5. A guide at x 20: an unturned box's side snaps to it, a turned box's does not.
+viewOf().guides.x = [20];
+cam.snap = true;
+fresh(4, 4, 7, 7);
+fire("pointerdown", at(8, 6)); await T.settle();
+fire("pointermove", at(19.5, 6));
+out.snapFlat = [drag.snapped && drag.snapped.x, carry.t.x + carry.t.w];
+fire("pointerup", at(19.5, 6));
+changeCarry({ angle: 20 });
+const e = handleSpots(carry.t, 0).e;
+fire("pointerdown", at(e.x, e.y));
+fire("pointermove", at(19.6, e.y));
+out.snapTurned = drag.snapped;
+fire("pointerup", at(19.6, e.y));
+press("Escape");
+// A rectangle's end with Ctrl held (filled) still snaps; a line's does not.
+for (const tool of ["rect", "line"]) {
+  setTool(tool);
+  fire("pointerdown", over(2, 2, 1)); fire("pointermove", at(19.5, 9, { ctrlKey: true }));
+  out[tool + "Ctrl"] = [drag.to.x, drag.snapped && drag.snapped.x];
+  press("Escape");
+}
+viewOf().guides.x = [];
+
+// 6. A handle moved: the write is not counted for each move, only once let go.
+const big = sprite(300, 300);
+big.ctx.fillStyle = "#336699"; big.ctx.fillRect(10, 10, 120, 120);
+fresh(10, 10, 129, 129);
+fire("pointerdown", at(130, 130)); await T.settle();
+const realChanged = changed;
+let counts = 0;
+changed = (...args) => { counts += 1; return realChanged(...args); };
+for (let i = 1; i <= 6; i++) fire("pointermove", at(130 + i, 130 + i));
+const moving = counts;
+fire("pointerup", at(136, 136));
+out.count = { moving, released: counts, note: carry.note };
+changed = realChanged;
+press("Escape");
+
+// 7. A selection larger than a transform can lift: refused before anything is read.
+fresh(0, 0, 299, 299);                               // 90,000 pixels
+const reads7 = reads();
+heard();
+press("ArrowRight"); await T.settle();
+out.tooBig = { carry, reads: reads() - reads7, said: heard().length };
+
+// 8. Copy during a float: what it shows, where it shows it; nothing is read for it.
+big.ctx.clearRect(0, 0, 300, 300);
+big.ctx.fillStyle = "#ff0000"; big.ctx.fillRect(4, 4, 4, 4);
+fresh(4, 4, 7, 7);
+fire("pointerdown", at(8, 8)); await T.settle();
+fire("pointermove", at(12, 10)); fire("pointerup", at(12, 10));
+const reads8 = reads();
+press("c", { ctrlKey: true }); await T.settle();
+out.copy = { size: [sel.clip.rows[0].length, sel.clip.rows.length], at: [sel.clip.x, sel.clip.y],
+  reads: reads() - reads8,
+  floating: Boolean(carry) };
+return out;
+"""
+
+_STILL = "The last transform is still being written. Try again once it lands."
+
+
+def test_a_committed_transform_lands_or_says_why_and_nothing_is_lost_silently(tmp_path):
+    """While a commit is on its way the float stays drawn without handles and nothing new
+    floats on its selection (each refusal said); wholly off the canvas is refused and partly
+    off is cut with the selection; Undo only cancels; a press outside commits and starts a
+    new selection; over the write cap Enter refuses and keeps the float; a replaced
+    selection, Play and Claude's turn each say so; a free-form selection compares only its
+    own pixels; Enter in a field applies it and Enter again commits; no change, no write."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_TRANSFORM_ENDS), tmp_path)
+
+    p = got["pending"]
+    assert p["carry"] is None and p["drawn"] == "5,4,4,4" and p["handles"] is False, "drawn where it lands"
+    assert p["refused"] == [_STILL, _STILL], "the nudge and the press are refused and said"
+    assert p["writes"] == 1 and p["carryAfter"] is None, "the second Enter has nothing to write"
+    assert p["landed"] == {"applying": None, "selection": "5,4,4,4", "drawn": None, "writes": 1}
+    assert p["again"] == "6,4,4,4", "once it lands, the next nudge floats the moved pixels"
+    o = got["off"]
+    assert o["note"] == "Off the canvas: move it back in to apply" and o["box"] == "-4,4,4,4"
+    assert o["refused"] == [1, True, 0], "said, the float kept, nothing written"
+    assert o["part"] == ["", "Part is off the canvas and will be cut", "-2,4,4,4"]
+    assert o["written"] == 1 and o["cells"] == 16 + 8 and o["selection"] == "0,4,2,4"
+    assert got["undo"] == {"carry": None, "asked": 0, "second": 1}, "one press, one thing"
+    assert got["outside"] == {"carry": None, "writes": 1, "selection": "20,12,5,4"}
+    assert got["cap"] == {"note": "Too many pixels for one change: 22,500 or more of 20,000", "kept": True,
+                          "writes": 0, "said": 1}
+    assert got["replaced"] == [None, ["The transform was cancelled because the selection changed."]]
+    assert got["play"] == [True, None, 1], "Play refused while floating, and said"
+    assert got["claude"] == [0, 1, None], "a commit Claude's turn overtook is reported"
+    assert got["lasso"] == {"writes": 1, "selection": "4,5,3,3"}, "the hole is not the selection's"
+    assert got["lassoChanged"] == {"writes": 0, "said": 1}
+    assert got["field"] == {"first": [10, 0], "second": [None, 1, "10,4,4,4"]}
+    assert got["unchanged"] == [None, 0], "nothing to write: no undo step"
+
+
+def test_the_details_of_a_floating_transform(tmp_path):
+    """Escape closes the innermost open thing first; Alt on a handle scales from the centre;
+    a flip mirrors what is shown and reverses a turn; RotSprite is shown once a turn is let go
+    and is what is written; a turned side does not snap; Ctrl still snaps a rectangle's end
+    but not a line's; a moving handle does not count the write; a selection too large to
+    lift is refused before any read; Copy copies the float as shown."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_TRANSFORM_DETAILS), tmp_path)
+
+    assert got["popover"] == {"closed": True, "floating": True, "taken": True}
+    assert got["flyout"] == {"closed": True, "floating": True} and got["thenFloat"] is None
+    assert got["alt"] == {"grabbed": "se", "box": "2,2,8,8", "ink": True}
+    assert got["flipScaled"] == {"size": [6, 6], "mirror": True}
+    assert got["flipTurned"] == [[30, True], [330, False]]
+    t = got["turn"]
+    assert t["whileDragged"] == [False, True]
+    assert t["released"] == [True, True] and t["nudged"] == [True, True]
+    assert t["angle"] == 31.4 and t["written"], "a tenth of a degree, and RotSprite written"
+    assert got["snapFlat"] == [20, 20] and got["snapTurned"] is None
+    assert got["rectCtrl"] == [19, 20] and got["lineCtrl"] == [19, None]
+    assert got["count"] == {"moving": 0, "released": 1, "note": ""}
+    assert got["tooBig"] == {"carry": None, "reads": 0, "said": 1}
+    assert got["copy"] == {"size": [8, 6], "at": [4, 4], "reads": 0, "floating": True}
+
+
+_TRANSFORM_SAYS_WHY = r"""
+// s42: an accepted Enter ends in exactly one write or exactly one message on every path;
+// a copied float is cut to the canvas as the commit cuts it; "Too large" describes the
+// float as it is; writes are named by what they were; a selection changed wholly off the
+// canvas is refused; Claude's turn during the commit's read stops it; a change cut at the
+// edge says so; status text is set only when it changes; a handle drag builds nothing.
+const pic = sprite(16, 16);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+frameBitmap = async (frame) => ({ frame }); toBuffer = () => pic;
+const layerRoute = (q) => {
+  const p = new URLSearchParams(q.path.split("?")[1]);
+  const w = +p.get("w"), h = +p.get("h"), x0 = +p.get("x"), y0 = +p.get("y");
+  const rows = Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => {
+    const c = pic.colour(x0 + i, y0 + j);
+    return c === "empty" ? "#00000000" : c;
+  }));
+  return { status: 200, body: { rows } };
+};
+const original = { file: doc.file, w: doc.w, h: doc.h, mode: doc.mode, layers: doc.layers, layer: doc.layer };
+const said = [];
+toast = (text) => { said.push(text); };
+const heard = () => said.splice(0);
+const boxOf = (r) => r && [r.x, r.y, r.w, r.h];
+const press = (name, mods = {}) => onWindow("keydown", Object.assign({
+  key: name, target: { tagName: "CANVAS" }, preventDefault() {},
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false }, mods));
+const at = (x, y, mods = {}) => Object.assign({
+  pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false, preventDefault() {},
+  clientX: x * ZOOM - doc.w * ZOOM / 2, clientY: y * ZOOM - doc.h * ZOOM / 2 }, mods);
+const block = (x, y, w = 4, h = 4) => {
+  pic.ctx.clearRect(0, 0, 16, 16); pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(x, y, w, h);
+};
+const reset = () => {
+  carry = null; applying = null; app.busy = false; doc.frame = 1; doc.buf = pic;
+  Object.assign(doc, original); cam.zoom = ZOOM; cam.x = 0; cam.y = 0; cam.sheet = false;
+  doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+  doc.shown = { file: doc.file, frame: 1, w: 16, h: 16, version: doc.version };
+  setTool("select"); sel.rect = { x: 4, y: 4, w: 4, h: 4 };
+  T.route("/api/edit", () => ({ status: 200, body: {} }));
+};
+const out = {};
+await T.settle();
+
+// 1. A queued Enter (Enter while the lift is being read) dropped by each thing that drops
+// a float: never silent, never two messages, no write.
+const droppers = {
+  frame: () => press("."),
+  reread: () => { open(doc.file); },
+  claude: () => setBusy(true),
+  selection: () => { sel.rect = { x: 0, y: 0, w: 2, h: 2 }; carrying(); },
+  escape: () => press("Escape"),
+  undo: () => stepBack("undo"),
+};
+out.queued = {};
+for (const [name, act] of Object.entries(droppers)) {
+  block(4, 4); reset();
+  const gate = T.deferred();
+  T.route("/api/pixels", async (req) => { await gate.promise; return layerRoute(req); });
+  const before = edits().length;
+  press("ArrowRight"); press("Enter");
+  const queued = carry && carry.whenRead;
+  heard();
+  act();
+  gate.go(); await T.settle(); await T.settle();
+  out.queued[name] = { queued, writes: edits().length - before, said: heard(), carry: Boolean(carry) };
+  setBusy(false); T.route("/api/pixels", (req) => layerRoute(req));
+}
+// The lift read fails: one message, naming the transform.
+block(4, 4); reset();
+T.route("/api/pixels", () => ({ status: 500, body: { error: "The file could not be read." } }));
+press("ArrowRight"); press("Enter"); heard();
+await T.settle(); await T.settle();
+out.queued.failedRead = { said: heard(), carry: Boolean(carry) };
+// Without a queued commit, a failed lift read says only what the read said.
+reset();
+press("ArrowRight"); heard();
+await T.settle(); await T.settle();
+out.failedReadPlain = heard();
+T.route("/api/pixels", (req) => layerRoute(req));
+// Play is refused while one floats, so it never drops one.
+block(4, 4); reset();
+press("ArrowRight"); await T.settle(); heard();
+play();
+out.play = { said: heard(), carry: Boolean(carry) };
+press("Escape"); heard();
+
+// 2. Copy of a float partly off the canvas, then Paste: exactly the pixels that were shown,
+// where they were shown.
+block(4, 4); reset();
+beginCarry(); await T.settle();
+setCarry(carry, Object.assign({}, carry.t, { x: -2 }), true);
+const shown = [];
+const b0 = angleBox(carry.t, carry.t.angle);
+carry.built.out.forEach((row, y) => row.forEach((cell, x) => {
+  const px = b0.x + x, py = b0.y + y;
+  if (cell !== false && px >= 0 && py >= 0 && px < 16 && py < 16) shown.push(px + "," + py);
+}));
+press("c", { ctrlKey: true }); await T.settle();
+const clip = sel.clip && { x: sel.clip.x, y: sel.clip.y, w: sel.clip.rows[0].length,
+  h: sel.clip.rows.length };
+const pasteFrom = edits().length;
+press("v", { ctrlKey: true }); await T.settle(); await T.settle(); await T.settle();
+const sent = edits().slice(pasteFrom).map((r) => r.body.pixels
+  .filter((p) => p.color !== "#00000000").map((p) => p.x + "," + p.y).sort());
+out.copy = { clip, shown: shown.sort(), commit: sent[0], paste: sent[1], said: heard() };
+// Wholly off: nothing is copied, and it says so.
+block(4, 4); reset();
+beginCarry(); await T.settle();
+setCarry(carry, Object.assign({}, carry.t, { x: -10 }), true);
+sel.clip = null;
+press("c", { ctrlKey: true }); await T.settle();
+out.copyOff = { clip: sel.clip, said: heard() };
+press("Escape"); heard();
+
+// 3. "Too large" describes the float as it is: an oversize scale is refused and said, the
+// float keeps the size that fitted, and Enter commits it.
+block(4, 4); reset();
+beginCarry(); await T.settle();
+setCarry(carry, Object.assign({}, carry.t, { x: 6 }), true);
+const kept = setCarry(carry, Object.assign({}, carry.t, { w: 300, h: 300 }), true);
+const tooLarge = { kept, note: $("xfnote").textContent, refusal: carryRefusal(carry), w: carry.t.w };
+const e3 = edits().length;
+press("Enter"); await T.settle(); await T.settle();
+tooLarge.writes = edits().length - e3;
+tooLarge.said = heard();
+// and a size that fits, asked for after one that did not, clears the note
+block(4, 4); reset();
+beginCarry(); await T.settle();
+setCarry(carry, Object.assign({}, carry.t, { w: 300, h: 300 }), true);
+setCarry(carry, Object.assign({}, carry.t, { w: 5, h: 5 }), true);
+tooLarge.cleared = { note: $("xfnote").textContent, w: carry.t.w };
+press("Escape"); heard();
+out.tooLarge = tooLarge;
+
+// 4. A refused transform write names the transform.
+block(4, 4); reset();
+T.route("/api/edit", () => ({ status: 500, body: { error: "Refused." } }));
+press("ArrowRight"); await T.settle();
+press("Enter"); await T.settle(); await T.settle();
+out.refusedWrite = heard();
+reset();
+
+// 5. A selection moved wholly off the canvas by a drag is refused, and the art stays.
+block(4, 4); reset();
+const e5 = edits().length;
+fire("pointerdown", at(5, 5)); fire("pointermove", at(-20, 5)); fire("pointerup", at(-20, 5));
+await T.settle(); await T.settle();
+out.offDrag = { writes: edits().length - e5, sel: boxOf(sel.rect),
+  art: pic.colour(4, 4), said: heard() };
+
+// 6. Claude's turn starts while the commit's read is out: no write, said once.
+block(4, 4); reset();
+press("ArrowRight"); await T.settle();
+let reads = 0;
+const gate6 = T.deferred();
+T.route("/api/pixels", async (req) => { reads += 1; await gate6.promise; return layerRoute(req); });
+const e6 = edits().length;
+heard();
+press("Enter"); await T.settle();
+setBusy(true);
+gate6.go(); await T.settle(); await T.settle();
+out.claudeDuringCommitRead = { reads, writes: edits().length - e6,
+  said: heard().filter((t) => !/^Claude started drawing, so/.test(t)) };
+setBusy(false); T.route("/api/pixels", (req) => layerRoute(req));
+
+// 7. A turn of a selection at the edge (not floating) is cut and says so.
+block(0, 4, 2, 8); reset();
+sel.rect = { x: 0, y: 4, w: 2, h: 8 };
+const e7 = edits().length;
+changeSelection("cw"); await T.settle(); await T.settle();
+out.cutAtEdge = { writes: edits().length - e7, sel: boxOf(sel.rect), said: heard() };
+
+// 8. Status text is written only when it changes.
+let writes8 = 0, text8 = "";
+const plain8 = { get textContent() { return text8; }, set textContent(v) { writes8 += 1; text8 = v; } };
+const realGet = document.getElementById;
+document.getElementById = (id) => (id === "xfnote" ? plain8 : realGet(id));
+block(4, 4); reset();
+press("ArrowLeft", { shiftKey: true }); await T.settle();
+const w0 = writes8;
+showTransform(); showTransform(); showTransform();
+out.setTextOnce = { first: w0, again: writes8 - w0, text: text8 };
+document.getElementById = realGet;
+press("Escape"); heard();
+
+// 9. A handle drag builds nothing until it is let go, then builds once, finely.
+block(4, 4); reset();
+press("ArrowRight"); press("ArrowLeft"); await T.settle();
+let builds = 0;
+const realTransform = transformChange;
+transformChange = (t, fine) => { builds += 1; return realTransform(t, fine); };
+const spots = handleSpots(carry.t, TURN_GAP / ZOOM);
+fire("pointerdown", at(spots.se.x, spots.se.y));
+for (let i = 1; i <= 6; i++) fire("pointermove", at(spots.se.x + i, spots.se.y + i));
+const during = { builds, sketch: carry.sketch, fine: carry.fine, w: carry.t.w };
+fire("pointerup", at(spots.se.x + 6, spots.se.y + 6));
+out.handleDrag = { during,
+  after: { builds, sketch: carry.sketch, fine: carry.fine, w: carry.t.w, built: Boolean(carry.built) } };
+transformChange = realTransform;
+press("Escape"); heard();
+return out;
+"""
+
+
+def test_an_accepted_transform_ends_in_one_write_or_one_message_and_copies_what_is_shown(tmp_path):
+    """Enter while the lift is being read, then anything that drops the float (another
+    frame, the sprite read again, Claude's turn, another selection, Escape, Undo, a failed
+    read): no write and exactly one message. A copied float is cut to the canvas as the
+    commit cuts it. "Too large" describes the float as it is. A refused write names the
+    transform. A selection dragged wholly off the canvas is refused. Claude's turn during
+    the commit's read stops it. A change cut at the edge says so. Status text is written
+    only on change. A handle drag builds nothing until it is let go."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_TRANSFORM_SAYS_WHY), tmp_path)
+
+    for name, case in got["queued"].items():
+        if name == "failedRead":
+            continue
+        assert case["queued"] == "commit" and case["writes"] == 0 and not case["carry"], name
+        assert len(case["said"]) == 1, (name, case["said"])
+    no = "The transform was not applied"
+    assert got["queued"]["frame"]["said"] == [no + " because the frame, layer or file changed."]
+    assert got["queued"]["reread"]["said"] == [no + " because the sprite was read again."]
+    assert got["queued"]["escape"]["said"] == ["The transform was not applied."]
+    assert got["queued"]["failedRead"] == {"said": [no + ": The file could not be read."],
+                                           "carry": False}
+    assert got["failedReadPlain"] == ["The file could not be read."]
+    assert got["play"]["carry"] and len(got["play"]["said"]) == 1
+
+    copy = got["copy"]
+    assert copy["clip"] == {"x": 0, "y": 4, "w": 2, "h": 4}
+    assert copy["shown"] == copy["commit"] == copy["paste"] and len(copy["shown"]) == 8
+    assert got["copyOff"] == {"clip": None, "said": ["None of it is on the canvas, so nothing was copied."]}
+
+    large = got["tooLarge"]
+    assert large["kept"] is False and large["note"].startswith("Too large") and large["w"] == 4
+    assert large["refusal"] == "" and large["writes"] == 1 and large["said"] == []
+    assert large["cleared"] == {"note": "", "w": 5}
+
+    assert got["refusedWrite"] == ["That transform was not saved. Refused."]
+    assert got["offDrag"] == {"writes": 0, "sel": [4, 4, 4, 4], "art": "#ff0000ff",
+                              "said": ["Changed that way, nothing would be left on the canvas, so nothing"
+                                       " was changed."]}
+    assert got["claudeDuringCommitRead"] == {
+        "reads": 1, "writes": 0,
+        "said": ["Claude started drawing before the transform was written, so it was not applied."]}
+    assert got["cutAtEdge"] == {"writes": 1, "sel": [0, 7, 5, 2],
+                                "said": ["Part went off the canvas and was cut."]}
+    assert got["setTextOnce"]["again"] == 0 and got["setTextOnce"]["first"] >= 1
+    assert got["setTextOnce"]["text"] == "Off the canvas: move it back in to apply"
+    assert got["handleDrag"]["during"] == {"builds": 0, "sketch": True, "fine": False, "w": 10}
+    assert got["handleDrag"]["after"] == {"builds": 1, "sketch": False, "fine": True, "w": 10, "built": True}
+
+
+def test_the_page_fits_1024_wide_and_small_targets_are_24_pixels():
+    """Measured in a browser at 1024 x 700: before this the side column's tab row and the
+    composer's row were wider than the column and pushed the page to 1073 wide, cutting off
+    Send. The columns' least widths leave the stage room at 1024, the two rows give way
+    (tab names shorten, the review choice narrows) instead of widening the page, and the
+    flyout buttons are full 24 pixel targets of their own."""
+    import re
+
+    css = web.resources.files("aseprite_mcp.studio").joinpath("static", "studio.css").read_text("utf-8")
+    room = re.search(r"#room \{ display: grid; grid-template-columns: ([^;]+);", css).group(1)
+    rail, files, stage, side = re.findall(r"\d+px[^,]*\)|\d+px|minmax\([^)]*\)|clamp\([^)]*\)", room)
+    least = [int(re.search(r"(\d+)px", part).group(1)) for part in (rail, files, side)]
+    assert stage == "minmax(0, 1fr)" and least == [46, 180, 330]
+    assert 1024 - sum(least) >= 460, "the stage keeps 468 px at 1024"
+    tab = re.search(r"#tabs \.tab \{ min-width: 0;([^}]*)\}", css).group(1)
+    assert "text-overflow: ellipsis" in tab and "white-space: nowrap" in tab
+    assert "#tabs .btn { flex: none; }" in css
+    assert "grid-template-columns: minmax(0, 1fr)" in re.search(r"#composer \{([^}]*)\}", css).group(1)
+    assert "#composer .row > select { flex: 0 1 auto; min-width: 0; }" in css
+    more = re.search(r"\.slot \.more \{([^}]*)\}", css).group(1)
+    assert "width: 34px" in more and "height: 24px" in more
+    page = web.page().decode()
+    assert 'document.addEventListener("pointerdown"' in page, "an outside press closes a flyout or More"

@@ -14,8 +14,8 @@
   <div id="brand"><canvas data-icon="moon" width="11" height="11" class="pix"></canvas>Aseprite Studio<small>beta</small></div>
   <div id="crumb">No sprite open</div>
   <div class="group">
-    <select id="model" class="field" title="Which Claude model draws"></select>
-    <select id="effort" class="field" title="How hard the model works on each step. Higher costs more."></select>
+    <select id="model" class="field" aria-label="Model" title="Which Claude model draws"></select>
+    <select id="effort" class="field" aria-label="Effort" title="How hard the model works on each step. Higher costs more."></select>
   </div>
   <button id="spend" title="What this session has cost. Click to set the limit."><span id="spendtext">No spend yet</span><i><b id="spendbar"></b></i></button>
   <span id="keystate" role="status" hidden></span>
@@ -25,23 +25,39 @@
 
 <main id="room">
   <nav id="rail" aria-label="Drawing tools">
-    <button class="tool" data-tool="pencil" title="Pencil (B)" aria-label="Pencil (B)"><canvas data-icon="pencil" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="eraser" title="Eraser (E)" aria-label="Eraser (E)"><canvas data-icon="eraser" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="fill" title="Fill (G)" aria-label="Fill (G)"><canvas data-icon="fill" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="gradient" title="Gradient: drag across the selection or the layer, in bands of real colours, dithered (Shift+G)" aria-label="Gradient (Shift+G)"><canvas data-icon="gradient" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="line" title="Line: Shift for 0, 45, 90 degrees and 2:1 slopes, Alt from the centre (L)" aria-label="Line (L)"><canvas data-icon="line" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="rect" title="Rectangle: Shift for a square, Alt from the centre, Ctrl filled (R)" aria-label="Rectangle (R)"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="ellipse" title="Ellipse: Shift for a circle, Alt from the centre, Ctrl filled (C)" aria-label="Ellipse (C)"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)" aria-label="Shade (D)"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="select" title="Select an area to move, copy or delete (S)" aria-label="Select (S)"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="lasso" title="Lasso: select the pixels inside an outline you draw (Q)" aria-label="Lasso (Q)"><canvas data-icon="lasso" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="wand" title="Magic wand: select what a fill would cover; Shift adds, Alt subtracts, both intersect (W)" aria-label="Magic wand (W)"><canvas data-icon="wand" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="picker" title="Pick a colour from the sprite; the right button picks the second colour (I, or hold Alt)" aria-label="Colour picker (I)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="hand" title="Move the view, or an unlocked reference image (H, or hold Space)" aria-label="Hand (H)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
+    <div class="set" role="group" aria-label="Paint">
+      <button class="tool" data-tool="pencil" title="Pencil (B)" aria-label="Pencil" aria-keyshortcuts="B"><canvas data-icon="pencil" width="9" height="9" class="pix"></canvas></button>
+      <button class="tool" data-tool="eraser" title="Eraser (E)" aria-label="Eraser" aria-keyshortcuts="E"><canvas data-icon="eraser" width="9" height="9" class="pix"></canvas></button>
+      <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)" aria-label="Shade" aria-keyshortcuts="D"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
+      <button class="tool" data-tool="fill" title="Fill (G)" aria-label="Fill" aria-keyshortcuts="G"><canvas data-icon="fill" width="9" height="9" class="pix"></canvas></button>
+      <button class="tool" data-tool="gradient" title="Gradient: drag across the selection or the layer, in bands of real colours, dithered (Shift+G)" aria-label="Gradient" aria-keyshortcuts="Shift+G"><canvas data-icon="gradient" width="9" height="9" class="pix"></canvas></button>
+    </div>
+    <hr>
+    <div class="slot">
+      <div class="set fly" id="shapeset" role="group" aria-label="Shapes">
+        <button class="tool" data-tool="line" title="Line: Shift for 0, 45, 90 degrees and 2:1 slopes, Alt from the centre (L)" aria-label="Line" aria-keyshortcuts="L"><canvas data-icon="line" width="9" height="9" class="pix"></canvas></button>
+        <button class="tool" data-tool="rect" title="Rectangle: Shift for a square, Alt from the centre, Ctrl filled (R)" aria-label="Rectangle" aria-keyshortcuts="R"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
+        <button class="tool" data-tool="ellipse" title="Ellipse: Shift for a circle, Alt from the centre, Ctrl filled (C)" aria-label="Ellipse" aria-keyshortcuts="C"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <button class="more" id="shapemore" type="button" aria-expanded="false" aria-controls="shapeset" title="The other shape tools" aria-label="The other shape tools"></button>
+    </div>
+    <div class="slot">
+      <div class="set fly" id="selectset" role="group" aria-label="Select">
+        <button class="tool" data-tool="select" title="Select an area to move, scale, turn, copy or delete (S)" aria-label="Select" aria-keyshortcuts="S"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
+        <button class="tool" data-tool="lasso" title="Lasso: select the pixels inside an outline you draw (Q)" aria-label="Lasso" aria-keyshortcuts="Q"><canvas data-icon="lasso" width="9" height="9" class="pix"></canvas></button>
+        <button class="tool" data-tool="wand" title="Magic wand: select what a fill would cover; Shift adds, Alt subtracts, both intersect (W)" aria-label="Magic wand" aria-keyshortcuts="W"><canvas data-icon="wand" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <button class="more" id="selectmore" type="button" aria-expanded="false" aria-controls="selectset" title="The other selecting tools" aria-label="The other selecting tools"></button>
+    </div>
+    <hr>
+    <div class="set" role="group" aria-label="Look">
+      <button class="tool" data-tool="picker" title="Pick a colour from the sprite; the right button picks the second colour (I, or hold Alt)" aria-label="Colour picker" aria-keyshortcuts="I"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
+      <button class="tool" data-tool="hand" title="Move the view, or an unlocked reference image (H, or hold Space)" aria-label="Hand" aria-keyshortcuts="H"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
+    </div>
     <hr>
     <label id="ink" title="Drawing colour, for the left button. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour, left button"></label>
     <label id="second" title="Second colour, for the right button. Click to choose."><input type="color" id="secondpick" aria-label="Second colour, right button"></label>
-    <button class="tool" id="swapcolours" title="Swap the two colours (X)" aria-label="Swap the two colours (X)"><canvas data-icon="swap" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" id="swapcolours" title="Swap the two colours (X)" aria-label="Swap the two colours" aria-keyshortcuts="X"><canvas data-icon="swap" width="9" height="9" class="pix"></canvas></button>
   </nav>
 
   <section id="files" class="panel">
@@ -54,11 +70,12 @@
 
   <section id="work">
     <div id="bar">
-      <button id="undo" class="btn" disabled title="Take back the last change, yours or Claude's (Ctrl+Z)">Undo</button>
-      <button id="redo" class="btn" disabled title="Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
+      <button id="undo" class="btn" disabled aria-describedby="histwhy" title="Take back the last change, yours or Claude's (Ctrl+Z)" aria-keyshortcuts="Control+Z">Undo</button>
+      <button id="redo" class="btn" disabled aria-describedby="histwhy" title="Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)" aria-keyshortcuts="Control+Shift+Z">Redo</button>
+      <span id="histwhy" class="sr"></span>
       <span class="grow"></span>
-      <span id="saving" role="status" hidden></span>
       <button id="viewbtn" class="btn quiet" aria-expanded="false" aria-controls="viewpanel" aria-pressed="false" title="View: grids, tiled preview, rulers and guides, onion skin, preview, reference image (`)">View</button>
+      <button id="snap" class="btn quiet on" aria-pressed="true" title="Snap to guides, the grid, the canvas's edges and middle, and the selection's edges; hold Ctrl to turn it the other way while dragging (Shift+S)" aria-keyshortcuts="Shift+S">Snap</button>
       <button id="grid" class="btn quiet on" aria-pressed="true" title="Pixel grid (#)">Grid</button>
       <button id="onion" class="btn quiet" aria-pressed="false" title="Show the previous frame faintly under this one (O)">Onion skin</button>
       <button id="check" class="btn quiet" aria-pressed="false" title="Colour, value and silhouette side by side: the check Claude runs on its own work (V)">Check views</button>
@@ -69,33 +86,31 @@
     </div>
     <div id="options" role="toolbar" aria-label="Tool options">
       <b id="optname">Pencil</b>
+      <div id="optrow">
       <div class="opt" data-tools="pencil eraser shade line rect ellipse">
         <label>Brush <select id="brushshape" class="field" title="Square or round brush (U)">
           <option value="square">Square</option><option value="round">Round</option></select></label>
         <label>Size <input id="size" class="field num" type="number" min="1" max="16" value="1" title="Brush size in pixels, 1 to 16 ([ and ])"></label>
       </div>
-      <div class="opt" data-tools="pencil eraser shade line rect ellipse">
-        <label>Symmetry <select id="symmetry" class="field" title="Mirror what is drawn about an axis (M)">
-          <option value="off">Off</option><option value="lr">Left and right</option><option value="tb">Top and bottom</option><option value="both">Both</option></select></label>
-        <label>Axis x <input id="axisx" class="field num" type="number" step="0.5" min="0" title="Where the vertical axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the top ruler."></label>
-        <label>Axis y <input id="axisy" class="field num" type="number" step="0.5" min="0" title="Where the horizontal axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the left ruler."></label>
-        <button id="axiscentre" class="btn quiet" type="button" title="Put the axes back in the middle (Shift+M)">Centre</button>
+      <div class="opt" data-tools="pencil">
+        <button class="tool" id="perfect" type="button" title="Pixel-perfect pencil: no doubled corners (P)" aria-label="Pixel-perfect" aria-keyshortcuts="P"><canvas data-icon="perfect" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <div class="opt" data-tools="rect ellipse">
+        <button class="tool" id="solid" type="button" title="Filled shapes; or hold Ctrl while dragging (F)" aria-label="Filled" aria-keyshortcuts="F"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
       </div>
       <div class="opt" data-tools="pencil line rect ellipse fill">
         <label>Pattern <select id="dither" class="field" aria-label="Dither pattern" title="Draw in a pattern lined up with the sprite's grid (T)">
           <option value="">Off</option><option value="checker">Checker</option><option value="25">25%</option><option value="75">75%</option></select></label>
       </div>
-      <div class="opt" data-tools="pencil">
-        <button class="tool" id="perfect" type="button" title="Pixel-perfect pencil: no doubled corners (P)" aria-label="Pixel-perfect (P)"><canvas data-icon="perfect" width="9" height="9" class="pix"></canvas></button>
-      </div>
-      <div class="opt" data-tools="rect ellipse">
-        <button class="tool" id="solid" type="button" title="Filled shapes; or hold Ctrl while dragging (F)" aria-label="Filled (F)"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
+      <div class="opt" data-tools="pencil eraser shade line rect ellipse">
+        <label>Mirror <select id="symmetry" class="field" aria-label="Symmetry" title="Mirror what is drawn about an axis (M)">
+          <option value="off">Off</option><option value="lr">Left and right</option><option value="tb">Top and bottom</option><option value="both">Both</option></select></label>
       </div>
       <div class="opt" data-tools="fill wand">
-        <button id="contiguous" class="btn quiet" type="button" title="Only pixels joined to the one clicked; off, every matching pixel (A)">Contiguous</button>
+        <button id="contiguous" class="btn quiet" type="button" title="Only pixels joined to the one clicked; off, every matching pixel (A)" aria-keyshortcuts="A">Contiguous</button>
         <label>Tolerance <input id="tolerance" class="field num" type="number" min="0" max="255" value="0" title="How far each of red, green, blue and alpha may be from the clicked pixel's, 0 to 255 ({ and })"></label>
-        <button id="eight" class="btn quiet" type="button" title="Join pixels corner to corner as well as side by side (8)">8-way</button>
-        <button id="sampleall" class="btn quiet" type="button" title="Match against every layer shown, not only this one; it still fills this layer (Y)">All layers</button>
+        <button id="eight" class="btn quiet" type="button" title="Join pixels corner to corner as well as side by side (8)" aria-keyshortcuts="8">8-way</button>
+        <button id="sampleall" class="btn quiet" type="button" title="Match against every layer shown, not only this one; it still fills this layer (Y)" aria-keyshortcuts="Y">All layers</button>
       </div>
       <div class="opt" data-tools="wand">
         <label>Mode <select id="wandmode" class="field" title="How a new wand selection meets the one there is; Shift adds, Alt subtracts, both intersect">
@@ -107,10 +122,28 @@
         <label>Steps <input id="steps" class="field num" type="number" min="2" max="16" value="2" title="How many colours from the drawing colour to the second; on an indexed sprite, the nearest palette colours"></label>
       </div>
       <div class="opt" data-tools="picker">
-        <button class="tool" id="picklayer" type="button" title="The picker takes colours from the layer being drawn on, not from every layer shown (K)" aria-label="Pick from this layer (K)"><canvas data-icon="picklayer" width="9" height="9" class="pix"></canvas></button>
+        <button class="tool" id="picklayer" type="button" title="The picker takes colours from the layer being drawn on, not from every layer shown (K)" aria-label="Pick from this layer" aria-keyshortcuts="K"><canvas data-icon="picklayer" width="9" height="9" class="pix"></canvas></button>
       </div>
-      <span class="grow"></span>
+      <div class="opt" data-tools="select lasso" id="xfopts" role="group" aria-label="Transform the selection" aria-describedby="xfwhy">
+        <label>X <input id="xfx" class="field num" type="number" step="1" aria-describedby="xfwhy" title="The left edge of the box, in sprite pixels"></label>
+        <label>Y <input id="xfy" class="field num" type="number" step="1" aria-describedby="xfwhy" title="The top edge of the box, in sprite pixels"></label>
+        <label>W <input id="xfw" class="field num" type="number" min="1" step="1" aria-describedby="xfwhy" title="The width the pixels are scaled to"></label>
+        <label>H <input id="xfh" class="field num" type="number" min="1" step="1" aria-describedby="xfwhy" title="The height the pixels are scaled to"></label>
+        <label>Deg <input id="xfangle" class="field num" type="number" step="0.1" aria-describedby="xfwhy" title="Degrees clockwise about the box's centre"></label>
+        <button id="xfapply" class="btn" type="button" aria-describedby="xfnote" title="Write the transform, as one change Undo takes back (Enter)" aria-keyshortcuts="Enter">Apply</button>
+        <button id="xfcancel" class="btn quiet" type="button" title="Put the pixels back as they were (Esc)" aria-keyshortcuts="Escape">Cancel</button>
+        <span id="xfnote" class="note" role="status"></span>
+        <span id="xfwhy" class="why"></span>
+      </div>
+      <div class="opt" data-tools="pencil eraser shade line rect ellipse">
+        <label>Axis x <input id="axisx" class="field num" type="number" step="0.5" min="0" title="Where the vertical axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the top ruler."></label>
+        <label>Axis y <input id="axisy" class="field num" type="number" step="0.5" min="0" title="Where the horizontal axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the left ruler."></label>
+        <button id="axiscentre" class="btn quiet" type="button" title="Put the axes back in the middle (Shift+M)" aria-keyshortcuts="Shift+M">Centre</button>
+      </div>
       <div id="recent" role="group" aria-label="Recent colours"></div>
+      </div>
+      <button id="optmore" class="btn quiet" type="button" aria-expanded="false" aria-controls="optpop" title="The options that do not fit on the bar" hidden>More</button>
+      <div id="optpop" role="group" aria-label="More tool options" hidden></div>
     </div>
     <div id="stage">
       <canvas id="view"></canvas>
@@ -218,11 +251,11 @@
       <form id="composer">
         <p id="blocked" role="status" hidden></p>
         <div id="chips" hidden></div>
-        <textarea id="input" class="field" placeholder="Describe what to draw or change. Paste or drop a picture to use it as a reference."></textarea>
+        <textarea id="input" class="field" aria-label="Message to Claude" placeholder="Describe what to draw or change. Paste or drop a picture to use it as a reference."></textarea>
         <div class="row">
           <button type="button" id="attach" class="btn quiet" title="Attach a reference image for Claude to look at">Attach image</button>
           <input type="file" id="attachfile" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden>
-          <select id="review" class="field" title="After Claude draws, the studio shows it the result and asks it to look again as a critic. Each pass costs one more round.">
+          <select id="review" class="field" aria-label="Review passes" title="After Claude draws, the studio shows it the result and asks it to look again as a critic. Each pass costs one more round.">
             <option value="0">No review</option><option value="1">Review once</option>
             <option value="2">Review twice</option><option value="3">Review three times</option></select>
           <span></span>
@@ -278,17 +311,18 @@
           <div class="rowwrap gap">
             <button id="scaleup" class="btn" title="Make the sprite a whole number of times larger, pixel for pixel">Scale up</button>
             <button id="canvassize" class="btn" title="Add or take away canvas around the art, without scaling it">Canvas size</button>
-            <button id="cropsel" class="btn" disabled title="Cut the canvas down to the selected box">Crop to selection</button>
+            <button id="cropsel" class="btn" disabled aria-describedby="selwhy" title="Cut the canvas down to the selected box">Crop to selection</button>
             <button id="trim" class="btn" title="Cut away the empty border around the art on every frame">Trim empty border</button></div>
           <h3 class="gap">Transform the selection</h3>
-          <p class="aside">Only the selected pixels on this layer and frame. A turn swaps a box's width and height about its centre.</p>
+          <p class="aside">Only the selected pixels on this layer and frame. A turn swaps a box's width and height about its centre. With the select tool, the handles round the selection on the stage do the same, and more.</p>
+          <p class="aside why" id="selwhy"></p>
           <div class="rowwrap">
-            <button id="selfliph" class="btn" disabled title="Mirror the selected pixels left to right (Shift+H)">Flip horizontally</button>
-            <button id="selflipv" class="btn" disabled title="Mirror the selected pixels top to bottom (Shift+V)">Flip vertically</button>
-            <button id="selturncw" class="btn" disabled title="Turn the selected pixels a quarter clockwise">Rotate 90 clockwise</button>
-            <button id="selturnccw" class="btn" disabled title="Turn the selected pixels a quarter counter-clockwise">Rotate 90 counter-clockwise</button>
-            <button id="selturn" class="btn" disabled title="Turn the selected pixels by any number of degrees about their centre">Rotate by an angle</button>
-            <button id="selscale" class="btn" disabled title="Resize the selected pixels to a width and height, pixel for pixel">Scale</button>
+            <button id="selfliph" class="btn" disabled aria-describedby="selwhy" title="Mirror the selected pixels left to right (Shift+H)">Flip horizontally</button>
+            <button id="selflipv" class="btn" disabled aria-describedby="selwhy" title="Mirror the selected pixels top to bottom (Shift+V)">Flip vertically</button>
+            <button id="selturncw" class="btn" disabled aria-describedby="selwhy" title="Turn the selected pixels a quarter clockwise">Rotate 90 clockwise</button>
+            <button id="selturnccw" class="btn" disabled aria-describedby="selwhy" title="Turn the selected pixels a quarter counter-clockwise">Rotate 90 counter-clockwise</button>
+            <button id="selturn" class="btn" disabled aria-describedby="selwhy" title="Turn the selected pixels by any number of degrees about their centre">Rotate by an angle</button>
+            <button id="selscale" class="btn" disabled aria-describedby="selwhy" title="Resize the selected pixels to a width and height, pixel for pixel">Scale</button>
             <button id="seltile" class="btn" disabled title="Make the selected box a new tile. The box has to be the tile size of a tilemap layer in this sprite.">Make a tile</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
@@ -303,11 +337,15 @@
 </main>
 
 <footer id="foot">
-  <span id="where">x -, y -</span>
-  <span><span id="chip"></span> <b id="under">-</b></span>
+  <span id="footzoom" class="num" title="Zoom">100%</span>
+  <span id="where" class="num" title="The pixel under the pointer">x -, y -</span>
+  <span class="under" title="The colour under the pointer"><span id="chip"></span> <b id="under" class="num">-</b></span>
+  <span id="selsize" class="num" title="The selection's size"></span>
+  <span id="spot" title="The layer and frame being drawn on"></span>
   <span id="toolname">Pencil</span>
-  <span id="count" hidden></span>
+  <span id="count" class="num" hidden></span>
   <span class="grow"></span>
+  <span id="saving" role="status" aria-live="polite"></span>
   <span id="tokens"></span>
   <span id="place"></span>
 </footer>
@@ -418,7 +456,7 @@
 <dialog id="scaledlg">
   <form method="dialog">
     <h2>Scale the selection</h2>
-    <p>The selected pixels are resized from their top left corner, nearest neighbour, so nothing is blended. The result has to fit on the canvas. Undo puts it back.</p>
+    <p>The selected pixels are resized from their top left corner, nearest neighbour, so nothing is blended. Whatever goes past the edge of the canvas is cut. Undo puts it back.</p>
     <div class="pair">
       <label>Width in pixels<input id="selw" class="field num" type="number" min="1"></label>
       <label>Height in pixels<input id="selh" class="field num" type="number" min="1"></label>
@@ -449,6 +487,10 @@
       <dt>Delete, Esc</dt><dd>Erase the selection, drop the selection</dd>
       <dt>Esc while drawing</dt><dd>Take back the stroke, or the guide or axis being dragged; nothing is saved</dd>
       <dt>Shift+H V</dt><dd>Flip the selection horizontally, vertically</dd>
+      <dt>Selection handles</dt><dd>Drag a corner or side to scale (Shift keeps proportions, Alt from the centre, across the other side mirrors), the round handle to turn (Shift in 15 degree steps), inside to move</dd>
+      <dt>Arrows, Shift+Arrows</dt><dd>Nudge the selected pixels 1 or 8 pixels</dd>
+      <dt>Enter, Esc while transforming</dt><dd>Apply the transform as one change, or put everything back. A click outside it applies it and starts a new selection there; another tool applies it too. Undo cancels it. Part off the canvas is cut; wholly off, or too large, it is not applied and stays to be changed</dd>
+      <dt>Shift+S, Ctrl while dragging</dt><dd>Snapping on or off; held, Ctrl turns it the other way (on the rectangle and ellipse Ctrl fills instead)</dd>
       <dt>Space</dt><dd>Hold to move the view</dd>
       <dt>+ - 0</dt><dd>Zoom in, zoom out, fit</dd>
       <dt>1 to 6</dt><dd>Zoom to 100, 200, 400, 800, 1600 or 3200%</dd>
@@ -461,7 +503,7 @@
       <dt>Shift+I K J</dt><dd>Reference image: show, lock, over or under the sprite</dd>
       <dt>Ctrl+Z</dt><dd>Undo the last change</dd>
       <dt>Ctrl+Shift+Z, Ctrl+Y</dt><dd>Redo what was undone</dd>
-      <dt>Arrows</dt><dd>In the palette: move between entries</dd>
+      <dt>Arrows in the palette</dt><dd>Move between entries</dd>
       <dt>?</dt><dd>Show this list</dd>
     </dl>
     <div class="end"><button class="btn go" value="ok">Close</button></div>

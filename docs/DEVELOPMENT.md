@@ -350,7 +350,14 @@ requests were made. A control the page clicks (`$("solid").click()`) runs the `o
 the page gave it, so a key that works through a button can be pressed; a scenario that
 loads a reference image gives `createImageBitmap` and a plain object for the file itself.
 The drawing-tool tests press keys with their modifiers and send pointer events with a
-button or a modifier held (`_TOOLS` in the test file). It is in the pure tier but needs `node` on the PATH, and skips
+button or a modifier held (`_TOOLS` in the test file). The transform and snapping tests
+(`_XFORM`) put a pointer at a fractional sprite position, so a handle can be grabbed and
+dragged by real pointer events, and paint with a recording context (`paint(spy({}))`) to
+see which handles are drawn; a test types into an options field by setting
+`document.activeElement` to it first, as a browser's focus does (`typeInto`). Page
+toasts are collected in `said`, so a test can require that a refusal says so. An element's
+`hidden` and class list are real (`hidden` starts as the page's own markup has it), so a
+popover that is open reads as open. It is in the pure tier but needs `node` on the PATH, and skips
 without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
 the same tests against it, which is how to show a test fails when the behaviour it guards
 is broken: break a copy, never the real file.

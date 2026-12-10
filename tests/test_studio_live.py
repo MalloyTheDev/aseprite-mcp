@@ -436,7 +436,7 @@ def _page_js(*names: str) -> str:
     found = []
     if "pixelSet" in names and "pixelRuns" not in names:
         # pixelSet's path for many stamps, and the threshold it takes it past
-        names = (*names, "pixelRuns")
+        names = (*names, "pixelRuns", "stampWork")
         found.append(f"const STAMP_WORK = {_page_number('STAMP_WORK')};")
     for name in names:
         start = re.search(rf"^(?:async )?function {name}\(", script, re.M).start()
@@ -563,6 +563,52 @@ def test_a_selection_turned_an_eighth_lands_on_the_diagonal_in_the_file(live, ma
     assert done["after"] == {"x": 4, "y": 3, "w": 3, "h": 3,
                              "mask": [[True, False, False], [False, True, False], [False, False, True]]}
     assert _drawn(live, name) == {(4, 3), (5, 4), (6, 5)}
+
+_HANDLES_JS = (*_SELECTION_JS, "tenthOf", "nearestRows", "transformChange", "liftedTransform", "turnOf",
+               "fromBox", "intoBox", "scaledBy", "turnedBy", "transformFits")
+
+
+def test_a_selection_scaled_and_turned_by_its_handles_is_one_write_and_one_undo_step(live, made):
+    """What the page commits after the bottom right handle is dragged to double the box and
+    the turn handle is swept a quarter turn: the page's own handle maths, built from the
+    lifted pixels with RotSprite, sent as the one write Enter sends, and taken back by one
+    undo."""
+    import re
+
+    from aseprite_mcp.studio import web
+
+    _node_or_skip()
+    name = _sprite_of(live, made, SIZE, SIZE, (3, 5), (4, 5))
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": [{"x": 5, "y": 5, "color": BLUE}]})
+    r = {"x": 3, "y": 5, "w": 3, "h": 1}
+    rows = live.get(f"/api/pixels?file={name}&x=3&y=5&w=3&h=1&frame=1")["rows"]
+    sides = re.search(r"^const SIDES = .*;$", web.page().decode(), re.M).group(0)
+    code = _page_js(*_HANDLES_JS) + "\n" + sides + f"""
+const ERASE = "#00000000", SELECTION_CAP = 65536, doc = {{ w: {SIZE}, h: {SIZE} }};
+const r = {json.dumps(r)}, rows = {json.dumps(rows)};
+const scaled = scaledBy(liftedTransform(r), "se", {{ x: 9, y: 7 }}, {{}});
+const c = {{ x: scaled.x + scaled.w / 2, y: scaled.y + scaled.h / 2 }};
+const t = turnedBy(scaled, {{ x: c.x + 10, y: c.y }}, {{ x: c.x, y: c.y + 10 }}, {{}});
+const done = changed(rows, r, transformChange(t, true));
+const pixels = [...done.pixels].map(([key, color]) => {{
+  const [x, y] = key.split(",").map(Number); return {{ x, y, color }}; }});
+console.log(JSON.stringify({{ scaled, t, fits: transformFits(t) && fitsCanvas(done.to), pixels }}));
+"""
+    done = _run_js(code)
+    assert [done["scaled"][k] for k in ("x", "y", "w", "h")] == [3, 5, 6, 2]
+    assert done["t"]["angle"] == 90 and done["fits"]
+
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": done["pixels"]})
+
+    reds = {(x, y) for x in (5, 6) for y in range(3, 7)}
+    blues = {(x, y) for x in (5, 6) for y in (7, 8)}
+    assert _drawn(live, name) == reds | blues, "doubled, then turned a quarter about its centre"
+    assert all(live.pixel(name, x, y) == RED + "ff" for x, y in reds)
+    assert all(live.pixel(name, x, y) == BLUE + "ff" for x, y in blues)
+    live.post("/api/undo", {})
+    assert _drawn(live, name) == {(3, 5), (4, 5), (5, 5)}, "one undo step takes the whole transform back"
+    assert live.pixel(name, 5, 5) == BLUE + "ff"
+
 
 def test_the_ellipse_tool_draws_what_aseprite_s_own_ellipse_tool_draws(live, made):
     """Every box from 1 x 1 to 4 x 4, outline and filled: the page's shapes, drawn through
@@ -984,6 +1030,7 @@ const area = floodArea({{ x: 2, y: 2 }}, data, size, size, null, 65536, {{ toler
 const s = combineSelections(null, areaSelection(area), "replace", 65536);
 const sel = {{ rect: s }}, lineage = new WeakMap(), lines = [];
 const canEdit = () => true, pixelLayer = () => true, targetNow = () => ({{ frame: 1 }});
+const dropCarry = () => {{}};                      // no transform under way
 const lineWrite = (target, plan) => {{ lines.push(plan()); return Promise.resolve(); }};
 eraseSelection();
 const pixels = [...lines[0].pixels].map(([key, color]) => {{

@@ -63,9 +63,13 @@ const ICONS = {
   gradient: ["####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#."],
   swap:   ["..#......", ".##......", "#######..", ".##...#..", "..#...#..", "..#...#..", "..#...##.", "..######.", "......#.."],
 };
+// Each pixel of an icon is a whole number of device pixels (two CSS pixels at 100%, three
+// device pixels at 150%), so its 1 pixel strokes stay sharp at every display scaling.
 function paintIcons() {
+  const ratio = window.devicePixelRatio || 1, per = Math.max(1, Math.round(2 * ratio)) / ratio;
   for (const canvas of document.querySelectorAll("canvas[data-icon]")) {
     const rows = ICONS[canvas.dataset.icon];
+    canvas.style.width = canvas.width * per + "px"; canvas.style.height = canvas.height * per + "px";
     const ctx = canvas.getContext("2d");
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = getComputedStyle(canvas.parentElement).color;
@@ -100,10 +104,13 @@ const pen = { tool: "pencil", ink: "#f4f0e0", second: "#1a1c2c", size: 1, shape:
 // with no mask is selected whole. The mask lives on the box object so that every place
 // that drops or replaces the box drops its mask with it.
 const sel = { rect: null, clip: null, moving: null };
+// An on-canvas transform under way (see "the on-canvas transform"), or null.
+let carry = null;
+let applying = null;               // a committed transform whose write has not been answered yet
 // The view: none of it is ever written into a sprite. `tiled` is "off", "both", "x" or "y";
 // onion skin shows `before` and `after` frames (0 to 3 each) at `onionAlpha`, tinted red
 // before and blue after with `tint`, and only within the chosen tag with `onionTag`.
-const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false, tiled: "off", rulers: true,
+const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false, tiled: "off", rulers: true, snap: true,
               before: 1, after: 0, onionAlpha: 0.3, tint: false, onionTag: false, mini: false, miniScale: 1 };
 // A gesture on the stage. `id` is the pointer that began it, and no other pointer touches
 // it. `stroke` maps "x,y" to the colour each pixel gets; `before` maps the same keys to
@@ -113,9 +120,12 @@ const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false, tiled
 // `colour` is what the gesture draws with (the ink, or the second colour for the right
 // button); `mods` the Shift, Alt and Ctrl held; `handle` a guide, the symmetry axis or the
 // reference image being dragged; `gradient` the pixels a gradient drag would put down.
+// `xform` a transform handle being dragged; `targets` what the drag snaps to, fixed when it
+// starts; `snapped` the target it is on now ({ x, y }, either null), drawn as a line.
 const drag = { on: false, pan: false, id: null, stroke: null, before: null, path: null, outline: null, tiles: null,
                from: null, to: null, px: 0, py: 0, preview: null, snap: null, full: false, selWas: null, where: null, layer: null,
-               colour: null, mods: null, handle: null, gradient: null, region: null, bands: null, picked: 0 };
+               colour: null, mods: null, handle: null, gradient: null, region: null, bands: null, picked: 0,
+               xform: null, targets: null, snapped: null };
 const view = $("view");
 const vctx = view.getContext("2d");
 
@@ -305,6 +315,7 @@ async function showFrame(frame) {
   if (!doc.file) return;
   const ticket = ++doc.loading;
   doc.frame = clamp(frame, 1, doc.frames.length || 1);
+  carrying();                      // another frame cancels a transform
   const want = doc.frame, version = doc.version, file = doc.file;
   let buf = null, skins = [], problem = null, bitmap = null;
   try {
@@ -450,7 +461,7 @@ function showInspector(info) {
       name.setAttribute("aria-pressed", String(layer.name === doc.layer));
       row.append(eye, name, el("small", "", Math.round(layer.opacity / 2.55) + "%"));
       if (!layer.nested) row.append(up, down);
-      row.onclick = () => { doc.layer = layer.name; showInspector(info); askLayer(); draw(); toast("Drawing on " + layer.name); };
+      row.onclick = () => { doc.layer = layer.name; carrying(); showInspector(info); askLayer(); draw(); toast("Drawing on " + layer.name); };
       box.append(row);
     }
   });
@@ -492,6 +503,7 @@ async function open(file, keep, how) {
   how = how || {};
   if (how.pixels && file === doc.file && doc.buf) return redrawPixels(how.pixels);
   stopPlaying();
+  dropCarry("", NOT_APPLIED + " because the sprite was read again.");   // a transform under way is cancelled
   const ticket = ++doc.opening;
   doc.loading += 1;                              // whatever frame was on its way is stale now
   if (doc.file !== file) { sel.rect = null; sel.moving = null; }
@@ -741,21 +753,23 @@ function axisAt(v, size) { return clamp(Math.round(v * 2), 0, 2 * size); }
 // Where a dragged guide lands: the nearest pixel edge, on the canvas.
 function guideAt(v, size) { return clamp(Math.round(v), 0, size); }
 // The nearest of `targets` to `v` when one is within `within`, otherwise `v` itself; of two
-// as near, the first.
+// as near, the first. (`snapFind` says which target, or null.)
 function snapTo(v, targets, within) {
-  let best = v, gap = Infinity;
-  for (const t of targets) {
-    const d = Math.abs(t - v);
-    if (d <= within && d < gap) { gap = d; best = t; }
-  }
-  return best;
+  const t = snapFind(v, targets, within);
+  return t === null ? v : t;
 }
 // Everything a tool that places things may snap to, in sprite pixels, for each direction:
-// the canvas's edges and middle, the guides, the custom grid's lines and the symmetry axes.
-// Nothing calls this or `snapTo` yet: they are the seam the on-canvas transform handles
-// (next) snap through. Nothing about it depends on who asks.
-function snapTargets() {
+// the canvas's edges and middle, the guides, the symmetry axes and the custom grid's lines;
+// with `box`, a selection's own edges too. Worked out once when a drag starts, so what is
+// dragged (a guide, the axis) is a target only where it started. Nothing about it depends
+// on who asks.
+function snapTargets(box) {
   if (!doc.file) return { x: [], y: [] };
+  if (box) {
+    const out = snapTargets();
+    out.x.unshift(box.x, box.x + box.w); out.y.unshift(box.y, box.y + box.h);
+    return out;
+  }
   const v = viewOf(), axes = symmetryAxes(), out = { x: [0, doc.w / 2, doc.w, ...v.guides.x], y: [0, doc.h / 2, doc.h, ...v.guides.y] };
   if (axes && axes.x !== null) out.x.push(axes.x / 2);
   if (axes && axes.y !== null) out.y.push(axes.y / 2);
@@ -809,6 +823,16 @@ function gridLines(origin, cell, step, offset, count, size) {
 // 20, 50 ... that leaves at least `room` device pixels between two marks.
 function rulerStep(cell, room) {
   for (let base = 1; ; base *= 10) for (const k of [1, 2, 5]) if (base * k * cell >= room) return base * k;
+}
+// The unnumbered ticks between a ruler's numbers: the finest of a tenth, a fifth or a half of
+// `step` that is a whole number of sprite pixels and at least `least` screen pixels apart,
+// or 0 for none.
+function rulerMinor(step, cell, least) {
+  for (const parts of [10, 5, 2]) {
+    const m = step / parts;
+    if (Number.isInteger(m) && m * cell >= least) return m;
+  }
+  return 0;
 }
 // What a file chosen as a reference image may be: a picture of a common kind, of at most
 // 8 MB. Said in words when it is not; null when it is.
@@ -923,10 +947,21 @@ function paint(ctx) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, L.cw, L.ch);
   $("zoom").textContent = zoomWords(cam.zoom);
+  setText("footzoom", zoomWords(cam.zoom));
   showSelectionButtons();
+  showWhere();
   if (!doc.buf) return;
   const { ox, oy, w, h, cell } = L, thick = Math.max(1, Math.floor(L.ratio));
   ctx.imageSmoothingEnabled = false;
+  // The canvas sits on the stage with a soft shadow, cast only round the part in view.
+  const lit = { x: clamp(ox, -64, L.cw + 64), y: clamp(oy, -64, L.ch + 64) };
+  lit.w = clamp(ox + w, -64, L.cw + 64) - lit.x; lit.h = clamp(oy + h, -64, L.ch + 64) - lit.y;
+  if (lit.w > 0 && lit.h > 0) {
+    ctx.save();
+    ctx.shadowColor = "#000000a0"; ctx.shadowBlur = 18 * L.ratio; ctx.shadowOffsetY = 3 * L.ratio;
+    ctx.fillStyle = "#0c0f22"; ctx.fillRect(lit.x, lit.y, lit.w, lit.h);
+    ctx.restore();
+  }
   ctx.save();
   ctx.translate(ox, oy);                       // the checker starts at the sprite's corner
   ctx.fillStyle = checker(ctx, cam.zoom >= 8 ? cell : Math.max(1, Math.round(8 * ratio)));
@@ -1023,9 +1058,9 @@ function stopMini() {
 // Everything drawn over the sprite, in this order, in the one paint a screen frame gets.
 // Each takes the canvas and { L, thick, part } and draws nothing when it has nothing to
 // show; what each draws depends on the canvas and what is under way, never on the size of
-// the sprite. The on-canvas transform handles go in this list.
-const OVERLAYS = [overlayPreview, overlayMoving, overlayGrids, overlayGuides, overlayAxes, overlaySelection,
-                  overlayCursor, overlayReadout, overlayRulers];
+// the sprite.
+const OVERLAYS = [overlayPreview, overlayMoving, overlayCarry, overlayGrids, overlayGuides, overlayAxes, overlaySnap,
+                  overlaySelection, overlayHandles, overlayCursor, overlayReadout, overlayRulers];
 // A shape on its way is shown with the same pixels it will put down; one over the most a
 // stroke can hold is shown as its outline, in red, and is not put down. A gradient is shown
 // as the picture of its own pixels.
@@ -1045,6 +1080,77 @@ function overlayPreview(ctx, { L }) {
     ctx.rect(ox + x0 * cell, oy + y0 * cell, (x1 - x0) * cell, (y1 - y0) * cell);
   } else for (const [x, y] of drag.preview) ctx.rect(ox + x * cell, oy + y * cell, cell, cell);
   ctx.fill();
+}
+// A transform under way: where the pixels were, shown as the empty checker, and the
+// pixels where they would land, from the lifted pixels; never put into the stage's picture.
+// One refused (too large, too many pixels, off the canvas) is its box in red.
+function overlayCarry(ctx, { L, thick }) {
+  const c = shownCarry();
+  if (!c) return;
+  const { ox, oy, cell } = L, r = c.r, b = angleBox(c.t, c.t.angle);
+  if (c.gone) ctx.drawImage(c.gone, ox + r.x * cell, oy + r.y * cell, r.w * cell, r.h * cell);
+  if (c.sketch && c.lifted) {        // a handle being dragged: scaled, mirrored and turned about the box's centre
+    const t = c.t;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.globalAlpha = c.note ? 0.5 : 1;
+    ctx.translate(ox + (t.x + t.w / 2) * cell, oy + (t.y + t.h / 2) * cell);
+    ctx.rotate(angleOf(t.angle) * Math.PI / 180);
+    ctx.scale(t.fx ? -1 : 1, t.fy ? -1 : 1);
+    ctx.drawImage(c.lifted, -t.w * cell / 2, -t.h * cell / 2, t.w * cell, t.h * cell);
+    ctx.restore();
+  } else if (c.picture && transformFits(c.t)) {
+    ctx.globalAlpha = c.note ? 0.5 : 1;
+    ctx.drawImage(c.picture, ox + b.x * cell, oy + b.y * cell, b.w * cell, b.h * cell);
+    ctx.globalAlpha = 1;
+  }
+  if (c.note) {
+    ctx.fillStyle = "#ff728533";
+    ctx.fillRect(ox + b.x * cell, oy + b.y * cell, b.w * cell, b.h * cell);
+    ctx.strokeStyle = "#ff7285"; ctx.lineWidth = thick;
+    ctx.strokeRect(ox + b.x * cell + thick / 2, oy + b.y * cell + thick / 2, b.w * cell - thick, b.h * cell - thick);
+  }
+}
+// Whether the handles are shown: the selecting tools, a selection, a layer of pixels, and
+// no other drag under way.
+function handlesShown() {
+  const writing = Boolean(applying) && !carry && sel.rect === applying.r;   // until its write is answered
+  return Boolean(sel.rect) && SELECTING.includes(pen.tool) && !tileLayer() && !sel.moving && !keys.space && !writing &&
+         (!drag.on || Boolean(drag.xform));
+}
+// The handles: a square at each corner and side, and a round one for turning beyond the
+// top right corner on a short stalk. Each is a dark ring round a light one, placed on whole
+// device pixels, so it is crisp at any display scaling and shows on light and dark art.
+function overlayHandles(ctx, { L, thick }) {
+  if (!handlesShown()) return;
+  const c = carrying(), t = c ? c.t : liftedTransform(sel.rect), unit = L.ratio / L.cell;
+  const spots = handleSpots(t, TURN_GAP * unit), at = (p) => [Math.round(L.ox + p.x * L.cell), Math.round(L.oy + p.y * L.cell)];
+  const size = Math.max(5, Math.round(7 * L.ratio)) | 1, half = (size - 1) / 2;
+  const [cx, cy] = at(spots.ne), [tx, ty] = at(spots.turn);
+  ctx.lineWidth = thick;
+  ctx.strokeStyle = "#0c0f22"; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+  ctx.setLineDash([2 * thick, 2 * thick]); ctx.strokeStyle = "#e9ecff"; ctx.stroke(); ctx.setLineDash([]);
+  const boxes = new Path2D(), inner = new Path2D();
+  for (const name of Object.keys(SIDES)) {
+    const [x, y] = at(spots[name]);
+    boxes.rect(x - half - thick, y - half - thick, size + 2 * thick, size + 2 * thick);
+    inner.rect(x - half, y - half, size, size);
+  }
+  ctx.fillStyle = "#0c0f22"; ctx.fill(boxes);
+  ctx.fillStyle = c && c.note ? "#ff7285" : "#e9ecff"; ctx.fill(inner);
+  ctx.beginPath(); ctx.arc(tx, ty, half + thick, 0, 2 * Math.PI); ctx.fillStyle = "#0c0f22"; ctx.fill();
+  ctx.beginPath(); ctx.arc(tx, ty, half, 0, 2 * Math.PI); ctx.fillStyle = "#ffb454"; ctx.fill();
+}
+// The target a drag has snapped to, as a line across the canvas while it holds.
+function overlaySnap(ctx, { L, thick }) {
+  const s = drag.on ? drag.snapped : null;
+  if (!s) return;
+  const lines = new Path2D(), crisp = (v) => Math.round(v) + (thick % 2) / 2;
+  if (s.x !== null) { const x = crisp(L.ox + s.x * L.cell); lines.moveTo(x, 0); lines.lineTo(x, L.ch); }
+  if (s.y !== null) { const y = crisp(L.oy + s.y * L.cell); lines.moveTo(0, y); lines.lineTo(L.cw, y); }
+  ctx.lineWidth = thick;
+  ctx.strokeStyle = "#0c0f22"; ctx.stroke(lines);
+  ctx.setLineDash([4 * thick, 3 * thick]); ctx.strokeStyle = "#ffb454"; ctx.stroke(lines); ctx.setLineDash([]);
 }
 function overlayMoving(ctx, { L }) {        // the area being carried, shown where it would land
   if (!sel.moving || !sel.rect) return;
@@ -1083,24 +1189,32 @@ function overlayGrids(ctx, { L, thick }) {
   ctx.strokeRect(ox - thick / 2, oy - thick / 2, w + thick, h + thick);
 }
 // The guides, across the whole canvas, in one stroke.
+// Each line is centred on whole device pixels and drawn over a dark one three times as wide,
+// so it is sharp at every display scaling and shows on light and dark art.
+function crispAt(v, thick) { return Math.round(v) + (thick % 2) / 2; }
+function haloStroke(ctx, path, thick, colour, dash) {
+  ctx.lineWidth = 3 * thick; ctx.strokeStyle = "#0c0f22b0"; ctx.stroke(path);
+  ctx.lineWidth = thick; ctx.strokeStyle = colour;
+  if (dash) ctx.setLineDash(dash);
+  ctx.stroke(path);
+  ctx.setLineDash([]);
+}
 function overlayGuides(ctx, { L, thick }) {
   const g = viewOf().guides;
   if (!g.x.length && !g.y.length) return;
-  ctx.beginPath();
-  for (const x of g.x) { const at = L.ox + x * L.cell; ctx.moveTo(at, 0); ctx.lineTo(at, L.ch); }
-  for (const y of g.y) { const at = L.oy + y * L.cell; ctx.moveTo(0, at); ctx.lineTo(L.cw, at); }
-  ctx.strokeStyle = "#6fe0c2cc"; ctx.lineWidth = thick; ctx.stroke();
+  const path = new Path2D();
+  for (const x of g.x) { const at = crispAt(L.ox + x * L.cell, thick); path.moveTo(at, 0); path.lineTo(at, L.ch); }
+  for (const y of g.y) { const at = crispAt(L.oy + y * L.cell, thick); path.moveTo(0, at); path.lineTo(L.cw, at); }
+  haloStroke(ctx, path, thick, "#6fe0c2");
 }
 // The symmetry axes, dashed, across the sprite.
 function overlayAxes(ctx, { L, thick }) {
   const axes = symmetryAxes();
   if (!axes) return;
-  ctx.beginPath();
-  if (axes.x !== null) { const at = L.ox + axes.x / 2 * L.cell; ctx.moveTo(at, L.oy); ctx.lineTo(at, L.oy + L.h); }
-  if (axes.y !== null) { const at = L.oy + axes.y / 2 * L.cell; ctx.moveTo(L.ox, at); ctx.lineTo(L.ox + L.w, at); }
-  ctx.lineWidth = thick; ctx.setLineDash([6 * thick, 4 * thick]);
-  ctx.strokeStyle = "#ff7285"; ctx.stroke();
-  ctx.setLineDash([]);
+  const path = new Path2D();
+  if (axes.x !== null) { const at = crispAt(L.ox + axes.x / 2 * L.cell, thick); path.moveTo(at, L.oy); path.lineTo(at, L.oy + L.h); }
+  if (axes.y !== null) { const at = crispAt(L.oy + axes.y / 2 * L.cell, thick); path.moveTo(L.ox, at); path.lineTo(L.ox + L.w, at); }
+  haloStroke(ctx, path, thick, "#ff7285", [6 * thick, 4 * thick]);
 }
 function overlaySelection(ctx, { L, thick }) {
   const { ox, oy, cell } = L;
@@ -1108,6 +1222,15 @@ function overlaySelection(ctx, { L, thick }) {
   if (drag.on && pen.tool === "select" && !sel.moving && drag.from && drag.to) box2 = boxOf(drag.from, drag.to);
   const outlining = drag.on && pen.tool === "lasso" && !sel.moving && drag.outline;
   if (outlining) box2 = null;
+  const c = shownCarry();
+  if (c && !outlining) {                     // a transform: the turned box, in ants
+    const corners = ["nw", "ne", "se", "sw"].map((name) => handleSpots(c.t, 0)[name]);
+    const edge = new Path2D();
+    corners.forEach((p, i) => edge[i ? "lineTo" : "moveTo"](Math.round(ox + p.x * cell) + (thick % 2) / 2, Math.round(oy + p.y * cell) + (thick % 2) / 2));
+    edge.closePath();
+    ants(ctx, edge, thick);
+    return;
+  }
   if (!box2 && !outlining) return;
   const shift = sel.moving && sel.rect ? sel.moving : null;
   // A box is outlined just inside its pixels; a free-form selection along the edges
@@ -1126,6 +1249,11 @@ function overlaySelection(ctx, { L, thick }) {
       }
     } else edge.rect(ox + bx * cell + half, oy + by * cell + half, box2.w * cell - thick, box2.h * cell - thick);
   }
+  ants(ctx, edge, thick);
+}
+// Marching ants without the march: dark dashes, light dashes in the gaps, so the edge shows
+// on light and dark art alike.
+function ants(ctx, edge, thick) {
   ctx.lineWidth = thick;
   ctx.setLineDash([4 * thick, 3 * thick]);
   ctx.strokeStyle = "#0c0f22"; ctx.stroke(edge);
@@ -1171,6 +1299,7 @@ function overlayCursor(ctx, { L, thick }) {
 // is going.
 function dragWords() {
   if (!drag.on || drag.pan) return "";
+  if (drag.xform && carry) return transformWords(carry.t) + (carry.note ? ". " + carry.note : "");
   const h = drag.handle;
   if (h && h.kind === "guide") return h.at === null ? "Let go on a ruler to remove" : (h.axis === "x" ? "x " : "y ") + h.at;
   if (h && h.kind === "axis") return "Axis " + (h.axis === "x" ? "x " : "y ") + symmetryAxes()[h.axis] / 2;
@@ -1208,23 +1337,34 @@ function rulerBand(L) { return cam.rulers ? Math.round(16 * L.ratio) : 0; }
 function overlayRulers(ctx, { L }) {
   const band = rulerBand(L);
   if (!band) return;
-  const { ox, oy, cell } = L, step = rulerStep(cell, 48 * L.ratio);
+  const { ox, oy, cell } = L, step = rulerStep(cell, 48 * L.ratio), minor = rulerMinor(step, cell, 5 * L.ratio);
   ctx.fillStyle = "#14182f"; ctx.fillRect(0, 0, L.cw, band); ctx.fillRect(0, 0, band, L.ch);
-  const marks = new Path2D(), size = Math.round(9 * L.ratio);
-  ctx.font = size + "px sans-serif"; ctx.fillStyle = "#98a0cc";
-  for (let k = Math.floor(-ox / cell / step); ox + k * step * cell < L.cw; k++) {
-    const at = Math.round(ox + k * step * cell);
-    if (at < band) continue;
-    marks.moveTo(at + 0.5, band * 0.45); marks.lineTo(at + 0.5, band);
-    ctx.fillText(String(k * step), at + 2 * L.ratio, size);
-  }
-  for (let k = Math.floor(-oy / cell / step); oy + k * step * cell < L.ch; k++) {
-    const at = Math.round(oy + k * step * cell);
-    if (at < band) continue;
-    marks.moveTo(band * 0.45, at + 0.5); marks.lineTo(band, at + 0.5);
-    ctx.fillText(String(k * step), 1, at + size + 1);
-  }
-  ctx.strokeStyle = "#3a4274"; ctx.lineWidth = 1; ctx.stroke(marks);
+  const marks = new Path2D(), small = new Path2D(), size = Math.round(9 * L.ratio);
+  ctx.font = size + "px \"Cascadia Mono\", Consolas, ui-monospace, monospace"; ctx.fillStyle = "#b4bbe0";
+  ctx.textBaseline = "alphabetic";
+  // Numbered ticks every `step` sprite pixels, at least 48 screen pixels apart, and unnumbered
+  // ones between them every `minor`, when those are at least 5 apart.
+  const ticks = (origin, length, along) => {
+    const every = minor || step;
+    for (let k = Math.floor(-origin / cell / every); origin + k * every * cell < length; k++) {
+      const v = k * every, at = Math.round(origin + v * cell) + 0.5;
+      if (at < band) continue;
+      const major = v % step === 0;
+      along(major ? marks : small, at, major ? 0.4 : 0.7);
+      if (major) {
+        if (along === alongTop) ctx.fillText(String(v), at + 2 * L.ratio, size);
+        else { ctx.save(); ctx.translate(size, at + 2 * L.ratio); ctx.rotate(Math.PI / 2); ctx.fillText(String(v), 0, 0); ctx.restore(); }
+      }
+    }
+  };
+  const alongTop = (path, at, from) => { path.moveTo(at, band * from); path.lineTo(at, band); };
+  const alongLeft = (path, at, from) => { path.moveTo(band * from, at); path.lineTo(band, at); };
+  ticks(ox, L.cw, alongTop);
+  ticks(oy, L.ch, alongLeft);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "#5a6399"; ctx.stroke(marks);
+  ctx.strokeStyle = "#3a4274"; ctx.stroke(small);
+  ctx.fillStyle = "#2a3058"; ctx.fillRect(0, band - 1, L.cw, 1); ctx.fillRect(band - 1, 0, 1, L.ch);
   const v = viewOf(), axes = symmetryAxes(), pins = new Path2D();
   for (const x of v.guides.x) pins.rect(ox + x * cell - 2 * L.ratio, 0, 4 * L.ratio, band);
   for (const y of v.guides.y) pins.rect(0, oy + y * cell - 2 * L.ratio, band, 4 * L.ratio);
@@ -1595,8 +1735,7 @@ function pixelSet(points, o) {
   const ax = axes && Number.isFinite(axes.x) ? axes.x - 1 : null, ay = axes && Number.isFinite(axes.y) ? axes.y - 1 : null;
   // Past STAMP_WORK stamp pixels the stamps are not visited one by one: they are joined into
   // runs a row at a time first (`pixelRuns`), which costs no more than the pixels it keeps.
-  const copies = (ax !== null ? 2 : 1) * (ay !== null ? 2 : 1);
-  if (points.length * offsets.length * copies > STAMP_WORK) return pixelRuns(points, offsets, o, ax, ay, pattern);
+  if (stampWork(points.length, o) > STAMP_WORK) return pixelRuns(points, offsets, o, ax, ay, pattern);
   // Whether a stamp's columns (or rows), or their mirror images, can meet the canvas. Its
   // copies are every pairing of its own or mirrored columns with its own or mirrored rows,
   // so it puts nothing down only when its columns and theirs miss, or its rows and theirs.
@@ -1619,6 +1758,44 @@ function pixelSet(points, o) {
 // The most stamp pixels `pixelSet` visits one at a time (a stamp's pixel and each of its
 // copies is one): a few tens of milliseconds. Past it the same pixels come from `pixelRuns`.
 const STAMP_WORK = 2000000;
+// The stamp pixels `pixelSet` would visit for `count` points with options `o`: each point's
+// brush, times its copies under symmetry.
+function stampWork(count, o) {
+  const axes = o.mirror === true ? { x: o.w, y: null } : o.axes || null;
+  const copies = (axes && Number.isFinite(axes.x) ? 2 : 1) * (axes && Number.isFinite(axes.y) ? 2 : 1);
+  return count * brushOffsets(o.size || 1, o.shape === "round").length * copies;
+}
+// `pixelSet` for a freehand move that stops part way, kept exactly as the stamps reach the
+// pixels: the row path lists them in another order, so a stroke that fills up there would
+// keep a different part of the move. The move stops at the first pixel where more than `cap`
+// are kept (as `pixelSet` stops) or more than `room` of them `count` (pixels the stroke will
+// draw). Both only grow with the points, so the first point at which it stops is found by
+// halving, each try one `pixelSet` of a prefix (row path or stamps, the same pixels whenever
+// it does not stop); the pixels before that point are all kept whatever their order, and
+// that one point's own stamp is walked in stamp order until it stops. The work is about
+// twenty `pixelSet` calls of the move, not its stamp pixels one by one.
+function reachedFirst(points, o, counts, room, whole = pixelSet(points, o)) {
+  const stops = (set) => {
+    if (set.over) return true;
+    let n = 0;
+    for (const p of set) if (counts(p) && ++n > room) return true;
+    return false;
+  };
+  if (points.over || !stops(whole)) return whole;
+  let lo = 0, hi = points.length;                  // stops with `hi` points, not with `lo`
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (stops(pixelSet(points.slice(0, mid), o))) hi = mid; else lo = mid;
+  }
+  const out = pixelSet(points.slice(0, lo), o), have = new Set(out.map(([x, y]) => y * o.w + x));
+  let n = out.filter(counts).length;
+  for (const p of pixelSet([points[lo]], Object.assign({}, o, { cap: 0 }))) {
+    if (have.has(p[1] * o.w + p[0])) continue;
+    out.push(p);
+    if ((o.cap && out.length > o.cap) || (counts(p) && ++n > room)) break;
+  }
+  return out;
+}
 // `pixelSet` for many stamps: the same pixels, kept by the same tests, listed row by row
 // rather than in the order the stamps reach them. Each row of the brush is one run of
 // columns (a square or a disc), so the stamps on a row of centres make runs, and those
@@ -1925,6 +2102,18 @@ function putColour(data, w, x, y, colour) {
   data[i] = n >> 16; data[i + 1] = (n >> 8) & 255; data[i + 2] = n & 255; data[i + 3] = a;
   return true;
 }
+// The same, for a grid with few colours and many pixels: each colour is read once.
+function putCached(cache, data, w, x, y, colour) {
+  let bytes = cache.get(colour);
+  if (bytes === undefined) {
+    const one = [0, 0, 0, 0];
+    bytes = putColour(one, 1, 0, 0, colour) ? one : null;
+    cache.set(colour, bytes);
+  }
+  if (!bytes) return;
+  const i = (y * w + x) * 4;
+  data[i] = bytes[0]; data[i + 1] = bytes[1]; data[i + 2] = bytes[2]; data[i + 3] = bytes[3];
+}
 // What /api/pixels sends (rows of "#RRGGBBAA") as one RGBA array, or null when it is not a
 // `w` by `h` grid of colours.
 function rowsToBytes(rows, w, h) {
@@ -2127,21 +2316,31 @@ function extendStroke(points) {
   // A stroke stops at EDIT_CAP pixels (below), so a move lists no more than it could still
   // draw: the pixels it already has, which it may meet again, and EDIT_CAP more. The pixel-
   // perfect pencil lists its whole one-pixel path, which costs only the path.
-  const want = pixelSet(single ? perfectPath(drag.path) : points,
-                        Object.assign(brushOptions(tool), { cap: single ? 0 : drag.stroke.size + EDIT_CAP }));
+  const path = single ? perfectPath(drag.path) : points;
+  const o = Object.assign(brushOptions(tool), { cap: single ? 0 : drag.stroke.size + EDIT_CAP });
+  let want = pixelSet(path, o);
   if (single) {
     const keep = new Set(want.map(([x, y]) => x + "," + y));
     for (const key of [...drag.stroke.keys()]) if (!keep.has(key)) unplot(key);
   }
+  // A move that took the row path and fills the stroke up keeps the pixels its stamps reach
+  // first, as a shorter move would: the stroke ends the same way however fast it was drawn.
+  if (!path.over && stampWork(path.length, o) > STAMP_WORK) {
+    const counts = ([x, y]) => !drag.stroke.has(x + "," + y) && strokeColour(tool, x, y) !== null;
+    want = reachedFirst(path, o, counts, EDIT_CAP - drag.stroke.size, want);
+  }
+  // Full is when a pixel it would draw is refused; one it leaves (the eraser over nothing)
+  // is not a pixel lost.
   for (const [x, y] of want) {
     if (drag.stroke.has(x + "," + y)) continue;
+    const colour = strokeColour(tool, x, y);
+    if (!colour) continue;
     if (drag.stroke.size >= EDIT_CAP) {
       if (!drag.full) toast("A stroke can change up to 20,000 pixels, and this one has; the rest of it is not drawn. Let go to save it.", true);
       drag.full = true;
       break;
     }
-    const colour = strokeColour(tool, x, y);
-    if (colour) plot(x, y, colour);
+    plot(x, y, colour);
   }
 }
 // A shape being dragged: its pixels, worked out as they will be put down, with the keys held.
@@ -2295,7 +2494,7 @@ function showSaving() {
 // The write itself, made from inside the write line; whoever queued it counted it in
 // `waiting`. `saved` runs only once the server has taken the write, so page state that
 // rests on it (where the selection is) never gets ahead of the file.
-async function store(stroke, where, saved, job) {
+async function store(stroke, where, saved, job, noun = "stroke") {
   const pixels = [...stroke.entries()].map(([key, colour]) => { const [x, y] = key.split(",").map(Number); return { x, y, color: colour }; });
   const done = await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
   waiting -= 1;
@@ -2307,7 +2506,7 @@ async function store(stroke, where, saved, job) {
   const current = done.ok && shownIsCurrent() && (where.file !== doc.file || where.frame === doc.frame);
   doc.version += 1; dropCache();
   if (current && doc.shown) doc.shown.version = doc.version;
-  if (!done.ok) { app.unsaved = true; toast("That stroke was not saved. " + done.error, true); }
+  if (!done.ok) { app.unsaved = true; toast("That " + noun + " was not saved. " + done.error, true); }
   // A stroke is a new change, so whatever was undone before it can no longer be redone.
   else { $("undo").disabled = false; $("redo").disabled = true; if (saved) saved(); }
   showSaving();
@@ -2334,7 +2533,7 @@ function clearDrag() {
   Object.assign(drag, { stroke: null, before: null, path: null, outline: null, from: null, to: null,
                         preview: null, snap: null, full: false, selWas: null, where: null, layer: null,
                         colour: null, mods: null, handle: null, gradient: null, region: null, bands: null, picked: 0,
-                        wand: false, second: false });
+                        wand: false, second: false, xform: null, targets: null, snapped: null });
 }
 function modsOf(event) { return { shift: Boolean(event.shiftKey), alt: Boolean(event.altKey), ctrl: Boolean(event.ctrlKey) }; }
 // With these tools Alt means something of their own (draw from the centre, subtract from the
@@ -2360,16 +2559,24 @@ function handleAt(L, at) {
   if (index >= 0) return { kind: "guide", axis, index, at: v.guides[axis][index], was };
   return { kind: "guide", axis: other, index: -1, at: null, was };
 }
-// A guide or an axis follows the pointer, snapped as it goes; a guide taken back onto a
-// ruler is removed. The reference image moves by whole sprite pixels.
-function moveHandle(L, at) {
-  const h = drag.handle, v = viewOf(), s = spriteAt(L, at);
+// A guide or an axis follows the pointer, to a pixel edge (an axis also to a pixel's centre)
+// and, with snapping on, to the nearest target within a few screen pixels (Ctrl held turns
+// snapping the other way); a guide taken back onto a ruler is removed. The reference image
+// moves by whole sprite pixels.
+function moveHandle(L, at, event) {
+  const h = drag.handle, v = viewOf(), s = spriteAt(L, at), along = h.axis === "y" ? "y" : "x";
+  drag.snapped = null;
+  if (h.kind !== "reference" && cam.snap !== Boolean(event && event.ctrlKey) && drag.targets) {
+    const hit = snapFind(s[along], drag.targets[along], SNAP_REACH * L.ratio / L.cell);
+    if (hit !== null) { s[along] = hit; drag.snapped = along === "x" ? { x: hit, y: null } : { x: null, y: hit }; }
+  }
   if (h.kind === "axis") {
     if (h.axis === "x") v.axisX = axisAt(s.x, doc.w); else v.axisY = axisAt(s.y, doc.h);
     showSymmetry();
   } else if (h.kind === "guide") {
     const list = v.guides[h.axis];
     h.at = inRuler(L, at) ? null : guideAt(h.axis === "x" ? s.x : s.y, h.axis === "x" ? doc.w : doc.h);
+    if (h.at === null) drag.snapped = null;
     if (h.at === null && h.index >= 0) { list.splice(h.index, 1); h.index = -1; }
     else if (h.at !== null && h.index < 0) { list.push(h.at); h.index = list.length - 1; }
     else if (h.at !== null) list[h.index] = h.at;
@@ -2398,6 +2605,7 @@ view.addEventListener("pointerdown", (event) => {
     clearDrag();
     drag.on = true; drag.pan = false;
     drag.handle = handle || { kind: "reference", from: spriteAt(L, at), x: ref.x, y: ref.y };
+    drag.targets = snapTargets();
     draw();
     return;
   }
@@ -2406,7 +2614,17 @@ view.addEventListener("pointerdown", (event) => {
   if (tiled) { tileDown(event, tiled); return; }
   // The right button draws with the second colour; the selecting tools take the left only.
   if (event.button !== 0 && !(event.button === 2 && !SELECTING.includes(pen.tool) && pen.tool !== "wand")) return;
-  const point = pixelUnder(L, at.x, at.y), second = event.button === 2;
+  let point = pixelUnder(L, at.x, at.y);
+  const second = event.button === 2;
+  // The selection's handles and a floating transform come before Alt's colour pick, so Alt
+  // on a handle scales from the centre. A press outside a floating transform commits it and
+  // goes on to start a new selection where it was made.
+  let fresh = false;
+  if (SELECTING.includes(pen.tool) && event.button === 0 && !app.busy) {
+    const took = transformDown(L, at, event);
+    if (took === "done") return;
+    fresh = took === "fresh";
+  }
   if (pen.tool === "picker" || (event.altKey && !ALT_KEEPS.includes(pen.tool))) { pick(point, second); return; }
   if (pen.tool === "wand") { wandAt(point, event); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
@@ -2417,6 +2635,7 @@ view.addEventListener("pointerdown", (event) => {
   if (pen.tool === "shade" && doc.usedFor !== doc.file + "|" + doc.frame + "|" + doc.version) showSwatches();
   clearDrag();
   drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.before = new Map(); drag.path = [];
+  if (SHAPES.includes(pen.tool)) { drag.targets = snapTargets(sel.rect); point = snappedPoint(L, at, point, event); }
   drag.where = targetNow(); drag.from = point; drag.to = point;
   drag.second = second; drag.colour = second ? pen.second : pen.ink; drag.mods = modsOf(event);
   drag.lighter = event.shiftKey || second;          // the right button shades lighter, as Shift does
@@ -2424,7 +2643,7 @@ view.addEventListener("pointerdown", (event) => {
   if (SELECTING.includes(pen.tool)) {
     const r = sel.rect;
     drag.selWas = r;
-    sel.moving = r && inSelection(point.x, point.y) ? { dx: 0, dy: 0, picture: r.mask ? liftedPicture(r) : null } : null;
+    sel.moving = r && !fresh && inSelection(point.x, point.y) ? { dx: 0, dy: 0, picture: r.mask ? liftedPicture(r) : null } : null;
     if (!sel.moving) sel.rect = null;
     drag.outline = pen.tool === "lasso" && !sel.moving ? [[point.x, point.y]] : null;
     draw();
@@ -2460,7 +2679,8 @@ view.addEventListener("pointermove", (event) => {
     draw();
     return;
   }
-  if (drag.handle) { moveHandle(L, at); draw(); return; }
+  if (drag.handle) { moveHandle(L, at, event); draw(); return; }
+  if (drag.xform) { moveTransform(L, at, event); draw(); return; }
   if (drag.wand) { draw(); return; }
   drag.lighter = event.shiftKey || drag.second;
   drag.mods = modsOf(event);
@@ -2475,7 +2695,7 @@ view.addEventListener("pointermove", (event) => {
     const last = drag.outline[drag.outline.length - 1];
     if (last[0] !== point.x || last[1] !== point.y) drag.outline.push([point.x, point.y]);
   } else if (FREEHAND.includes(pen.tool)) extendStroke(line(drag.to, point).slice(1));
-  drag.to = point;
+  drag.to = SHAPES.includes(pen.tool) ? snappedPoint(L, at, point, event) : point;
   if (SHAPES.includes(pen.tool)) shapePreview();
   if (drag.gradient) updateGradient();
   showCount();
@@ -2489,6 +2709,7 @@ function endStroke(event) {
   view.style.cursor = "";
   showCount();
   if (drag.pan) { drag.pan = false; return; }
+  if (drag.xform) { clearDrag(); settleCarry(); return; }        // the transform floats on until committed
   if (drag.handle || drag.wand) { clearDrag(); draw(); return; }   // the view or the selection: nothing to write
   if (drag.tiles) {
     const stamp = drag.tiles;
@@ -2561,6 +2782,7 @@ function cancelStroke() {
   drag.on = false; drag.id = null;
   view.style.cursor = "";
   if (drag.pan) drag.pan = false;
+  else if (drag.xform) dropCarry();             // the transform is cancelled, as Escape cancels it
   else if (drag.handle) {                       // a guide, an axis or the reference goes back
     const h = drag.handle, v = viewOf();
     if (h.was) { v.guides.x = h.was.x; v.guides.y = h.was.y; v.axisX = h.was.axisX; v.axisY = h.was.axisY; showSymmetry(); }
@@ -2602,10 +2824,10 @@ view.addEventListener("contextmenu", (event) => event.preventDefault());
 // Only ever called from inside the write line, so the file already holds every write
 // queued before this one and none queued after it. (Waiting on `saving` here instead would
 // wait on the job doing the reading, which never finishes.)
-async function readSelected(target, r) {
+async function readSelected(target, r, said = (error) => toast(error, true)) {
   const query = new URLSearchParams({ file: target.file, frame: String(target.frame), layer: target.layer, x: String(r.x), y: String(r.y), w: String(r.w), h: String(r.h) });
   const got = await call("/api/pixels?" + query);
-  if (!got.ok) { toast(got.error, true); return null; }
+  if (!got.ok) { said(got.error); return null; }
   return got.rows;
 }
 // Everything done to the selected pixels (a move, flip, turn, scale, Delete, paste, copy)
@@ -2627,7 +2849,7 @@ function changedSelection(from, to) {
 // and what to do once the server has them (`saved`), or null for nothing to do. Nothing
 // the page shows changes until the server has said yes, except the pixels painted on the
 // stage, which a refused write reads back from the file.
-function lineWrite(target, plan) {
+function lineWrite(target, plan, noun = "stroke") {
   const job = writeJob(target, null);
   waiting += 1;
   showSaving();
@@ -2649,7 +2871,7 @@ function lineWrite(target, plan) {
       markMini();
     }
     draw();
-    await store(pixels, target, todo.saved, job);
+    await store(pixels, target, todo.saved, job, noun);
   }, job);
 }
 function placed(rows, x0, y0, into) {
@@ -2810,6 +3032,9 @@ function scaledRows(rows, w, h) {
 // so the result does not depend on the browser: the sine and cosine are rounded to 12
 // decimal places, and a position within a billionth of a pixel edge counts as past it.
 function angleOf(degrees) { return ((degrees % 360) + 360) % 360; }
+// An angle of a transform: 0 up to 360, to a tenth of a degree, rounded after it is brought
+// into that range (a remainder of a negative angle carries a binary fraction otherwise).
+function tenthOf(degrees) { const a = Math.round(angleOf(degrees) * 10) / 10; return a >= 360 ? 0 : a; }
 function angleFrame(w, h, degrees) {
   const t = angleOf(degrees) * Math.PI / 180;
   const c = Math.round(Math.cos(t) * 1e12) / 1e12, s = Math.round(Math.sin(t) * 1e12) / 1e12;
@@ -2920,12 +3145,165 @@ function changed(rows, r, change) {
   placed(out.map((row) => row.map((cell) => (cell === false ? ERASE : cell))), b.x, b.y, pixels);
   return { to: trimmed(b.x, b.y, out.map((row) => row.map((cell) => cell !== false))), pixels };
 }
+// ---- the on-canvas transform: its maths ------------------------------------------------
+// A transform is `t`: the box the selected pixels are scaled to (x, y, w, h, whole pixels),
+// mirrored left to right (`fx`) and top to bottom (`fy`) inside it, then turned `angle`
+// degrees clockwise about its centre. It is always worked out from the pixels as they were
+// lifted, never from an earlier preview, so scaling down and back up loses nothing.
+function liftedTransform(r) { return { x: r.x, y: r.y, w: r.w, h: r.h, fx: false, fy: false, angle: 0 }; }
+// Only moved: the same size, unmirrored and unturned.
+function onlyMoved(t, r) { return t.w === r.w && t.h === r.h && !t.fx && !t.fy && angleOf(t.angle) === 0; }
+// A turn by nearest neighbour, in the frame `angleRows` uses: the cheap preview of a turn
+// while its handle is dragged. RotSprite is run once, when the handle is let go.
+function nearestRows(rows, degrees, blank) {
+  const h = rows.length, w = h ? rows[0].length : 0, a = angleOf(degrees);
+  if (!h || !w) return [];
+  if (a % 90 === 0) return angleRows(rows, a, blank);
+  const f = angleFrame(w, h, a), out = [];
+  for (let ty = 0; ty < f.h; ty++) {
+    const row = [];
+    for (let tx = 0; tx < f.w; tx++) {
+      const u = f.dx + tx + 0.5 - w / 2, v = f.dy + ty + 0.5 - h / 2;
+      const sx = Math.floor(u * f.c + v * f.s + w / 2 + 1e-9), sy = Math.floor(v * f.c - u * f.s + h / 2 + 1e-9);
+      row.push(sx >= 0 && sy >= 0 && sx < w && sy < h ? rows[sy][sx] : blank);
+    }
+    out.push(row);
+  }
+  return out;
+}
+// The transform as one change for `changed`: scaled to the box by `scaledRows`, mirrored
+// inside it, then turned, by RotSprite (`fine`) or by nearest neighbour. Mirrored after the
+// scale, so a flip of a scaled float is exactly the mirror image of what is shown (nearest
+// neighbour scaling to an odd ratio does not commute with a mirror).
+function transformChange(t, fine) {
+  return {
+    box: angleBox(t, t.angle),
+    grid: (g, blank) => {
+      let out = g;
+      if (!out.length || out.length !== t.h || out[0].length !== t.w) out = scaledRows(out, t.w, t.h);
+      if (t.fx) out = turnedRows(out, "h");
+      if (t.fy) out = turnedRows(out, "v");
+      return (fine ? angleRows : nearestRows)(out, t.angle, blank);
+    },
+  };
+}
+// Whether a transform can be built at all: its scaled box and its turned box are each no
+// more than a selection can hold. Asked before anything is built.
+function transformFits(t) {
+  const b = angleBox(t, t.angle);
+  return t.w >= 1 && t.h >= 1 && t.w * t.h <= SELECTION_CAP && b.w * b.h <= SELECTION_CAP;
+}
+// Sine and cosine of a transform's angle, rounded as `angleFrame` rounds them.
+function turnOf(degrees) {
+  const a = angleOf(degrees) * Math.PI / 180;
+  return { c: Math.round(Math.cos(a) * 1e12) / 1e12, s: Math.round(Math.sin(a) * 1e12) / 1e12 };
+}
+// A point of the box's own frame (from its centre, before the turn) on the sprite.
+function fromBox(t, lx, ly) {
+  const { c, s } = turnOf(t.angle), cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+  return { x: cx + lx * c - ly * s, y: cy + lx * s + ly * c };
+}
+// A point on the sprite in the box's own frame.
+function intoBox(t, p) {
+  const { c, s } = turnOf(t.angle), dx = p.x - (t.x + t.w / 2), dy = p.y - (t.y + t.h / 2);
+  return { x: dx * c + dy * s, y: -dx * s + dy * c };
+}
+// The eight scale handles, by the sides they move (-1, 0 or 1 across and down).
+const SIDES = { nw: [-1, -1], n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0] };
+// Where the handles are, in sprite pixels: the corners and the middles of the sides of the
+// turned box, and the turn handle `gap` beyond the top right corner, away from the centre.
+function handleSpots(t, gap) {
+  const out = {};
+  for (const [name, [sx, sy]] of Object.entries(SIDES)) out[name] = fromBox(t, sx * t.w / 2, sy * t.h / 2);
+  const len = Math.hypot(t.w / 2, t.h / 2) || 1;
+  out.turn = fromBox(t, (t.w / 2) * (1 + gap / len), -(t.h / 2) * (1 + gap / len));
+  return out;
+}
+// What a press at `p` takes hold of: a handle within `reach`, "inside" the turned box, or
+// null. The turn handle first, then the corners, then the sides; in a box too small on the
+// screen for handles and a move both, the inside is the move.
+function handleUnder(t, p, reach, gap) {
+  const spots = handleSpots(t, gap), q = intoBox(t, p);
+  const inside = Math.abs(q.x) <= t.w / 2 && Math.abs(q.y) <= t.h / 2;
+  if (inside && Math.min(t.w, t.h) < 4 * reach) return "inside";
+  for (const name of ["turn", "nw", "ne", "se", "sw", "n", "e", "s", "w"]) {
+    if (Math.hypot(spots[name].x - p.x, spots[name].y - p.y) <= reach) return name;
+  }
+  return inside ? "inside" : null;
+}
+// A scale handle dragged to `p`, from the transform `t0` it started on. The opposite side
+// stays put, or with Alt the centre does; Shift keeps the proportions (a side handle then
+// scales the other way about the centre too). Dragged across the opposite side, the box
+// mirrors. Worked out in the box's own frame, so a turned box scales along its own sides.
+function scaledBy(t0, name, p, mods) {
+  const [sx, sy] = SIDES[name], m = mods || {}, q = intoBox(t0, p);
+  const along = (side, size, at) => (!side ? size : m.alt ? 2 * side * at : side * at + size / 2);
+  let sw = along(sx, t0.w, q.x), sh = along(sy, t0.h, q.y);
+  if (m.shift) {
+    if (sx && sy) {
+      const k = Math.max(Math.abs(sw) / t0.w, Math.abs(sh) / t0.h);
+      sw = (sw < 0 ? -1 : 1) * k * t0.w; sh = (sh < 0 ? -1 : 1) * k * t0.h;
+    } else if (sx) sh = Math.abs(sw) / t0.w * t0.h;
+    else sw = Math.abs(sh) / t0.h * t0.w;
+  }
+  const w = Math.max(1, Math.round(Math.abs(sw))), h = Math.max(1, Math.round(Math.abs(sh)));
+  const gx = sw < 0 ? -1 : 1, gy = sh < 0 ? -1 : 1;
+  // The new centre in the old box's frame: the side that stays put, then half the new size
+  // towards the pointer; with Alt, or on an axis the handle does not move, the centre.
+  const lx = !sx || m.alt ? 0 : -sx * t0.w / 2 + sx * gx * w / 2;
+  const ly = !sy || m.alt ? 0 : -sy * t0.h / 2 + sy * gy * h / 2;
+  const c = fromBox(t0, lx, ly);
+  return { x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h, fx: t0.fx !== (gx < 0), fy: t0.fy !== (gy < 0), angle: t0.angle };
+}
+// The turn handle dragged from `from` to `p`: turned by the angle the pointer swept about
+// the centre, to a tenth of a degree; with Shift, to the nearest 15 degrees.
+function turnedBy(t0, from, p, mods) {
+  const cx = t0.x + t0.w / 2, cy = t0.y + t0.h / 2;
+  const swept = (Math.atan2(p.y - cy, p.x - cx) - Math.atan2(from.y - cy, from.x - cx)) * 180 / Math.PI;
+  let angle = t0.angle + swept;
+  if (mods && mods.shift) angle = Math.round(angle / 15) * 15;
+  return Object.assign({}, t0, { angle: tenthOf(angle) });
+}
+// A transform's place and size in words, for the readout beside the pointer.
+function transformWords(t) {
+  return "x " + t.x + ", y " + t.y + ", " + t.w + " x " + t.h + (angleOf(t.angle) ? ", " + angleOf(t.angle) + " deg" : "") +
+         (t.fx ? ", mirrored" : "") + (t.fy ? ", flipped" : "");
+}
+// ---- snapping --------------------------------------------------------------------------
+// Snapping is pure: a value and the targets in, the target it lands on out. The nearest
+// target within `within` wins; of two as near, the first listed; nothing further away.
+function snapFind(v, targets, within) {
+  let best = null, gap = Infinity;
+  for (const t of targets) {
+    const d = Math.abs(t - v);
+    if (d <= within && d < gap) { gap = d; best = t; }
+  }
+  return best;
+}
+// A box's edges (and middle) moving together: the shift that puts the nearest of `edges`
+// on its nearest target, and which target, or null. Ties go to the first edge, then the
+// first target.
+function snapShift(edges, targets, within) {
+  let best = null;
+  for (const e of edges) {
+    const t = snapFind(e, targets, within);
+    if (t !== null && (!best || Math.abs(t - e) < Math.abs(best.d))) best = { d: t - e, at: t };
+  }
+  return best;
+}
+// A pixel snapped by its nearer edge: the pixel touching the target on the side the pointer
+// is, or the pixel under the pointer when no target is near. `at` is the target, or null.
+function snapPixel(v, targets, within) {
+  const t = snapFind(v, targets, within);
+  return { pixel: t === null ? Math.floor(v) : v >= t ? t : t - 1, at: t };
+}
 // Written the way a stroke is: the selected pixels are read from the layer, erased, and
 // put down again changed, all in one write, so it is one undo step and Claude hears of it.
 // The read and the write are one job in the write line (see lineWrite), and the selection
-// moves only once the server has taken the write. `how` is as reshape takes it. A move
-// keeps what is left on the canvas; any other change that would carry selected pixels off
-// the canvas, where they would be lost, is not made.
+// moves only once the server has taken the write. `how` is as reshape takes it. The rule
+// is the floating transform's: what a change carries off the canvas is cut, and the
+// selection with it (said, for a change that is not a move); a change that would leave
+// nothing on the canvas is not made.
 function changeSelection(how) {
   if (!sel.rect || !canEdit() || !pixelLayer()) { draw(); return Promise.resolve(); }
   // Where the change belongs is fixed now: the frame, layer or file on the stage may be a
@@ -2943,16 +3321,14 @@ function changeSelection(how) {
     }
     const rows = await readSelected(target, r);
     if (!rows || app.busy) return null;
-    const { to, pixels } = changed(rows, r, change);
-    if (!moving && !fitsCanvas(to)) {
-      toast("Changed that way, the selection would not fit on the canvas, so nothing was changed. Move it in from the edge, or make it smaller.", true);
-      return null;
-    }
-    return { pixels, saved: () => { if (sel.rect === r) changedSelection(r, moving ? clipped(to) : to); } };
-  });
+    const { to, pixels } = changed(rows, r, change), kept = clipped(to);
+    if (!kept) { toast("Changed that way, nothing would be left on the canvas, so nothing was changed.", true); return null; }
+    if (!moving && !fitsCanvas(to)) toast("Part went off the canvas and was cut.");
+    return { pixels, saved: () => { if (sel.rect === r) changedSelection(r, kept); } };
+  }, "change to the selection");
 }
 function moveSelection(dx, dy) { return changeSelection({ dx, dy }); }
-function turnSelection(how) { return changeSelection(how); }
+function turnSelection(how) { return changeCarry(how) ? Promise.resolve() : changeSelection(how); }
 // A tilemap layer has no pixels for a selection to change.
 function pixelLayer() {
   if (!tileLayer()) return true;
@@ -2960,6 +3336,7 @@ function pixelLayer() {
   return false;
 }
 function eraseSelection() {
+  dropCarry();                     // Delete during a transform erases the selection as it was
   if (!sel.rect || !canEdit() || !pixelLayer()) return Promise.resolve();
   const asked = sel.rect;
   return lineWrite(targetNow(), () => {
@@ -2967,11 +3344,26 @@ function eraseSelection() {
     if (!r) return null;
     for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (!r.mask || r.mask[y - r.y][x - r.x]) pixels.set(x + "," + y, ERASE);
     return { pixels };
-  });
+  }, "erase");
 }
 // A read in the write line, like a change's, so a copy made while a turn is on its way
 // takes the turned pixels from where the turn left them.
 function copySelection() {
+  const c = carrying();
+  if (c) {                         // a transform under way: what it shows, where it shows it
+    if (!c.rows) { toast("The selected pixels are still being read. Try again in a moment.", true); return Promise.resolve(); }
+    if (!c.fine || !c.built) buildCarry(c, true, true);
+    if (!c.built) { toast(c.note, true); return Promise.resolve(); }
+    // Cut to the canvas as the commit cuts it (`clipped`), so a paste puts back exactly the
+    // pixels that were shown, where they were shown.
+    const b = angleBox(c.t, c.t.angle), out = c.built.out;
+    const kept = clipped({ x: b.x, y: b.y, w: b.w, h: b.h, mask: out.map((row) => row.map((cell) => cell !== false)) });
+    if (!kept) { toast("None of it is on the canvas, so nothing was copied.", true); return Promise.resolve(); }
+    const rows = out.slice(kept.y - b.y, kept.y - b.y + kept.h).map((row) => row.slice(kept.x - b.x, kept.x - b.x + kept.w).map((cell) => (cell === false ? ERASE : cell)));
+    sel.clip = { rows, mask: kept.mask || null, x: kept.x, y: kept.y };
+    toast("Copied");
+    return Promise.resolve();
+  }
   if (!sel.rect || !doc.layer) return Promise.resolve();
   const asked = sel.rect, target = targetNow();
   return queued(async () => {
@@ -2986,6 +3378,7 @@ function copySelection() {
 // server has them.
 function pasteSelection() {
   if (!sel.clip || !canEdit() || !pixelLayer()) return Promise.resolve();
+  if (!commitCarry()) return Promise.resolve();   // the transform is written first; the paste lands after it
   const clip = sel.clip, asked = sel.rect;
   return lineWrite(targetNow(), () => {
     // Like every queued change, a paste asked about a selection the person has since
@@ -3003,7 +3396,414 @@ function pasteSelection() {
         setTool(pen.tool === "lasso" ? "lasso" : "select");
       },
     };
+  }, "paste");
+}
+
+// ---- the on-canvas transform -----------------------------------------------------------
+// Handles round the selection scale it, turn it and move it. The selected pixels are read
+// once (the same read every selection change makes, in the write line), and from then on
+// they float over the stage as a picture: nothing is written and nothing is read again
+// until the transform is committed, and the layer's pixels on the stage are never touched,
+// so Escape leaves everything exactly as it was. Every preview is worked out from the
+// pixels as read, never from the last preview.
+// The rule, the same everywhere:
+// - Enter, the options bar's Apply, a click outside the box and a change of tool commit it
+//   as one write (one undo step). A commit that cannot be made (too many pixels for one
+//   write, wholly off the canvas) is refused with a message and the float stays, so it can
+//   be changed; a change of tool then cancels it, and says so. One asked for while the
+//   pixels are still being read is made as soon as they are in (or refused then, the same
+//   way); dropped before that for any reason, it says it was not applied.
+// - Escape, the options bar's Cancel, Undo, Redo, another file, frame or layer, the sprite
+//   being read again and Claude's turn starting cancel it; the ones the person did not ask
+//   for directly say so. Delete cancels it and erases the selection as it was.
+// - Play is refused while a transform is under way, and nothing floats while playing.
+// - Part of it off the canvas is cut when it is written, and the selection is cut with it;
+//   the float says so before. Wholly off the canvas, it is not written.
+// - Once committed it is written whatever the person does next, or the reason it was not
+//   is shown. Until its write is answered it stays drawn where it lands, and no new
+//   transform starts on its selection (the selection it leaves is known only then).
+const TURN_GAP = 18;              // CSS pixels from the top right corner to the turn handle
+const HANDLE_REACH = 5;           // CSS pixels around a handle that take hold of it
+const SNAP_REACH = 6;             // CSS pixels within which a dragged edge snaps
+const STILL_WRITING = "The last transform is still being written. Try again once it lands.";
+const TOO_LARGE = "Too large: a selection holds up to 65,536 pixels";
+const OFF_CANVAS = "Off the canvas: move it back in to apply";
+const PART_OFF = "Part is off the canvas and will be cut";
+const NOT_APPLIED = "The transform was not applied";
+// Whether a cell of a lifted or built grid puts a pixel down: selected and not empty.
+function solidCell(cell) { return cell !== false && !(cell.length === 9 && cell.endsWith("00")); }
+// The transform under way, or null; one whose selection, file, frame or layer is no longer
+// the one on the stage is cancelled here, wherever it is asked about.
+function carrying() {
+  if (!carry) return null;
+  if (sel.rect !== carry.r) dropCarry("The transform was cancelled because the selection changed.");
+  else if (!onStage(carry.target) || tileLayer()) dropCarry("", NOT_APPLIED + " because the frame, layer or file changed.");
+  return carry;
+}
+// Every float that goes, goes here. `why` is said whenever it is given; one whose commit
+// was accepted while its pixels were still being read (Enter, Apply) always says it was
+// not applied, with `owed` as the reason when there is one, so an accepted commit ends in
+// exactly one write or exactly one message whatever drops it.
+function dropCarry(why, owed) {
+  if (!carry) return;
+  const queuedCommit = Boolean(carry.whenRead);
+  carry = null;
+  if (why) toast(why);
+  else if (queuedCommit) toast(owed || NOT_APPLIED + ".");
+  showTransform();
+  draw();
+}
+// A committed transform still on its way, when it is on the stage, so it is drawn there.
+function landing() { return applying && onStage(applying.target) ? applying : null; }
+// The transform the overlays draw: the one under way, or one committed whose selection is
+// still the one shown.
+function shownCarry() {
+  const c = carrying();
+  if (c) return c;
+  const a = landing();
+  return a && sel.rect === a.r ? a : null;
+}
+// The selection's pixels lifted: the read is queued like any change's, so it sees every
+// write asked for before it, and the preview shows the box until it comes back. Refused
+// before anything is read when the selection is larger than a transform can lift, and
+// while a transform of this selection is still being written.
+function beginCarry() {
+  if (carrying()) return carry;
+  if (!sel.rect || !canEdit() || !pixelLayer()) return null;
+  const r = sel.rect;
+  if (applying && applying.r === r) { toast(STILL_WRITING); return null; }
+  if (r.w * r.h > SELECTION_CAP) {
+    toast("That selection covers " + (r.w * r.h).toLocaleString("en-US") + " pixels, and a transform can lift up to 65,536. Select less.", true);
+    return null;
+  }
+  const c = { r, target: targetNow(), rows: null, t: liftedTransform(r), fine: true, built: null, picture: null, gone: null,
+              lifted: null, sketch: false, note: "", hint: "", warn: "", erased: 0, counted: false, whenRead: null };
+  carry = c;
+  queued(async () => {
+    if (carry !== c) return;
+    let failed = "";
+    const rows = await readSelected(c.target, c.r, (error) => { failed = error; });
+    if (carry !== c) return;
+    if (!rows) {                     // said once: as the transform's, when a commit waits on it
+      if (!c.whenRead) toast(failed, true);
+      dropCarry("", NOT_APPLIED + ": " + failed);
+      return;
+    }
+    if (app.busy) { dropCarry("", NOT_APPLIED + " because Claude started drawing."); return; }
+    c.rows = rows;
+    c.erased = rows.reduce((n, row, y) => n + row.filter((colour, x) => (!r.mask || r.mask[y][x]) && solidCell(colour)).length, 0);
+    c.gone = gonePicture(rows, c.r);
+    c.lifted = liftedPicture(rows, c.r);
+    const dragging = drag.on && Boolean(drag.xform);
+    buildCarry(c, dragging ? c.fine : true, !dragging);
+    showTransform();
+    draw();
+    // Committed while it was being read: committed now, as it is. Refused, it stays to be
+    // changed, unless the commit came from leaving the selecting tools.
+    const then = c.whenRead;
+    c.whenRead = null;
+    if (then && !commitCarry() && then === "leaving") dropCarry("So the transform was cancelled.");
+  }, keeps());
+  showTransform();
+  return c;
+}
+// Where the lifted pixels were, as the stage's checker, so they read as gone from there.
+function gonePicture(rows, r) {
+  const canvas = document.createElement("canvas");
+  canvas.width = r.w; canvas.height = r.h;
+  const ctx = canvas.getContext("2d"), image = ctx.createImageData(r.w, r.h);
+  rows.forEach((row, y) => row.forEach((colour, x) => {
+    if ((r.mask && !r.mask[y][x]) || !solidCell(colour)) return;
+    putColour(image.data, r.w, x, y, (r.x + x + r.y + y) % 2 ? "#333963" : "#2b3058");
+  }));
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+// The lifted pixels as they were, drawn scaled and turned by the canvas while a handle is
+// dragged (see `sketchCarry`).
+function liftedPicture(rows, r) {
+  const canvas = document.createElement("canvas");
+  canvas.width = r.w; canvas.height = r.h;
+  const ctx = canvas.getContext("2d"), image = ctx.createImageData(r.w, r.h), cache = new Map();
+  rows.forEach((row, y) => row.forEach((colour, x) => {
+    if ((!r.mask || r.mask[y][x]) && solidCell(colour)) putCached(cache, image.data, r.w, x, y, colour);
+  }));
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+// The preview for the transform as it is now. Refused before anything is built when it
+// is larger than a selection can be; otherwise built from the lifted pixels (RotSprite
+// when `fine`, nearest neighbour while a turn handle is dragged). The turned and scaled
+// grid depends only on the size, the mirrors, the angle and the method, so a move reuses it
+// (a RotSprite result is never worked out again for a nudge). Where it lands is checked
+// against the canvas from the box of its selected cells, found once per grid. How many
+// pixels the write would be is counted (`counting`) when a handle is let go and for each
+// key, field and button, never for each move of the pointer.
+function buildCarry(c, fine, counting = true) {
+  c.note = ""; c.hint = ""; c.warn = ""; c.fine = fine; c.counted = false; c.sketch = false;
+  if (!c.rows) return;
+  const t = c.t;
+  if (!transformFits(t)) { c.note = TOO_LARGE; c.picture = null; return; }
+  const shape = [t.w, t.h, t.fx, t.fy, t.angle, fine].join(" ");
+  if (!c.built || c.built.shape !== shape) {
+    const grid = c.rows.map((row, y) => row.map((colour, x) => (!c.r.mask || c.r.mask[y][x] ? colour : false)));
+    const out = transformChange(t, fine).grid(grid, false), h = out.length, w = h ? out[0].length : 0;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, w); canvas.height = Math.max(1, h);
+    const ctx = canvas.getContext("2d"), image = ctx.createImageData(canvas.width, canvas.height), cache = new Map();
+    let solid = 0, x0 = w, y0 = h, x1 = -1, y1 = -1;
+    out.forEach((row, y) => row.forEach((cell, x) => {
+      if (cell === false) return;
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+      if (solidCell(cell)) { solid += 1; putCached(cache, image.data, canvas.width, x, y, cell); }
+    }));
+    ctx.putImageData(image, 0, 0);
+    c.built = { shape, out, solid, inset: x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } };
+    c.picture = canvas;
+  }
+  const b = angleBox(t, t.angle), i = c.built.inset;
+  const kept = i && onCanvas({ x: b.x + i.x, y: b.y + i.y, w: i.w, h: i.h });
+  if (!kept) { c.note = OFF_CANVAS; return; }
+  if (kept.w !== i.w || kept.h !== i.h) c.warn = PART_OFF;
+  if (counting) countCarry(c);
+}
+// How many pixels the write would be: each selected pixel that shows is erased and each
+// pixel put down is set, once each. Settled by bounds where they can settle it (more than
+// the most erased alone, or no more than the most with both added up), so a nudge of a
+// large float does not count it pixel by pixel; counted exactly only between the two.
+function countCarry(c) {
+  if (!c.rows || !c.built || c.note) return;
+  c.counted = true;
+  const erased = c.erased;
+  if (erased > EDIT_CAP) { c.note = "Too many pixels for one change: " + erased.toLocaleString("en-US") + " or more of 20,000"; return; }
+  if (erased + c.built.solid <= EDIT_CAP) return;
+  const out = c.built.out, n = changed(c.rows, c.r, { box: angleBox(c.t, c.t.angle), grid: () => out }).pixels.size;
+  if (n > EDIT_CAP) c.note = "Too many pixels for one change: " + n.toLocaleString("en-US") + " of 20,000";
+}
+// While a scale or turn handle is dragged nothing is built: the lifted pixels are drawn
+// scaled, mirrored and turned by the canvas itself, nearest neighbour, which costs the same
+// at any size, and where it lands is judged from its box. It is built (RotSprite) and
+// counted once, when the handle is let go, and before anything reads it (a commit, a copy).
+function sketchCarry(c) {
+  c.note = ""; c.hint = ""; c.warn = ""; c.fine = false; c.counted = false; c.sketch = true;
+  const b = angleBox(c.t, c.t.angle), kept = onCanvas(b);
+  if (!kept) c.note = OFF_CANVAS;
+  else if (kept.w !== b.w || kept.h !== b.h) c.warn = PART_OFF;
+}
+// A new transform for the one under way: refused, and the handles stay where they were,
+// when it is larger than a selection can be. That is said while it is asked for (`hint`),
+// and is not a reason to refuse the commit of the transform that stays, which fits.
+function setCarry(c, t, fine, counting = true, sketching = false) {
+  if (!transformFits(t)) { c.hint = TOO_LARGE; showTransform(); return false; }
+  c.t = t;
+  if (sketching && c.rows) sketchCarry(c);
+  else buildCarry(c, fine, counting);
+  showTransform();
+  return true;
+}
+// Why a commit cannot be made now, or "".
+function carryRefusal(c) {
+  if (!c.fine) buildCarry(c, true, true);
+  else if (!c.counted) countCarry(c);
+  return c.note;
+}
+// The selected pixels read again are the ones lifted: unselected pixels in the box are not
+// part of the transform, and a change to them does not stop it.
+function sameSelected(rows, lifted, mask) {
+  if (!rows || rows.length !== lifted.length) return false;
+  return rows.every((row, y) => row.length === lifted[y].length && row.every((colour, x) => (mask && !mask[y][x]) || colour === lifted[y][x]));
+}
+// Commit: one write, worked out in the write line from the selection read again, which has
+// to hold what was lifted (anything else has changed it, and nothing is written). True when
+// it is on its way (or there was nothing to write); false when it was refused, and then the
+// float stays and the reason is shown. Accepted, it is written even if the person moves on
+// to another selection meanwhile, and if it cannot be, the reason is shown.
+function commitCarry(leaving) {
+  const c = carrying();
+  if (!c) return true;
+  // Nothing changed: no write, so no undo step.
+  if (JSON.stringify(c.t) === JSON.stringify(liftedTransform(c.r))) { dropCarry(); return true; }
+  // Still being read: committed as soon as the read is in (the read is ahead in the line).
+  if (!c.rows) { c.whenRead = leaving ? "leaving" : "commit"; showTransform(); return true; }
+  const why = carryRefusal(c);
+  if (why) {
+    toast(why + ". Change the transform, or press Escape to cancel it.", true);
+    showTransform(); draw();
+    return false;
+  }
+  carry = null;
+  applying = c;
+  const t = c.t, r = c.r, claude = "Claude started drawing before the transform was written, so it was not applied.";
+  const done = lineWrite(c.target, async () => {
+    if (app.busy) { toast(claude, true); return null; }
+    const rows = await readSelected(c.target, r);
+    if (!rows) return null;                               // the read has said why
+    if (app.busy) { toast(claude, true); return null; }
+    if (!sameSelected(rows, c.rows, r.mask)) {
+      toast("The selected pixels changed while they were being transformed, so nothing was changed.", true);
+      return null;
+    }
+    const { to, pixels } = changed(rows, r, transformChange(t, true));
+    const kept = clipped(to);
+    if (!kept) { toast("The transform is wholly off the canvas, so nothing was changed.", true); return null; }
+    return { pixels, saved: () => { if (sel.rect === r) changedSelection(r, kept); } };
+  }, "transform");
+  const landed = () => { if (applying === c) applying = null; showTransform(); draw(); };
+  done.then(landed, landed);
+  showTransform();
+  draw();
+  return true;
+}
+// The arrow keys: one pixel, or eight with Shift.
+function nudgeCarry(dx, dy) {
+  const c = beginCarry();
+  if (!c) return;
+  setCarry(c, Object.assign({}, c.t, { x: c.t.x + dx, y: c.t.y + dy }), c.fine);
+  draw();
+}
+// The flip and turn buttons, Shift+H and Shift+V act on a transform under way: a mirror on
+// the screen is the box's own mirror with the turn reversed.
+function changeCarry(how) {
+  const c = carrying();
+  if (!c) return false;
+  const t = Object.assign({}, c.t);
+  if (how === "h") { t.fx = !t.fx; t.angle = tenthOf(-t.angle); }
+  else if (how === "v") { t.fy = !t.fy; t.angle = tenthOf(-t.angle); }
+  else if (how === "cw" || how === "ccw") t.angle = tenthOf(t.angle + (how === "cw" ? 90 : -90));
+  else if ("angle" in how) t.angle = tenthOf(t.angle + how.angle);
+  else if ("w" in how) { t.w = how.w; t.h = how.h; }
+  setCarry(c, t, true);
+  draw();
+  return true;
+}
+// Text that a page element shows, set only when it changes, so a live region is not read
+// out again for every paint.
+function setText(id, text) { const node = $(id); if (node.textContent !== text) node.textContent = text; }
+// The options bar's fields: the transform as it is, or the selection's box.
+function showTransform() {
+  const c = carry, a = !c && landing() && sel.rect === applying.r ? applying : null, r = sel.rect;
+  const t = c ? c.t : a ? a.t : r ? liftedTransform(r) : null, off = !t || Boolean(tileLayer()) || Boolean(a);
+  const values = { xfx: t && t.x, xfy: t && t.y, xfw: t && t.w, xfh: t && t.h, xfangle: t && angleOf(t.angle) };
+  for (const [id, value] of Object.entries(values)) {
+    const field = $(id);
+    field.disabled = off;
+    if (document.activeElement !== field) field.value = t ? String(value) : "";
+  }
+  $("xfapply").disabled = !c; $("xfcancel").disabled = !c;
+  setText("xfnote", c ? c.note || c.hint || (c.rows ? c.warn : c.whenRead ? "Reading the selection, then applying it" : "Reading the selection")
+    : a ? "Writing the transform" : "");
+  setText("xfwhy", !r ? "Select an area first" : tileLayer() ? "A tilemap layer holds tiles, so it has no pixels to transform"
+    : a ? "The last transform is still being written" : "");
+}
+// A press with the selecting tools, asked before anything else the press could do: "done"
+// when it was taken here (a handle grabbed, a floating transform moved), "fresh" when a
+// floating transform was committed by a press outside it and the press goes on to start a
+// new selection there (never to move the old one), false when it is the press it always
+// was (a move inside a selection that is not floating, a new selection outside one).
+function transformDown(L, at, event) {
+  const r = sel.rect;
+  if (!r || tileLayer()) return false;
+  const c = carrying(), a = !c && applying && applying.r === r ? applying : null;
+  const p = spriteAt(L, at), unit = L.ratio / L.cell, t = c ? c.t : a ? a.t : liftedTransform(r);
+  const hit = handleUnder(t, p, HANDLE_REACH * unit, TURN_GAP * unit);
+  if (a) {
+    if (hit === null) return "fresh";
+    toast(STILL_WRITING);
+    return "done";
+  }
+  if (!c && (hit === null || hit === "inside")) return false;
+  if (c && hit === null) return commitCarry() ? "fresh" : "done";
+  const k = beginCarry();
+  if (!k) return "done";
+  clearDrag();
+  drag.on = true; drag.pan = false; drag.mods = modsOf(event);
+  drag.xform = { name: hit, start: Object.assign({}, k.t), from: p };
+  drag.targets = snapTargets(k.r);
+  draw();
+  return "done";
+}
+// A handle dragged: the transform worked out again from where the drag started, so moving
+// back and forth never adds anything up. Edges snap with snapping on (Ctrl held turns it the
+// other way): a move by the box's sides and middle, a scale by the side being dragged on an
+// unturned box. While a handle is dragged the preview is the lifted pixels drawn by the
+// canvas (`sketchCarry`): nothing is built or counted until it is let go.
+function moveTransform(L, at, event) {
+  const c = carrying(), x = drag.xform;
+  if (!c) { cancelStroke(); return; }
+  const p = spriteAt(L, at), mods = modsOf(event), within = SNAP_REACH * L.ratio / L.cell;
+  const snapping = cam.snap !== mods.ctrl;
+  drag.mods = mods; drag.snapped = null;
+  let t;
+  if (x.name === "inside") {
+    let dx = p.x - x.from.x, dy = p.y - x.from.y;
+    if (snapping) {
+      const b = angleBox(x.start, x.start.angle);
+      const sx = snapShift([b.x + dx, b.x + b.w + dx, b.x + b.w / 2 + dx], drag.targets.x, within);
+      const sy = snapShift([b.y + dy, b.y + b.h + dy, b.y + b.h / 2 + dy], drag.targets.y, within);
+      if (sx) dx += sx.d;
+      if (sy) dy += sy.d;
+      if (sx || sy) drag.snapped = { x: sx ? sx.at : null, y: sy ? sy.at : null };
+    }
+    t = Object.assign({}, x.start, { x: x.start.x + Math.round(dx), y: x.start.y + Math.round(dy) });
+  } else if (x.name === "turn") t = turnedBy(x.start, x.from, p, mods);
+  else {
+    let q = p;
+    if (snapping && angleOf(x.start.angle) === 0) {
+      const [sx, sy] = SIDES[x.name];
+      const ax = sx ? snapFind(p.x, drag.targets.x, within) : null, ay = sy ? snapFind(p.y, drag.targets.y, within) : null;
+      q = { x: ax === null ? p.x : ax, y: ay === null ? p.y : ay };
+      if (ax !== null || ay !== null) drag.snapped = { x: ax, y: ay };
+    }
+    t = scaledBy(x.start, x.name, q, mods);
+  }
+  if (x.name === "inside" && !c.sketch) setCarry(c, t, c.fine, false);
+  else setCarry(c, t, false, false, true);
+}
+// A handle let go: a turn is worked out once more, by RotSprite, which is what is written,
+// and the write it would make is counted.
+function settleCarry() {
+  const c = carrying();
+  if (c) buildCarry(c, true, true);
+  showTransform();
+  draw();
+}
+// A shape's end, snapped: the pixel touching the nearest target on the pointer's side.
+// For the line Ctrl turns snapping the other way; for the rectangle and ellipse Ctrl
+// already means filled, so there only the Snap switch decides.
+function snappedPoint(L, at, point, event) {
+  drag.snapped = null;
+  const on = pen.tool === "line" ? cam.snap !== Boolean(event.ctrlKey) : cam.snap;
+  if (!on || !doc.file || !drag.targets) return point;
+  const s = spriteAt(L, at), within = SNAP_REACH * L.ratio / L.cell;
+  const x = snapPixel(s.x, drag.targets.x, within), y = snapPixel(s.y, drag.targets.y, within);
+  if (x.at === null && y.at === null) return point;
+  drag.snapped = { x: x.at, y: y.at };
+  return { x: x.at === null ? point.x : x.pixel, y: y.at === null ? point.y : y.pixel };
+}
+// The transform the options bar's fields ask for, from `t`.
+function typedOf(t) {
+  const read = (id, low, high, was) => { const n = Number($(id).value); return $(id).value !== "" && Number.isFinite(n) ? clamp(Math.round(n), low, high) : was; };
+  const out = Object.assign({}, t, {
+    x: read("xfx", -doc.w * 4, doc.w * 4, t.x), y: read("xfy", -doc.h * 4, doc.h * 4, t.y),
+    w: read("xfw", 1, 65536, t.w), h: read("xfh", 1, 65536, t.h),
   });
+  const angle = Number($("xfangle").value);
+  if ($("xfangle").value !== "" && Number.isFinite(angle)) out.angle = tenthOf(angle);
+  return out;
+}
+// A value typed in the options bar starts a transform, or changes the one under way.
+function typedTransform() {
+  const c = beginCarry();
+  if (!c) { showTransform(); return; }
+  setCarry(c, typedOf(c.t), true);
+  draw();
+}
+// Enter in one of the fields: a value that changes the transform is applied (the float
+// stays, to be looked at); Enter again, with nothing new typed, commits it.
+function fieldEnter() {
+  const c = carrying();
+  if (c && JSON.stringify(typedOf(c.t)) === JSON.stringify(c.t)) { commitCarry(); return; }
+  typedTransform();
 }
 
 // ---- tilemap layers --------------------------------------------------------------------
@@ -3249,11 +4049,14 @@ const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", gradient:
 function setTool(tool) {
   if (tileLayer() && !TILE_TOOLS.includes(tool)) { toast(TILE_REASON); return; }
   if (tool === "shade" && shadeOff()) { toast(SHADE_REASON); return; }
+  // A change of tool commits a transform; one that cannot be written is cancelled, and says so.
+  if (tool !== pen.tool && carrying() && !commitCarry(true)) dropCarry("So the transform was cancelled.");
   pen.tool = tool;
   for (const button of document.querySelectorAll(".tool[data-tool]")) {
     button.classList.toggle("on", button.dataset.tool === tool);
     button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
   }
+  showFlyouts();
   showOptions();
   const extras = [pen.symmetry !== "off" && "mirrored", pen.solid && SHAPES.includes(tool) && tool !== "line" && "filled",
                   pen.dither && "dithered"].filter(Boolean);
@@ -3264,6 +4067,95 @@ function setTool(tool) {
   paintIcons();
   draw();                       // the brush's outline is the new tool's
 }
+// The shape tools and the selecting tools each take one place in the strip: the one used
+// last, with the others in a flyout opened from the small corner button.
+const FLYOUTS = { shapeset: ["line", "rect", "ellipse"], selectset: ["select", "lasso", "wand"] };
+const flyLead = { shapeset: "rect", selectset: "select" };
+function showFlyouts() {
+  for (const [id, tools] of Object.entries(FLYOUTS)) {
+    if (tools.includes(pen.tool)) flyLead[id] = pen.tool;
+    for (const button of $(id).querySelectorAll(".tool[data-tool]")) button.classList.toggle("lead", button.dataset.tool === flyLead[id]);
+  }
+}
+let flyOpen = null;                 // the flyout set that is open, or null
+function openFlyout(id, open) {
+  const set = $(id), toggle = $(id === "shapeset" ? "shapemore" : "selectmore");
+  for (const other of Object.keys(FLYOUTS)) if (other !== id && open) openFlyout(other, false);
+  if (open) flyOpen = id; else if (flyOpen === id) flyOpen = null;
+  set.classList.toggle("open", open);
+  toggle.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  // Placed beside the strip on the page, so the strip's own scrolling never cuts it off.
+  const box = toggle.parentElement.getBoundingClientRect();
+  set.style.left = Math.round(box.right + 6) + "px"; set.style.top = Math.round(box.top) + "px";
+  const first = set.querySelector(".tool.on") || set.querySelector(".tool");
+  if (first) first.focus();
+}
+for (const id of Object.keys(FLYOUTS)) {
+  const toggle = $(id === "shapeset" ? "shapemore" : "selectmore");
+  toggle.onclick = () => openFlyout(id, flyOpen !== id);
+  $(id).addEventListener("click", (event) => { if (event.target.closest(".tool") && flyOpen === id) { openFlyout(id, false); toggle.focus(); } });
+  $(id).addEventListener("keydown", (event) => { if (event.key === "Escape" && flyOpen === id) { event.preventDefault(); openFlyout(id, false); toggle.focus(); } });
+  $(id).addEventListener("focusout", (event) => { if (flyOpen === id && !$(id).contains(event.relatedTarget) && event.relatedTarget !== toggle) openFlyout(id, false); });
+}
+// The options bar keeps one row at one height: the groups that do not fit, from the end,
+// go into the More popover, in the same order, and come back when there is room.
+function fitOptions() {
+  const row = $("optrow"), pop = $("optpop");
+  for (const group of [...pop.children]) row.append(group);
+  for (let guard = 0; row.scrollWidth > row.clientWidth + 1 && guard < 32; guard++) {
+    const groups = [...row.children], last = groups.map((g) => !g.hidden).lastIndexOf(true);
+    if (last <= 0) break;
+    pop.prepend(...groups.slice(last));
+  }
+  const spilled = [...pop.children].some((g) => !g.hidden);
+  $("optmore").hidden = !spilled;
+  if (!spilled) showOptionsPopover(false);
+}
+function showOptionsPopover(open) {
+  const was = $("optpop").hidden === false;
+  $("optpop").hidden = !open;
+  $("optmore").setAttribute("aria-expanded", String(open));
+  pressed("optmore", open);
+  if (open && !was) {                // focus goes in on opening; Escape brings it back to More
+    const first = $("optpop").querySelector("button:not([disabled]), input:not([disabled]), select:not([disabled])");
+    if (first) first.focus();
+  }
+}
+// Escape closes the innermost open thing first and does nothing else: an open flyout, then
+// the options bar's More popover, then the View panel. Focus goes back to what opened it.
+function closePopups() {
+  if (flyOpen) {
+    const id = flyOpen;
+    openFlyout(id, false);
+    $(id === "shapeset" ? "shapemore" : "selectmore").focus();
+    return true;
+  }
+  if ($("optpop").hidden === false) { showOptionsPopover(false); $("optmore").focus(); return true; }
+  if ($("viewpanel").hidden === false) { openViewPanel(false); return true; }
+  return false;
+}
+// A press anywhere outside an open flyout or the More popover closes it.
+document.addEventListener("pointerdown", (event) => {
+  const inside = (node) => Boolean(node && event.target && node.contains(event.target));
+  if (flyOpen && !inside($(flyOpen)) && !inside($(flyOpen === "shapeset" ? "shapemore" : "selectmore"))) openFlyout(flyOpen, false);
+  if ($("optpop").hidden === false && !inside($("optpop")) && !inside($("optmore"))) showOptionsPopover(false);
+}, true);
+$("optmore").onclick = () => showOptionsPopover($("optpop").hidden);
+$("optpop").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); showOptionsPopover(false); $("optmore").focus(); } });
+try { new ResizeObserver(() => fitOptions()).observe($("options")); } catch (problem) { /* no observer: the bar is fitted when a tool is chosen */ }
+// The status bar: the selection's size, and the layer and frame being drawn on.
+function showWhere() {
+  const c = shownCarry(), r = c ? angleBox(c.t, c.t.angle) : sel.rect;
+  setText("selsize", r ? "Sel " + r.w + " x " + r.h : "");
+  setText("spot", doc.file ? (doc.layer || "No layer") + ", frame " + doc.frame + " of " + (doc.frames.length || 1) : "");
+}
+for (const id of ["xfx", "xfy", "xfw", "xfh", "xfangle"]) {
+  $(id).onchange = () => typedTransform();
+  $(id).addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); fieldEnter(); } });
+}
+$("xfapply").onclick = () => commitCarry();
+$("xfcancel").onclick = () => dropCarry();
 // The tool-options bar shows only what the active tool uses, each control as the pen has it.
 const SYMMETRIES = ["off", "lr", "tb", "both"];
 const DITHERS = [false, "checker", "25", "75"];
@@ -3281,6 +4173,8 @@ function showOptions() {
   $("dither").value = pen.dither || ""; $("tolerance").value = pen.tolerance; $("wandmode").value = pen.wandMode;
   $("bayer").value = String(pen.bayer); $("steps").value = pen.steps;
   showSymmetry();
+  showTransform();
+  fitOptions();
 }
 // The axis boxes say where the axes are, in sprite pixels (a half for a pixel's centre).
 function showSymmetry() {
@@ -3333,6 +4227,7 @@ function playOrder() {
 }
 async function play() {
   if (doc.playing) { stopPlaying(); return; }
+  if (carrying()) { toast("Apply the transform (Enter) or cancel it (Escape) before playing."); return; }
   const order = playOrder();
   if (order.length < 2) return;
   // From the frame on the stage if it is part of what plays, otherwise from the start.
@@ -3506,7 +4401,7 @@ function setBusy(busy) {
   app.busy = busy;
   // Claude's turn changes files outside the write line: nothing read before or during it
   // is kept, and nothing is read until it is over.
-  if (busy) forgetLayer();
+  if (busy) { forgetLayer(); dropCarry("Claude started drawing, so the transform was cancelled."); }
   $("send").hidden = busy; $("stop").hidden = !busy;
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
@@ -3788,6 +4683,9 @@ function parsed(text) { try { return JSON.parse(text); } catch (problem) { retur
 // only once the person says so: the server says what would happen, and keeps what is
 // there now so the opposite button brings it back.
 async function stepBack(kind) {
+  // With a transform under way, Undo and Redo cancel it and do nothing else: one press, one
+  // thing, and the change before it is still there to undo with the next press.
+  if (carrying()) { dropCarry("Transform cancelled"); return; }
   let moved = await queued(() => call("/api/" + kind, {}));
   if (!moved.ok && moved.outside) {
     if (!window.confirm(moved.error + " Go ahead?")) return;
@@ -3917,7 +4815,7 @@ $("swapcolours").onclick = swapColours;
 function pressed(id, on) { $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", String(on)); }
 function showViewPanel() {
   const v = viewOf(), g = v.grid;
-  pressed("grid", cam.grid); pressed("onion", cam.onion);
+  pressed("grid", cam.grid); pressed("onion", cam.onion); pressed("snap", cam.snap);
   $("gridon").checked = g.on; $("gridw").value = g.w; $("gridh").value = g.h; $("gridx").value = g.x; $("gridy").value = g.y;
   $("gridcolour").value = g.colour; $("gridalpha").value = String(Math.round(g.opacity * 100)); $("pixelfrom").value = String(v.pixelFrom);
   $("tiled").value = cam.tiled; $("rulers").checked = cam.rulers;
@@ -3960,6 +4858,10 @@ function setTiled(mode) {
 }
 $("tiled").onchange = (event) => setTiled(event.target.value);
 function setRulers(on) { cam.rulers = on; showViewPanel(); }
+// Snapping, for every drag that snaps: a selection moved or scaled, a guide, the axis, a
+// shape's ends. Ctrl held turns it the other way for as long as it is held.
+function setSnap(on) { cam.snap = on; pressed("snap", on); toast(on ? "Snapping on" : "Snapping off"); }
+$("snap").onclick = () => setSnap(!cam.snap);
 $("rulers").onchange = (event) => setRulers(event.target.checked);
 function addGuide(axis, value) {
   if (!doc.file || value === "" || !Number.isFinite(Number(value))) return;
@@ -4337,7 +5239,12 @@ async function transformSprite(change, done, file) {
   if (doc.file === target.file) { sel.rect = null; sel.moving = null; }
   await reopen(target.file);
 }
+// A disabled control says why, in the text its aria-describedby names.
 function showSelectionButtons() {
+  showTransform();
+  setText("selwhy", sel.rect ? "" : "Select an area on the stage first: these act on a selection.");
+  setText("histwhy", app.busy ? "Not while Claude is drawing." :
+    [$("undo").disabled && "Nothing to undo.", $("redo").disabled && "Nothing to redo."].filter(Boolean).join(" "));
   for (const id of ["selfliph", "selflipv", "selturncw", "selturnccw", "selturn", "selscale"]) $(id).disabled = !sel.rect;
   $("cropsel").disabled = !sel.rect;
   $("seltile").disabled = !tileTargetFor(sel.rect);
@@ -4554,8 +5461,25 @@ window.addEventListener("keydown", (event) => {
   if (event.key === " ") { if (onButton) return; keys.space = true; view.style.cursor = "grab"; event.preventDefault(); draw(); return; }
   if (event.key === "Shift" || event.key === "Alt" || event.key === "Control") { modifierChanged(event); return; }
   if (event.key === "Escape" && drag.on) { event.preventDefault(); cancelStroke(); return; }
+  if (event.key === "Escape" && closePopups()) { event.preventDefault(); return; }
   if (drag.on && !drag.pan) return;        // a stroke is under way: it keeps its tool until it ends
   const command = event.ctrlKey || event.metaKey, letter = event.key.toLowerCase();
+  // A transform under way: Enter commits it, Escape cancels it.
+  const finish = { Enter: commitCarry, Escape: dropCarry }[event.key];
+  if (finish && carrying() && !command && !event.altKey && !(onButton && finish === commitCarry)) {
+    event.preventDefault();
+    finish();
+    return;
+  }
+  // The arrows nudge the selection's pixels, floating them as a transform: one pixel, or
+  // eight with Shift.
+  const nudge = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+  if (nudge && !command && !event.altKey && sel.rect && SELECTING.includes(pen.tool)) {
+    event.preventDefault();
+    const step = event.shiftKey ? 8 : 1;
+    nudgeCarry(nudge[0] * step, nudge[1] * step);
+    return;
+  }
   if (command && (letter === "z" || letter === "y")) {
     event.preventDefault();
     if (app.busy) return;
@@ -4570,7 +5494,6 @@ window.addEventListener("keydown", (event) => {
   if (command && letter === "v" && sel.clip && !textPicked) { event.preventDefault(); pasteSelection(); return; }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Delete" || event.key === "Backspace") { eraseSelection(); return; }
-  if (event.key === "Escape" && !$("viewpanel").hidden) { openViewPanel(false); return; }
   if (event.key === "Escape") { sel.rect = null; draw(); return; }
   const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", c: "ellipse", d: "shade", s: "select", q: "lasso",
                   w: "wand", i: "picker", h: "hand" };
@@ -4618,6 +5541,7 @@ window.addEventListener("keyup", (event) => {
 // Shift with a letter. Each also has a control, in the tool strip or the View panel.
 const SHIFTED = {
   g: () => setTool("gradient"),
+  s: () => setSnap(!cam.snap),
   m: centreAxes,
   t: () => setTiled(nextOf(["off", "both", "x", "y"], cam.tiled)),
   r: () => setRulers(!cam.rulers),

@@ -6,6 +6,7 @@
   --slate: #1d2242;      /* raised surfaces */
   --ridge: #2a3058;      /* hairlines */
   --ridge-2: #3a4274;
+  --edge: #646ca8;       /* the boundary of a control: 3.1:1 or more on every surface */
   --moon: #e9ecff;       /* text */
   --mist: #98a0cc;       /* secondary text */
   --haze: #8a91bb;       /* tertiary text; 5.5:1 on the panels */
@@ -27,27 +28,32 @@ body {
 }
 button, select, input, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--iris); outline-offset: 1px; }
+/* Read by screen readers, not shown: the reasons a disabled control gives. */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [hidden] { display: none !important; }
 ::selection { background: #4a3fa0; }
 * { scrollbar-width: thin; scrollbar-color: var(--ridge-2) transparent; }
 
 /* ---- controls ---------------------------------------------------------------------- */
 .btn {
-  background: var(--slate); border: 1px solid var(--ridge); border-radius: var(--r-m);
+  background: var(--slate); border: 1px solid var(--edge); border-radius: var(--r-m);
   padding: 4px 10px; cursor: pointer; white-space: nowrap; transition: border-color .12s, background .12s;
 }
-.btn:hover:not(:disabled) { border-color: var(--ridge-2); background: #232a50; }
+.btn:hover:not(:disabled) { border-color: var(--mist); background: #232a50; }
 .btn:disabled { opacity: .4; cursor: default; }
 .btn.go { background: var(--lantern); border-color: var(--lantern); color: var(--lantern-ink); font-weight: 600; }
 .btn.go:hover:not(:disabled) { background: #ffc373; border-color: #ffc373; }
 .btn.stop { border-color: var(--ember); color: var(--ember); background: transparent; }
 .btn.quiet { background: transparent; border-color: transparent; color: var(--mist); padding: 4px 7px; }
 .btn.quiet:hover:not(:disabled) { color: var(--moon); background: var(--slate); border-color: transparent; }
-.btn.on { border-color: var(--iris); color: var(--moon); background: #2b2a5e; }
+.btn.on, .btn[aria-pressed="true"] { border-color: var(--iris); color: var(--moon); background: #2b2a5e; }
+.btn.quiet.on, .btn.quiet[aria-pressed="true"] { border-color: var(--iris); }
 .field {
-  background: var(--night); border: 1px solid var(--ridge); border-radius: var(--r-m); padding: 5px 9px; min-width: 0;
+  background: var(--night); border: 1px solid var(--edge); border-radius: var(--r-m); padding: 5px 9px; min-width: 0;
 }
-.field:focus { outline: none; border-color: var(--iris); }
+.field:focus { border-color: var(--iris); }
+.field:focus:not(:focus-visible) { outline: none; }
+.field:disabled { opacity: .45; cursor: not-allowed; }
 select.field { padding: 4px 6px; cursor: pointer; }
 .pix { image-rendering: pixelated; display: block; }
 .tilestrip { image-rendering: pixelated; display: block; max-width: 100%; cursor: pointer; }
@@ -78,7 +84,8 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #keystate.bad { color: var(--ember); }
 
 /* ---- the room ---------------------------------------------------------------------- */
-#room { display: grid; grid-template-columns: 46px 236px minmax(0, 1fr) minmax(330px, 430px); min-height: 0; }
+#room { display: grid; grid-template-columns: 46px clamp(180px, 16vw, 236px) minmax(0, 1fr) clamp(330px, 28vw, 430px);
+        min-height: 0; }
 #room > * { min-height: 0; min-width: 0; }
 .panel { background: var(--dusk); display: flex; flex-direction: column; }
 .panel-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px; color: var(--mist);
@@ -88,13 +95,30 @@ select.field { padding: 4px 6px; cursor: pointer; }
 /* tools */
 #rail { background: var(--dusk); border-right: 1px solid var(--ridge); display: flex; flex-direction: column;
         align-items: center; gap: 3px; padding: 8px 0; }
+#rail .set { display: flex; flex-direction: column; gap: 3px; }
 .tool { width: 34px; height: 34px; border-radius: var(--r-m); border: 1px solid transparent; background: none;
-        cursor: pointer; display: grid; place-items: center; color: var(--mist); }
+        cursor: pointer; display: grid; place-items: center; color: var(--mist); position: relative; }
 .tool canvas { width: 18px; height: 18px; }
 .tool:hover:not(:disabled) { background: var(--slate); color: var(--moon); }
-.tool.on { background: var(--lantern); color: var(--lantern-ink); }
+.tool.on { background: var(--lantern); color: var(--lantern-ink); box-shadow: 0 0 0 1px #ffd59a inset; }
+/* the active tool also has a notch on its outer edge, so it does not rest on colour alone */
+#rail .tool.on::before { content: ""; position: absolute; left: -7px; top: 8px; bottom: 8px; width: 3px;
+                         border-radius: 0 2px 2px 0; background: var(--lantern); }
 .tool:disabled { opacity: .35; cursor: default; }
-#rail hr { width: 24px; border: 0; border-top: 1px solid var(--ridge); margin: 5px 0; }
+#rail hr { width: 24px; border: 0; border-top: 1px solid var(--ridge-2); margin: 4px 0; flex: none; }
+/* A flyout: one tool of the set shows in the strip; the button under it opens all of them
+   beside it. That button is a full 34 x 24 target of its own, apart from the tool's, and
+   the slot keeps its height, so opening the set moves nothing. */
+.slot { position: relative; width: 34px; height: 58px; flex: none; }
+.set.fly:not(.open) .tool:not(.lead) { display: none; }
+.set.fly.open { position: fixed; z-index: 30; flex-direction: row; padding: 4px; gap: 3px; background: var(--dusk);
+                border: 1px solid var(--ridge-2); border-radius: var(--r-l); box-shadow: 0 10px 28px #000000aa; }
+.slot .more { position: absolute; left: 0; bottom: 0; width: 34px; height: 24px; padding: 0; border: 0;
+              border-radius: var(--r-m); background: none; cursor: pointer; display: grid; place-items: center; }
+.slot .more:hover { background: var(--slate); }
+.slot .more::after { content: ""; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+                     border-left: 5px solid var(--mist); }
+.slot .more:hover::after, .slot .more[aria-expanded="true"]::after { border-left-color: var(--moon); }
 #ink, #second { display: block; width: 30px; height: 30px; border-radius: var(--r-m); border: 2px solid var(--moon); padding: 0; cursor: pointer;
        background-color: #000; position: relative; overflow: hidden; }
 /* The colour input inside is invisible, so the ring goes on the box around it. */
@@ -103,18 +127,30 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #second { width: 24px; height: 24px; border-width: 1px; }
 
 /* the tool-options bar: only the active tool's options are shown */
-#options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 5px 10px; min-height: 38px;
-           border-bottom: 1px solid var(--ridge); background: var(--dusk); color: var(--mist); font-size: 12px; }
-#options .grow { flex: 1; }
-#optname { color: var(--moon); font-weight: 600; min-width: 64px; }
-.opt { display: flex; align-items: center; gap: 8px; }
+/* One row at one height, whatever the tool: what does not fit goes into More. */
+#options { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; padding: 0 10px; height: 38px;
+           border-bottom: 1px solid var(--ridge); background: var(--dusk); color: var(--mist); font-size: 12px;
+           position: relative; min-width: 0; }
+#optname { color: var(--moon); font-weight: 600; flex: none; white-space: nowrap; padding-right: 10px;
+           border-right: 1px solid var(--ridge-2); }
+#optrow { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; overflow: hidden; height: 100%; }
+.opt { display: flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; }
 .opt[hidden] { display: none; }
 .opt label, #viewpanel label { display: inline-flex; align-items: center; gap: 5px; }
-.opt .field { padding: 3px 6px; }
-.opt .num { width: 58px; }
+.opt .field { padding: 2px 6px; height: 26px; }
+.opt .num { width: 54px; }
+.opt .btn { padding: 2px 8px; height: 26px; }
 .opt .tool { width: 28px; height: 28px; }
-#recent { display: flex; align-items: center; gap: 4px; }
+#xfopts .num { width: 50px; }
+#xfopts .note { color: var(--ember); font-weight: 600; }
+#xfopts .why { color: var(--haze); }
+#recent { display: flex; align-items: center; gap: 4px; margin-left: auto; flex: none; }
 #recent span { margin-right: 2px; }
+#optmore { flex: none; }
+#optpop { position: absolute; right: 8px; top: calc(100% + 4px); z-index: 25; display: flex; flex-wrap: wrap; gap: 8px 14px;
+          align-items: center; max-width: min(560px, 90%); padding: 10px 12px; background: var(--dusk);
+          border: 1px solid var(--ridge-2); border-radius: var(--r-l); box-shadow: 0 10px 28px #000000aa; }
+#optpop[hidden] { display: none; }
 
 /* the small preview and the View panel float over the stage */
 #mini { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 4px;
@@ -125,11 +161,14 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #viewpanel { position: absolute; top: 10px; right: 10px; width: 330px; max-height: calc(100% - 20px); overflow: auto;
              padding: 10px 12px; border: 1px solid var(--ridge-2); border-radius: var(--r-l); background: #14182ff5;
              font-size: 12.5px; display: flex; flex-direction: column; gap: 8px; }
-#viewpanel fieldset { border: 1px solid var(--ridge); border-radius: var(--r-m); margin: 0; padding: 6px 9px 9px;
-                      display: flex; flex-direction: column; gap: 6px; }
-#viewpanel legend { color: var(--moon); font-weight: 600; padding: 0 4px; }
-#viewpanel .cols { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-#viewpanel .num { width: 64px; padding: 3px 6px; }
+#viewpanel fieldset { border: 1px solid var(--ridge-2); border-radius: var(--r-m); margin: 0; padding: 6px 10px 10px;
+                      display: flex; flex-direction: column; gap: 7px; }
+#viewpanel legend { color: var(--moon); font-weight: 650; padding: 0 4px; font-size: 12px; letter-spacing: .02em; }
+/* two columns of label and control, the labels one width so the controls line up */
+#viewpanel .cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 6px 12px; }
+#viewpanel .cols > label { display: grid; grid-template-columns: 5.2em minmax(0, 1fr); align-items: center; gap: 6px; }
+#viewpanel .cols > label input[type="range"] { width: 100%; min-width: 0; }
+#viewpanel .num { width: 100%; padding: 3px 6px; }
 #viewpanel .check { display: flex; align-items: flex-start; gap: 6px; }
 #viewpanel .end { display: flex; justify-content: flex-end; }
 #refname { color: var(--haze); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
@@ -155,7 +194,7 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #bar { display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--ridge);
        background: var(--dusk); min-width: 0; }
 #bar .grow { flex: 1; }
-#zoom { min-width: 54px; text-align: center; color: var(--mist); }
+#zoom { min-width: 6ch; text-align: center; color: var(--mist); }
 #stage { position: relative; overflow: hidden; touch-action: none;
   /* a moonlit pool on a dark floor, with a scatter of pixel stars */
   background:
@@ -175,7 +214,9 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #stagenote { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); display: flex; gap: 10px;
   align-items: center; max-width: calc(100% - 24px); padding: 6px 8px 6px 12px; border-radius: var(--r-m);
   color: #ffd9de; background: #3d1a26; border: 1px solid #7a2a3c; font-size: 12.5px; }
-#saving { font-size: 12px; color: var(--mist); padding: 0 4px; }
+/* The saving state keeps its place in the status bar when it is empty, so nothing moves. */
+#foot #saving[hidden] { display: inline-block !important; visibility: hidden; }
+#saving { min-width: 9ch; color: var(--mist); }
 #saving.bad, #count.bad { color: var(--ember); font-weight: 600; }
 #stage.busy::after { content: "Claude is drawing"; position: absolute; left: 12px; top: 10px; font-size: 12px;
   color: var(--lantern-ink); background: var(--lantern); border-radius: 20px; padding: 2px 10px; font-weight: 600; }
@@ -208,6 +249,17 @@ select.field { padding: 4px 6px; cursor: pointer; }
              color: var(--mist); font-weight: 600; }
 #tabs .tab.on { color: var(--moon); border-bottom-color: var(--lantern); }
 #tabs .grow { flex: 1; }
+/* The side column is 330 px at 1024 wide. Its two rows that hold several controls give way
+   instead of pushing the page wider than the window: the tab names shorten with an
+   ellipsis before the buttons beside them move, and the review choice narrows before Send
+   does. Below 1280 the controls in the tab row are packed a little closer. */
+#tabs { min-width: 0; }
+#tabs .tab { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tabs .btn { flex: none; }
+@media (max-width: 1279px) {
+  #tabs .tab { padding-left: 7px; padding-right: 7px; }
+  #tabs .btn.quiet { padding-left: 4px; padding-right: 4px; }
+}
 #tabs .btn { margin-bottom: 5px; }
 .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #log { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
@@ -242,7 +294,8 @@ details.step.think pre { font-family: var(--ui); }
 #keybox .row { display: flex; gap: 7px; }
 #keybox .field { flex: 1; font: 12.5px var(--mono); }
 #keybox small { display: block; margin-top: 7px; color: var(--mist); line-height: 1.5; }
-#composer { border-top: 1px solid var(--ridge); padding: 10px 12px; display: grid; gap: 8px; }
+#composer { border-top: 1px solid var(--ridge); padding: 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#composer .row > select { flex: 0 1 auto; min-width: 0; }
 #input { resize: none; height: 68px; width: 100%; border-radius: var(--r-l); line-height: 1.45; }
 #blocked { margin: 0; padding: 7px 10px; border: 1px solid #6b4a1c; border-left: 3px solid var(--lantern);
            border-radius: var(--r-m); background: #2c2414; line-height: 1.5; }
@@ -294,10 +347,18 @@ dialog#styledlg { width: min(560px, 94vw); }
             max-height: 320px; overflow: auto; margin: 0; }
 
 /* status line */
-#foot { display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--dusk);
+#foot { display: flex; align-items: center; gap: 14px; padding: 0 12px; background: var(--dusk);
         border-top: 1px solid var(--ridge); color: var(--haze); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
-#foot .grow { flex: 1; }
+#foot .grow { flex: 1; min-width: 0; }
 #foot b { color: var(--mist); font-weight: 500; }
+#foot .num { font-size: 11px; }
+#footzoom { min-width: 6ch; color: var(--mist); }
+#where { min-width: 16ch; }
+#under { display: inline-block; min-width: 9ch; }
+#selsize { min-width: 13ch; }
+#spot { overflow: hidden; text-overflow: ellipsis; max-width: 24ch; }
+#tokens, #place { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#place { max-width: 28ch; }
 #chip { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; border: 1px solid #00000080; }
 
 /* overlays */

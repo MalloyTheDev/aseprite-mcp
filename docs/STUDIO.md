@@ -106,12 +106,29 @@ That matters for a workspace you were sent or cloned: delete the link and start 
 
 ## The window
 
-- **Tools**, down the left edge: pencil, eraser, fill, gradient, line, rectangle, ellipse,
-  shade, select, lasso, magic wand, colour picker and hand; then the drawing colour and the
-  second colour (the right button's), and a **View** button for the grids, rulers and the
-  like (see [Looking around the sprite](#looking-around-the-sprite)). In a row above the
-  stage are the options of the tool in use: brush, symmetry, dither, filled shapes, the
-  pixel-perfect pencil, what the fill and the wand match, the gradient's steps.
+- **Tools**, down the left edge, in groups: pencil, eraser, shade, fill and gradient; then
+  the shape tools, then the selecting tools; then the colour picker and the hand; then the
+  drawing colour and the second colour (the right button's). The shape tools (line,
+  rectangle, ellipse) share one place in the strip, and so do the selecting tools (select,
+  lasso, magic wand): the place shows the one you used last, and the small button at its
+  corner opens the others beside it. Choosing one of them or pressing Esc closes the
+  group, and opening one closes the other. Every tool keeps its key (see the table
+  below).
+- **The bar above the stage** has Undo and Redo, then **View** (the grids, rulers and the
+  like; see [Looking around the sprite](#looking-around-the-sprite)), **Snap** (see
+  [Snapping](#snapping)), the pixel grid, onion skin, check views and the zoom.
+- **Options**, in one row under that bar: the options of the tool in use (brush, mirror,
+  dither, filled shapes, the pixel-perfect pencil, what the fill and the wand match, the
+  gradient's steps, the symmetry axes, the fields of a
+  [transform](#transforming-a-selection)) and the recent colours. The row is one line at
+  one height whichever tool is chosen. Options that do not fit move, last first and in
+  order, into a **More** popover at the right end of the row, and come back when there
+  is room; Esc closes the popover.
+- **Status bar**, along the bottom: the zoom, the pixel under the pointer and its colour,
+  the selection's size (**Sel** 4 x 4; the box of a transform that is floating), the layer
+  and frame being drawn on, the tool in use, the pixel count of a stroke under way,
+  **Saving** or **Not saved**, the tokens used, and the workspace. Each has its own place
+  and none moves another: **Saving** comes and goes in a space kept for it.
 - **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
   a search box. **New** makes a blank sprite.
 - **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom (see
@@ -146,7 +163,9 @@ nothing to sync: open the file in Aseprite and it is already there.
   would change. One write carries at most 20,000 pixels: a freehand stroke stops growing
   at that many, says so, and what it has is saved when you let go, while a shape that
   would be larger is refused whole when you let go (the count turns red while you drag)
-  and nothing is drawn. Draw it smaller or in parts. A filled rectangle that would be
+  and nothing is drawn. Draw it smaller or in parts. A freehand stroke that fills up
+  keeps the pixels the brush reaches first along its path, however fast it was drawn.
+  A filled rectangle that would be
   too large is refused as soon as it is dragged, before any of its pixels are worked out
   (when there is a selection, only the part of the shape inside it counts toward the
   limit, so a big filled rectangle over a small selection draws just that part),
@@ -264,8 +283,10 @@ nothing to sync: open the file in Aseprite and it is already there.
   the nearest opaque colour of the palette, and bands that come out the same are one, so
   only palette colours are sent. A gradient that would cover more than 20,000 pixels does
   not start, and says to select the part to fill first.
-- **Select** drags a box. Drag inside it to move what the active layer holds there,
-  Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it, Esc to let go. While a box
+- **Select** drags a box. Drag inside it to move what the active layer holds there
+  (written when you let go), Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it,
+  Esc to let go. The handles round the box scale and turn what it holds, and the arrow
+  keys nudge it; see [Transforming a selection](#transforming-a-selection). While a box
   is selected, the other tools only draw inside it. The selected pixels can also be
   flipped (Shift+H, Shift+V, or the buttons in **Inspect**) and turned a quarter turn
   either way. A box that is not square turns about its centre, so its width and height
@@ -348,7 +369,7 @@ nothing to sync: open the file in Aseprite and it is already there.
 | Shift+G | Gradient |
 | Shift while dragging | Line: 0, 45, 90 degrees and 2:1 slopes. Rectangle, ellipse: square, circle. Wand: add |
 | Alt while dragging | Line, rectangle, ellipse: from the centre. Wand: subtract (Shift+Alt intersects). Any other tool: pick a colour |
-| Ctrl while dragging | A filled rectangle or ellipse |
+| Ctrl while dragging | A filled rectangle or ellipse. Anywhere else it turns snapping the other way for the drag (see [Snapping](#snapping)) |
 | Right button | Draw with the second colour; the picker picks into it |
 | X | Swap the drawing colour and the second colour |
 | `[` and `]`, U | Smaller or larger brush (1 to 16), square or round brush |
@@ -359,23 +380,25 @@ nothing to sync: open the file in Aseprite and it is already there.
 | `{` and `}` | Less or more tolerance (steps of 8, 0 to 255) |
 | N | Gradient dither: none, Bayer 2 by 2, 4 by 4, 8 by 8 |
 | K | Picker takes colours from this layer, or from every layer shown |
-| Ctrl+C, Ctrl+V | Copy the selection, paste it (they copy text as usual when text is selected) |
-| Delete or Backspace, Esc | Erase the selection, let go of it (with the View panel open, Esc only closes it and the selection stays) |
-| Esc while drawing | Take back the stroke or shape under way, or the guide or axis being dragged; nothing is saved |
-| Shift+H, Shift+V | Flip the selection horizontally, vertically |
+| Ctrl+C, Ctrl+V | Copy the selection (a floating transform as it is shown), paste it (they copy text as usual when text is selected) |
+| Delete or Backspace, Esc | Erase the selection, let go of it. Esc first closes whichever is open of a tool group's flyout, the **More** popover and the View panel, the innermost one for each press, and does nothing else then. With a transform floating, Esc cancels it and Delete cancels it and erases the selection as it was |
+| Esc while drawing | Take back the stroke or shape under way, or the guide or axis being dragged, or the whole transform when a handle is being dragged; nothing is saved |
+| Shift+H, Shift+V | Flip the selection horizontally, vertically (a floating transform is flipped instead) |
+| Arrow keys, Shift+arrow keys | With a selection and the select or lasso tool: nudge the selected pixels by 1, or by 8. They float as a transform until it is applied |
+| Enter | With a transform floating: apply it as one change (in one of its fields, apply the value; Enter again applies the transform). Otherwise play or pause the animation |
+| Shift+S | Snapping on or off |
 | Space | Hold to move the view |
 | `+`, `-`, 0 | Zoom in, zoom out, fit |
 | 1 to 6 | Zoom to 100, 200, 400, 800, 1600 or 3200%, about the pointer |
 | `,` and `.` | Previous frame, next frame |
 | Arrow keys, Home, End | In the palette: move between entries (up and down move a row of 16) |
-| Enter | Play or pause the animation |
 | `#`, `'`, O, V | Pixel grid, custom grid, onion skin, check views |
 | `` ` `` | Open or close the View panel |
 | Shift+T, Shift+R | Tiled preview (both ways, across, down, off), rulers and guides |
 | Shift+O, Shift+P | Onion skin within the chosen tag only, the small preview |
 | Shift+I, Shift+K, Shift+J | Reference image: show, lock, over or under the sprite |
-| Ctrl+Z | Undo the last change |
-| Ctrl+Shift+Z or Ctrl+Y | Redo what was undone |
+| Ctrl+Z | Undo the last change. With a transform floating it only cancels the transform; the next press undoes |
+| Ctrl+Shift+Z or Ctrl+Y | Redo what was undone (with a transform floating, only cancels it, as Ctrl+Z does) |
 | `?` | Show the shortcuts |
 
 **Check views** shows the frame in colour, in value and as a silhouette side by side:
@@ -390,6 +413,128 @@ tag and palette buttons have no shortcuts of their own beyond the ones in the ta
 The editor covers drawing, shading and arranging a small sprite, and placing tiles on a
 tilemap. It cannot edit the pixels of a tile in place and cannot resize a tilemap's grid;
 Aseprite is still the editor for those, and it opens the same files.
+
+### Transforming a selection
+
+With **Select** or **Lasso** chosen and something selected on a layer of pixels, handles
+appear round the selection's box: a square at each corner and at the middle of each side,
+and a round one on a short stalk beyond the top right corner. They are not there for the
+wand, on a tilemap layer, or while Space is held to move the view.
+
+Dragging a handle lifts the selected pixels. They are read from the layer once, and from
+then on they float over the stage as a picture; the place they came from shows as the
+empty checker. Nothing is written, and nothing is read again, until the transform is
+applied, and the picture of the layer on the stage is never touched, so cancelling leaves
+everything exactly as it was. Every preview is worked out from the pixels as they were
+lifted, never from the last preview, so scaling down and back up loses nothing.
+
+| Drag | Does |
+| --- | --- |
+| A corner | Scales both ways; the opposite corner stays where it is |
+| The middle of a side | Scales one way; the opposite side stays where it is |
+| Either, with Shift | Keeps the proportions (a side handle then scales the other way about the middle too) |
+| Either, with Alt | Scales about the centre of the box |
+| Either, past the opposite side | Mirrors the pixels |
+| The round handle | Turns about the centre, to a tenth of a degree; with Shift, to the nearest 15 degrees |
+| Inside a floating box | Moves it |
+
+A box that has been turned scales along its own sides. Scaling is by nearest neighbour,
+nothing blended. While a scale or the round handle is being dragged
+nothing is worked out: the preview is the lifted pixels, drawn scaled or turned by the
+canvas itself (nearest neighbour), so it keeps up at any size. When you let go the exact
+result is worked out once, by RotSprite for a turn, as **Rotate by an angle** does, and
+that is what is written. The arrow keys nudge the pixels by one,
+or by eight with Shift, and start a transform too. A plain drag inside a selection that is
+not floating is not a transform: it moves the selection and writes at once, as it always
+did.
+
+In the options bar, with a selecting tool, **X** and **Y** are the box's top left corner,
+**W** and **H** the size the pixels are scaled to and **Deg** the clockwise turn about the
+centre. With nothing floating they show the selection's box. Typing in one starts a
+transform or changes the one under way (whole pixels, except Deg, which takes a tenth of a
+degree); **Apply** and **Cancel** are beside them, with a note that says why a transform
+cannot be applied. On a tilemap layer the fields are off and say why. The flip and rotate
+buttons in **Inspect** and Shift+H and Shift+V change a floating transform instead of
+writing at once.
+
+**What applies it.** Applying writes the transform as one change, one step for Undo, from
+a fresh read of the selection that must still be what was lifted (if a selected pixel has
+changed since, nothing is written and a message says so; a pixel inside a lasso's box but
+outside the lasso does not count). Four things apply it: Enter, **Apply**, choosing
+another tool, and a press on the canvas outside the box. That press does two things at
+once: it applies the transform and starts a new selection at that point, so a plain click
+leaves nothing selected. The one exception is a press outside before the selection's
+pixels have been read: the transform is cancelled, with a message, because the selection
+changed first. Ctrl+V applies it too, and the paste lands after it. A transform that ends
+where it began writes nothing.
+
+**What cancels it.** Nothing is written when any of these happens: Esc (also in the
+middle of dragging a handle), **Cancel**, Ctrl+Z, Redo, another file, frame or layer, the
+sprite being read again, Claude's turn starting, and the selection being replaced. The
+last two, and a tool change that could not apply it, say so in a message; the others are
+your own doing. Delete cancels it and then
+erases the selection where it was before the transform.
+
+- **Ctrl+Z and Redo** with a transform floating cancel only the transform ("Transform
+  cancelled"). The next press of Ctrl+Z does what it always does and undoes the last
+  change; the same goes for Redo.
+- **Play** is refused with a message while a transform is floating: apply or cancel it
+  first.
+- **Enter in a field** applies the value typed and leaves the transform floating, to be
+  looked at; pressing Enter again with nothing new typed applies the transform.
+- **Copy** with a transform floating copies what the stage shows, where it shows it:
+  scaled, turned, flipped and moved, and cut to the canvas as applying cuts it, so a paste
+  puts back exactly the pixels that were shown. A transform wholly off the canvas copies
+  nothing and says so.
+- **A flip** of a scaled transform is the mirror image of what is shown.
+
+**When it cannot be applied, it stays.** A transform that cannot be applied is not lost:
+Enter (or **Apply**, or a click outside) says why in a message and the transform stays
+floating, so it can be changed. These are refused that way: wholly off the canvas (the
+note reads "Off the canvas: move it back in to apply") and more pixels than one write
+carries. A size over what a selection can hold is different: it is refused as you ask for
+it, with "Too large: a selection holds up to 65,536 pixels" in the note, and the
+transform keeps the last size that fitted, so Enter applies that. (Applied while the
+pixels are still being read, it applies as soon as they are in; if something drops it
+first, a message says that it was not applied and why, so it ends in one write or one
+message.) Choosing another tool while it cannot be applied cancels it, and says so. A
+transform that is partly off the canvas is allowed: the note reads "Part is off the
+canvas and will be cut", and applying it writes what is on the canvas, with the selection
+cut to match.
+
+**While it is being written.** After Enter the transform stays drawn where it lands, without
+handles, until the server has answered. During that time a nudge, Enter, a field, a
+handle or a press inside the box is refused with "The last transform is still being
+written. Try again once it lands." and nothing is lost or written twice. A press outside
+starts a new selection, and the write still completes. If Claude's turn starts or a
+selected pixel changes before the write goes out, nothing is written and a message
+says why.
+
+**Limits.** A selection's box holds at most 65,536 pixels, scaled or turned included. A
+handle dragged past that stops at the last size that fitted and the note says so, and a
+size typed past it is refused and the transform stays as it was. A selection over that size is refused before anything is
+read. One write carries at most 20,000 pixels: the count is made when the handle is let
+go (not while it moves), and a transform that would change more shows its box in red,
+with the count, and applying it is refused with nothing written.
+
+### Snapping
+
+**Snap** in the bar above the stage, or Shift+S, turns snapping on or off; it starts on.
+Things being dragged snap to the nearest target within 6 screen pixels, however far the
+view is zoomed, and a line across the stage shows the target while it holds.
+
+- The targets are the canvas's edges and its middle (across and down), the guides, the
+  lines of the custom grid while it is on, the symmetry axes while symmetry is on, and the
+  selection's own edges (where it was when the drag began).
+- A floating selection being moved snaps its left, right and middle (and its top, bottom
+  and middle), whichever is nearest, on each axis separately (the plain drag of a
+  selection that is not floating does not snap). A scale handle snaps the
+  side it drags, on a box that has not been turned. The end of a line, rectangle or
+  ellipse snaps to the pixel that touches the target on the pointer's side. Guides and
+  symmetry axes dragged from the rulers snap too; the reference image does not.
+- **Ctrl** held while dragging turns snapping the other way for that drag: off when it
+  is on, on when it is off. The exception is the rectangle and the ellipse, where Ctrl
+  already means filled: there only **Snap** decides.
 
 ### Zoom and the stage
 
@@ -410,9 +555,11 @@ The sprite is placed on whole screen pixels at every display scaling (125% and 1
 included), so its pixels stay sharp, and the hand tool and Space cannot drag it out of
 sight: at least 32 pixels of it stay on the stage.
 
-Beside the zoom, **Saving** shows while writes are on their way to the file, and **Not
+In the status bar, **Saving** shows while writes are on their way to the file, and **Not
 saved** shows when the server refused one, until the frame is next read from the file,
-which shows what it holds. When a frame cannot be read, for instance because Aseprite did
+which shows what it holds. The message names what was asked: "That stroke", "That
+transform", "That change to the selection", "That erase" or "That paste was not saved",
+with the reason. When a frame cannot be read, for instance because Aseprite did
 not answer, the stage keeps the last picture it had and shows a note with **Retry**; it
 is never left blank. A picture is drawn on only while it is the frame being drawn on, as
 the file holds it. One of another frame or size, or one older than the file (after Undo,

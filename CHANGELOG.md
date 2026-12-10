@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format is based on
 
 - **Studio: what is happening to a stroke is shown.** A running pixel count in the status
   bar says how many pixels the stroke or shape under way will change, and turns red over
-  the 20,000 one write can carry. **Saving** shows by the zoom while writes are on their
+  the 20,000 one write can carry. **Saving** shows in the status bar while writes are on their
   way to the file, and **Not saved** when the server refused one, until the frame is next
   read. A frame that cannot be read leaves the last picture on the stage with a note and a
   **Retry** button. New keys: 1 to 6 zoom to 100 to 3200% about the pointer, K turns the
@@ -59,6 +59,44 @@ All notable changes to this project are documented here. The format is based on
   kept until the page reloads; nothing is stored. Esc on a control in the panel closes it and
   keeps the selection. New keys: ' and ` and Shift with T, R, O,
   P, I, K and J, listed in the studio's documentation.
+
+- **Aseprite Studio: transform a selection on the canvas.** With Select or Lasso, handles
+  round the selection scale it (a corner or a side; Shift keeps the proportions, Alt scales
+  about the centre, dragging past the opposite side mirrors) and a round handle turns it
+  (Shift in 15 degree steps, angles in whole tenths). Inside a floating box a drag moves it,
+  the arrow keys nudge the pixels by 1 and Shift+arrow keys by 8, and X, Y, W, H and Deg
+  fields in the options bar set the transform by number (Enter in a field applies the value
+  and keeps the transform, a second Enter applies it), with **Apply** and **Cancel**. The
+  selected pixels are read once when lifted and float over the stage: nothing is written,
+  and nothing read again, until Enter, Apply, a tool change or a press outside the box
+  writes it as one change (a press outside also starts a new selection there). Esc,
+  **Cancel**, another file, frame or layer, the sprite being read again and Claude's turn
+  starting cancel it with nothing written, and Delete cancels it and erases the selection
+  as it was. Ctrl+Z and Redo with a transform up cancel only the transform, and the next
+  press does the undo or redo; Play is refused until it is applied or cancelled. A
+  transform that cannot be applied (wholly off the canvas, over what a selection holds,
+  over the 20,000 pixels one write carries) is refused with a message and stays, so it
+  can be changed; partly off the canvas is allowed, marked, and cut with the selection when
+  it is written. After Enter it stays drawn, without handles, until the write is answered,
+  and anything new on it says that the last transform is still being written. Copy takes
+  what is shown, cut to the canvas as applying cuts it (wholly off copies nothing and
+  says so), a flip of a scaled box is the mirror of what is shown, and only the selected
+  pixels of a lasso are compared at the write. While a scale or turn handle is dragged
+  nothing is worked out: the lifted pixels are drawn scaled or turned by the canvas, and
+  the exact result (RotSprite for a turn) is worked out once when it is let go. A size
+  over what a selection can hold is refused as it is asked for, and the transform keeps
+  the last size that fitted. A transform applied while its pixels are still being read
+  ends in one write or one message, whatever drops it. A write the server refuses says
+  what was asked (stroke, transform, change to the selection, erase, paste). A tilemap layer has no
+  handles. The flip and rotate buttons and Shift+H and Shift+V change a floating
+  transform instead of writing at once.
+
+- **Aseprite Studio: snapping.** **Snap** in the bar above the stage and Shift+S turn it
+  on and off; Ctrl held while dragging turns it the other way (on a rectangle or ellipse
+  Ctrl still fills). A dragged selection, a scale handle, the end of a line, rectangle or
+  ellipse, and a guide or symmetry axis dragged from a ruler snap within 6 screen pixels
+  to the canvas's edges and middle, guides, the custom grid, the symmetry axes and the
+  selection's own edges, and a dashed line shows the target.
 
 - **Aseprite Studio: undo and redo survive closing the studio.** The history is kept in
   `<workspace>/.studio/undo`, an index plus one copy of each earlier state of a file named
@@ -255,6 +293,15 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Studio: the tool strip, the options bar and the status bar.** The tools sit in groups,
+  with the shape tools and the selecting tools each sharing one place that shows the one
+  used last and opens the others from a corner button. The tool options are one row at
+  one height whichever tool is chosen, and what does not fit goes into a **More**
+  popover. The status bar gains the zoom, the selection's size, and the layer and frame
+  being drawn on, each in a place of its own, so showing or hiding one (the stroke's
+  pixel count, **Saving**) moves none of the others. Esc closes the innermost open flyout,
+  **More** popover or View panel, one at a time, before it does anything else.
+
 - **Studio zoom and wheel.** The zoom now runs from 12.5% to 6400% (it used to start at
   100%), so a large sheet can be seen whole. The wheel adds small turns up before it
   steps a level, at most one level an event, and a pause or a change of direction starts
@@ -306,6 +353,12 @@ All notable changes to this project are documented here. The format is based on
   sprite of thousands of pixels a side this made the drag slow and used a great deal of
   memory. The points worked out are now bounded, and a shape too large to put down is shown
   as its box.
+
+- **Studio: a freehand stroke that filled up kept different pixels when it was drawn
+  fast.** A long move with a large brush is worked out a row at a time, and when the stroke
+  reached the 20,000 pixels one write can carry, it kept the first rows of the whole move
+  instead of the pixels the brush reaches first along its path, which is what a slower
+  stroke keeps. It now keeps those, however fast the stroke was drawn.
 
 - **Studio: a stroke fetched the frame twice.** After a write the stage read the frame
   back and the frame strip then asked the server for the same picture for its thumbnail;
