@@ -3246,6 +3246,10 @@ Fill the entire tilemap grid with a single tile index.
 
 Read the tilemap as a 2D grid of tile indices, plus tile size and count.
 
+`tiles` holds plain indices. When any cell is flipped, `flips` lists those cells as
+{"column", "row", "flip_x", "flip_y", "flip_d"}, the keys `set_tile` and `set_tiles`
+take; with no flipped cell there is no `flips` key.
+
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `filename` | string | yes |  |
@@ -3273,6 +3277,13 @@ pixels: list of {"x", "y", "color"?}; falls back to the shared `color`.
 
 Place a tile (by tileset index, 0 = empty) at grid cell (column, row).
 
+Args:
+    flip_x, flip_y: Draw the tile mirrored left-right / top-bottom.
+    flip_d: Draw it with its x and y axes swapped. With flip_x that is a quarter
+        turn clockwise, with flip_y a quarter turn anticlockwise.
+
+The flips replace the cell's old ones, so a tile placed with none is unflipped.
+
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
 | `filename` | string | yes |  |
@@ -3281,11 +3292,18 @@ Place a tile (by tileset index, 0 = empty) at grid cell (column, row).
 | `row` | integer | yes |  |
 | `tile_index` | integer | yes |  |
 | `frame` | integer | no | 1 |
+| `flip_x` | boolean | no | False |
+| `flip_y` | boolean | no | False |
+| `flip_d` | boolean | no | False |
 
 
 ### `set_tiles`
 
 Place many tiles at once. tiles: list of {"column", "row", "index"}.
+
+An entry may also carry "flip_x", "flip_y" and "flip_d" (booleans, as for `set_tile`);
+a flip left out is off. To write back what `get_tilemap` read, give each cell its
+index from `tiles` and, for a flipped cell, the flips from its `flips` entry.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
