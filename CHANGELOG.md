@@ -16,6 +16,50 @@ All notable changes to this project are documented here. The format is based on
   **Retry** button. New keys: 1 to 6 zoom to 100 to 3200% about the pointer, K turns the
   picker's **This layer** mode on and off, and Esc takes back the stroke under way.
 
+- **Aseprite Studio: drawing tools.** A second colour, drawn with by the right button (the
+  pencil, line, shapes and fill; Shade steps lighter; the gradient runs backwards; the
+  picker picks into it), swapped with the drawing colour by X, which now does that instead of
+  going back to the previous colour. A square or round brush of 1 to 16 pixels (it was 1 to
+  8), changed by `[`, `]` and U, whose outline follows the pointer over the stage and writes
+  nothing. Symmetry left and right, top and bottom or both, about axes you can drag on the
+  rulers to an edge or the middle of a pixel, which M now goes round (it was a left and right
+  switch) and Shift+M puts back in the middle. Shift, Alt and Ctrl while dragging a line or
+  shape: 0, 45, 90 degrees and 2:1 slopes or a square or circle, from the centre, filled;
+  they act at once when pressed or let go with the pointer still. Dither patterns of a
+  checker, 25% and 75% for the pencil, line, shapes and fill, which T now goes round (it
+  was an on and off switch). Fill and wand options: contiguous, tolerance from 0 to 255, 8-way
+  and all layers, on A, 8, Y, `{` and `}`. A mirrored copy is drawn even with the pointer off
+  the canvas, and a filled shape, ellipse or gradient over a selection is limited by the
+  selection, not the box dragged. On a tilemap layer the right button stamps the empty
+  tile with the pencil or eraser, the picker picks with either button, and any other tool
+  does nothing and says why. A filled rectangle too large to put down is refused as it is
+  dragged, and any other shape too large is shown as its box, so dragging over a very large
+  sprite stays quick.
+
+- **Aseprite Studio: magic wand and gradient.** The wand (W) selects what a fill would cover
+  from the pixel clicked (refused, with no mask built, when its box would span over 65,536
+  pixels), as a free-form selection that every selection action already
+  works on; Shift adds, Alt subtracts, both intersect, or choose a mode. It writes nothing,
+  and Delete then erases exactly its pixels in one write. The gradient (Shift+G) runs from the
+  drawing colour to the second over the selection or the whole canvas, in 2 to 16 flat bands
+  of whole colours with no dither or an ordered Bayer 2 by 2, 4 by 4 or 8 by 8 pattern (N);
+  the preview is what is saved, only selected pixels are written, a gradient over 20,000
+  pixels does not start, and on an indexed sprite the bands are palette colours.
+
+- **Aseprite Studio: view aids.** A **View** panel (the backtick key) holds a custom grid and
+  the zoom from which the pixel grid shows, rulers with guides dragged out of them (Esc
+  puts one back), a tiled preview (both ways, across or down), onion skin with up to 3
+  frames each side, a tint and an option for the chosen tag's frames only, a small preview
+  of the animation (Pause returns it to the stage's frame), and a reference image. The reference is a PNG, JPEG, GIF, WebP or BMP
+  of at most 8 MB and 4096 pixels a side, whose size is read from its header
+  and refused before the browser decodes it when it is over, or cannot be read; it is kept
+  in the page: it is never sent to the studio, to Claude or anywhere else, and never
+  written into the sprite. None
+  of these writes to a file or reads a layer. A sprite's axes, guides and custom grid are
+  kept until the page reloads; nothing is stored. Esc on a control in the panel closes it and
+  keeps the selection. New keys: ' and ` and Shift with T, R, O,
+  P, I, K and J, listed in the studio's documentation.
+
 - **Aseprite Studio: undo and redo survive closing the studio.** The history is kept in
   `<workspace>/.studio/undo`, an index plus one copy of each earlier state of a file named
   by the hash of its bytes, so a file that did not change between steps is stored once.
@@ -252,6 +296,20 @@ All notable changes to this project are documented here. The format is based on
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
 ### Fixed
+
+- **Studio: a thin ellipse lost its top or bottom row.** The ellipse tool decided each
+  pixel by the position of its centre, so a box such as 2 wide by 8 tall had an empty top
+  row and the outline stopped short of the box. Every row now keeps at least its centre
+  pixel and the ellipse touches all four sides of its box.
+
+- **Studio: dragging a large shape listed every pixel of its box on every move.** On a
+  sprite of thousands of pixels a side this made the drag slow and used a great deal of
+  memory. The points worked out are now bounded, and a shape too large to put down is shown
+  as its box.
+
+- **Studio: a stroke fetched the frame twice.** After a write the stage read the frame
+  back and the frame strip then asked the server for the same picture for its thumbnail;
+  the strip now uses the stage's read.
 
 - **Studio: Shade wrote a colour worked out from another layer.** It read the colour
   under the pointer from the picture of every layer, so on a pixel that only a lower layer

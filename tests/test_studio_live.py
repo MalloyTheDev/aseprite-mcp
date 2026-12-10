@@ -434,6 +434,10 @@ def _page_js(*names: str) -> str:
 
     script = web.page().decode()
     found = []
+    if "pixelSet" in names and "pixelRuns" not in names:
+        # pixelSet's path for many stamps, and the threshold it takes it past
+        names = (*names, "pixelRuns")
+        found.append(f"const STAMP_WORK = {_page_number('STAMP_WORK')};")
     for name in names:
         start = re.search(rf"^(?:async )?function {name}\(", script, re.M).start()
         depth, end = 0, script.index("{", start)
@@ -444,6 +448,15 @@ def _page_js(*names: str) -> str:
             end += 1
         found.append(script[start:end + 1])
     return "\n".join(found)
+
+
+def _page_number(name: str) -> int:
+    """A whole-number constant of the page script, so a test uses the page's own value."""
+    import re
+
+    from aseprite_mcp.studio import web
+
+    return int(re.search(rf"^const {name} = (\d+);", web.page().decode(), re.M).group(1))
 
 
 def _run_js(code: str):
@@ -483,7 +496,7 @@ console.log(JSON.stringify({{ to, pixels: [...pixels].map(([key, color]) => {{
 
 
 
-_SELECTION_JS = ("line", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
+_SELECTION_JS = ("line", "lineWalk", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
                  "turnedRows", "turnedBox", "scaledRows", "angleOf", "angleFrame", "angleBox",
                  "angleRows", "pixelIds", "scale2x", "reshape", "changed", "placed", "fitsCanvas")
 
@@ -580,7 +593,9 @@ def test_the_ellipse_tool_draws_what_aseprite_s_own_ellipse_tool_draws(live, mad
     """, {"spots": [list(spot) for spot in spots]})
 
     for solid in (False, True):
-        code = _page_js("ellipseInside", "boxOf", "line", "shape") + f"""
+        names = ("overList", "ellipseSpan", "ellipseInside", "shapeSpan", "boxOf", "line", "lineWalk",
+                 "clipRuns", "shape")
+        code = _page_js(*names) + f"""
 const pen = {{ tool: "ellipse", solid: {str(solid).lower()} }}, points = [];
 for (const [w, h, x, y] of {json.dumps(spots)})
   points.push(...shape({{ x, y }}, {{ x: x + w - 1, y: y + h - 1 }}));
@@ -601,8 +616,9 @@ TILE = 4
 
 # ---- the layer being drawn on ------------------------------------------------------------
 
-_LAYER_JS = ("hex", "colourIn", "putColour", "rowsToBytes", "selectedIn", "pixelSet", "floodArea",
-             "hsl", "stepShade")
+_LAYER_JS = ("hex", "colourIn", "putColour", "rowsToBytes", "selectedIn", "overList", "ellipseSpan",
+             "ellipseInside", "brushOffsets", "mirrorCopies", "ditherKeeps", "pixelSet", "floodArea", "hsl",
+             "stepShade")
 
 
 def _run_js_file(code: str, folder: Path):
@@ -890,6 +906,104 @@ def test_a_tile_made_from_a_selection_is_one_undo_step_in_the_file(live, made):
     live.post("/api/undo", {})
     layers = live.get(f"/api/sprite?file={name}")["layers"]
     assert next(layer for layer in layers if layer["name"] == "tiles")["tileCount"] == 2
+
+
+# ---- the gradient and the magic wand ----------------------------------------------------
+
+_GRADIENT_JS = ("hex", "rgbOf", "bayer", "selectedIn", "gradientColours", "gradientPixels", "gradientRegion")
+
+
+def test_a_gradient_on_an_indexed_sprite_is_only_palette_colours_in_the_file(live, made, tmp_path):
+    """The page bands an indexed sprite's gradient in the nearest palette colours, so what it
+    sends is what the file keeps: nothing is remapped on the way in."""
+    from aseprite_mcp.tools import palette
+    from aseprite_mcp.tools import sprite as sprite_tools
+
+    _node_or_skip()
+    name = _sprite_of(live, made, 24, 6)
+    sprite_tools.set_color_mode(name, "indexed")
+    palette.set_palette(name, ["#000000", "#1a1c2c", "#5d275d", "#b13e53", "#ef7d57", "#ffcd75", "#f4f4f4"])
+    info = live.get(f"/api/sprite?file={name}")
+    assert info["colorMode"] == "indexed"
+    colours = [str(colour).lower() for colour in info["palette"]]
+
+    code = _page_js(*_GRADIENT_JS) + f"""
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const STEPS_MAX = {_page_number("STEPS_MAX")};
+const bands = gradientColours("#101020", "#ffffff", 6, {json.dumps(colours)});
+const region = gradientRegion(24, 6, {{ x: 2, y: 1, w: 20, h: 4 }}, 4096);
+const pixels = [...gradientPixels(region, {{ x: 2, y: 1 }}, {{ x: 21, y: 4 }}, bands, 4)]
+  .map(([key, color]) => {{ const [x, y] = key.split(",").map(Number); return {{ x, y, color }}; }});
+console.log(JSON.stringify({{ bands, pixels }}));
+"""
+    made_by_page = _run_js_file(code, tmp_path)
+    bands, pixels = made_by_page["bands"], made_by_page["pixels"]
+    opaque = {colour[:7] for colour in colours if colour.endswith("ff") or len(colour) == 7}
+    assert len(bands) >= 3 and set(bands) <= opaque, bands
+    assert len(pixels) == 80
+
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": pixels})
+
+    from urllib.parse import quote
+
+    layer = quote(info["layers"][0]["name"])
+    rows = live.get(f"/api/pixels?file={name}&layer={layer}&x=0&y=0&w=24&h=6&frame=1")["rows"]
+    kept = {(p["x"], p["y"]): rows[p["y"]][p["x"]].lower() for p in pixels}
+    assert all(kept[(p["x"], p["y"])] == p["color"] + "ff" for p in pixels), "kept as sent"
+    assert {colour[:7] for colour in kept.values()} <= opaque
+    assert len(set(kept.values())) >= 3, "banded, not one colour"
+    assert rows[0][0].lower().endswith("00") and rows[5][23].lower().endswith("00"), "outside left alone"
+
+
+_WAND_JS = ("hex", "colourIn", "putColour", "rowsToBytes", "selectedIn", "floodArea", "trimmed",
+            "areaSelection", "combineSelections", "rootOf", "stillSelected", "eraseSelection")
+
+
+def test_a_wand_selection_then_delete_erases_exactly_the_wand_s_pixels_in_the_file(live, made, tmp_path):
+    """The wand's region read from the layer, made into the page's mask selection and then
+    erased by the page's own Delete (`eraseSelection`, which the Delete key calls; the key
+    map test holds that). Only the write line is stood in for: it runs the page's plan when
+    its turn comes and the test sends what the plan gives, as `store` does. Only those
+    pixels go, in one undo step."""
+    _node_or_skip()
+    size = 12
+    name = _sprite_of(live, made, size, size)
+    ell = [(2, 2), (2, 3), (2, 4), (3, 4), (4, 4)]
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": [
+        *({"x": x, "y": y, "color": RED} for x, y in ell),
+        {"x": 5, "y": 5, "color": RED},                    # touches the L only at a corner
+        {"x": 9, "y": 2, "color": RED},                    # elsewhere
+        {"x": 3, "y": 3, "color": BLUE}]})
+    layer = live.get(f"/api/sprite?file={name}")["layers"][0]["name"]
+    rows = _layer_rows(live, name, layer, size)
+
+    code = _page_js(*_WAND_JS) + f"""
+const ERASE = "#00000000", size = {size};
+const data = rowsToBytes({json.dumps(rows)}, size, size);
+const area = floodArea({{ x: 2, y: 2 }}, data, size, size, null, 65536, {{ tolerance: 0, eight: false }});
+const s = combineSelections(null, areaSelection(area), "replace", 65536);
+const sel = {{ rect: s }}, lineage = new WeakMap(), lines = [];
+const canEdit = () => true, pixelLayer = () => true, targetNow = () => ({{ frame: 1 }});
+const lineWrite = (target, plan) => {{ lines.push(plan()); return Promise.resolve(); }};
+eraseSelection();
+const pixels = [...lines[0].pixels].map(([key, color]) => {{
+  const [x, y] = key.split(",").map(Number); return {{ x, y, color }}; }});
+console.log(JSON.stringify({{ mask: Boolean(s.mask), lines: lines.length, pixels }}));
+"""
+    wand = _run_js_file(code, tmp_path)
+    assert wand["mask"] is True and wand["lines"] == 1
+    assert sorted((p["x"], p["y"]) for p in wand["pixels"]) == sorted(ell)
+
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": wand["pixels"]})
+
+    after = _layer_rows(live, name, layer, size)
+    for x, y in ell:
+        assert after[y][x].lower().endswith("00"), (x, y)
+    assert after[5][5].lower() == RED + "ff" and after[2][9].lower() == RED + "ff"
+    assert after[3][3].lower() == BLUE + "ff", "inside the box, outside the wand's mask"
+    live.post("/api/undo", {})
+    undone = _layer_rows(live, name, layer, size)
+    assert all(undone[y][x].lower() == RED + "ff" for x, y in ell), "one undo step puts it back"
 
 
 # --- the undo history kept in the workspace --------------------------------------------

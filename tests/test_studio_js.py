@@ -60,6 +60,13 @@ function stub(listeners = {}) {
       if (key === "addEventListener") {
         return (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
       }
+      // A control the page clicks (`$("solid").click()`) runs the handler it was given.
+      if (key === "click") {
+        return () => {
+          const fn = store.get("onclick");
+          if (typeof fn === "function") fn.call(self, { target: self });
+        };
+      }
       if (key === Symbol.toPrimitive) return (hint) => (hint === "string" ? "" : 0);
       if (key === Symbol.iterator) return function* () {};
       if (key === "length") return 0;
@@ -2135,3 +2142,1249 @@ return { awayPainted, onStagePainted: doc.painted };
 """), tmp_path)
 
     assert seen == {"awayPainted": False, "onStagePainted": True}
+
+
+# ---- canvas round, part 2: drawing tools and view aids -------------------------------------
+
+_TOOLS = r"""
+// Helpers for the drawing tools: a pointer event with a button or a key held, a key pressed
+// with its modifiers, and a drag from one canvas pixel to another.
+const mod = (event, held) => Object.assign(event, held);
+const right = (x, y) => Object.assign(over(x, y), { button: 2 });
+const press = (name, held) => onWindow("keydown", Object.assign({ key: name, target: { tagName: "CANVAS" },
+  preventDefault() {}, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }, held || {}));
+const shifted = (name) => press(name, { shiftKey: true });
+const drag3 = (a, b, held) => {
+  fire("pointerdown", mod(over(...a), held));
+  fire("pointermove", mod(over(...b), held));
+  fire("pointerup", mod(over(...b), held));
+};
+const cells = (n) => written(n).map((s) => s.split("=")[0]);
+const GRID = (w, h, f) => {
+  const out = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (f(x, y)) out.push(x + "," + y);
+  return out;
+};
+"""
+
+
+def _tools(body: str):
+    return _canvas(_TOOLS + body)
+
+
+def test_the_brushs_outline_under_the_pointer_writes_nothing_and_sends_nothing(tmp_path):
+    seen = _run(_tools("""
+const pic = sprite(16, 16);
+pic.ctx.fillStyle = "#123456"; pic.ctx.fillRect(3, 3, 2, 2);
+const before = GRID(16, 16, () => true).map((k) => pic.colour(...k.split(",").map(Number)));
+pen.tool = "pencil"; pen.size = 5; pen.shape = "round"; pen.symmetry = "both";
+const calls = { stroke: 0 };
+const ctx = new Proxy({}, {
+  get: (t, k) => (k in t ? t[k] : k === "measureText" ? () => ({ width: 10 })
+    : () => { if (k === "stroke") calls.stroke += 1; }),
+  set: (t, k, v) => { t[k] = v; return true; } });
+for (let i = 0; i < 30; i++) {
+  fire("pointermove", over(i % 16, (i * 3) % 16));
+  paint(ctx);
+}
+fire("pointermove", over(7, 7));
+const at77 = cursorPixels(hover.point).map(([x, y]) => x + "," + y).sort();
+const after = GRID(16, 16, () => true).map((k) => pic.colour(...k.split(",").map(Number)));
+await T.settle();
+return {
+  requests: T.requests.map((r) => r.path),
+  same: JSON.stringify(before) === JSON.stringify(after),
+  dragOn: drag.on, stroke: drag.stroke, lineJobs: lineJobs.length,
+  outlined: calls.stroke > 0, at77: at77.length, hasCopy: at77.includes("8,8") && at77.includes("7,7"),
+};
+"""), tmp_path)
+
+    assert seen == {"requests": [], "same": True, "dragOn": False, "stroke": None, "lineJobs": 0,
+                    "outlined": True, "at77": 32, "hasCopy": True}
+
+
+def test_the_right_button_draws_with_the_second_colour_and_the_picker_picks_into_it(tmp_path):
+    seen = _run(_tools("""
+const pic = sprite(12, 12);
+pen.ink = "#ff0000"; pen.second = "#00ff00"; pen.perfect = false; pen.size = 1;
+pen.symmetry = "off"; pen.dither = false;
+const out = {};
+pen.tool = "pencil";
+fire("pointerdown", right(1, 1)); fire("pointermove", right(3, 1)); fire("pointerup", right(3, 1));
+await T.settle();
+out.pencilRight = written(0);
+fire("pointerdown", over(1, 3)); fire("pointerup", over(1, 3));
+await T.settle();
+out.pencilLeft = written(1);
+pen.tool = "rect";
+fire("pointerdown", right(5, 5)); fire("pointermove", right(6, 6)); fire("pointerup", right(6, 6));
+await T.settle();
+out.rectRight = written(2);
+pen.tool = "fill";                       // the first press waits for the layer to be read
+fire("pointerdown", right(10, 10));
+await T.settle();
+fire("pointerdown", right(10, 10)); fire("pointerup", right(10, 10));
+await T.settle();
+out.fillColours = [...new Set(edits()[3].body.pixels.map((p) => p.color))];
+pic.ctx.fillStyle = "#abcdef"; pic.ctx.fillRect(0, 11, 1, 1);
+pen.tool = "picker";
+fire("pointerdown", right(0, 11)); fire("pointerup", right(0, 11));
+out.picked = { ink: pen.ink, second: pen.second };
+key("x");
+out.swapped = { ink: pen.ink, second: pen.second };
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "pencilRight": ["1,1=#00ff00", "2,1=#00ff00", "3,1=#00ff00"],
+        "pencilLeft": ["1,3=#ff0000"],
+        "rectRight": ["5,5=#00ff00", "5,6=#00ff00", "6,5=#00ff00", "6,6=#00ff00"],
+        "fillColours": ["#00ff00"],
+        "picked": {"ink": "#ff0000", "second": "#abcdef"},
+        "swapped": {"ink": "#abcdef", "second": "#ff0000"},
+    }
+
+
+def test_the_wand_selects_by_the_fills_rules_and_delete_then_erases_exactly_its_pixels(tmp_path):
+    seen = _run(_tools("""
+const pic = sprite(10, 8);
+const paint1 = (c, list) => {
+  pic.ctx.fillStyle = c;
+  for (const [x, y] of list) pic.ctx.fillRect(x, y, 1, 1);
+};
+// An L of red, a red pixel touching it only at a corner, a lone red pixel far away, and
+// one pixel a step off red: in only with a tolerance.
+paint1("#ff0000", [[1, 1], [1, 2], [1, 3], [2, 3], [3, 3], [4, 4], [8, 1]]);
+paint1("#fe0000", [[0, 1]]);
+pen.tool = "wand"; pen.sampleAll = false; pen.contiguous = true; pen.eight = false;
+pen.tolerance = 0; pen.wandMode = "replace";
+const shift = (e) => Object.assign(e, { shiftKey: true }), alt = (e) => Object.assign(e, { altKey: true });
+const click = (e) => { fire("pointerdown", e); fire("pointerup", e); };
+const selected = () => GRID(10, 8, (x, y) => sel.rect && selectedIn(sel.rect, x, y)).sort();
+const out = {};
+click(over(1, 1));                                       // the layer is read first
+await T.settle();
+out.beforeRead = selected();
+click(over(1, 1));
+out.replace = selected();
+out.isMask = Boolean(sel.rect && sel.rect.mask);
+click(shift(over(8, 1)));
+out.added = selected();
+click(alt(over(1, 1)));
+out.subtracted = selected();
+click(over(1, 1)); click(shift(over(8, 1)));
+click(shift(alt(over(8, 1))));
+out.intersected = selected();
+pen.eight = true; click(over(1, 1)); out.eightWay = selected(); pen.eight = false;
+pen.tolerance = 1; click(over(1, 1)); out.tolerance1 = selected(); pen.tolerance = 0;
+pen.contiguous = false; click(over(1, 1)); out.global = selected(); pen.contiguous = true;
+click(over(1, 1));
+const wanded = selected();
+out.writesBefore = edits().length;
+key("Delete");
+await T.settle();
+out.deleteWrites = edits().length;
+out.erased = cells(0).sort();
+out.erasedColours = [...new Set(edits()[0].body.pixels.map((p) => p.color))];
+out.matches = JSON.stringify(out.erased) === JSON.stringify(wanded);
+return out;
+"""), tmp_path)
+
+    ell = ["1,1", "1,2", "1,3", "2,3", "3,3"]
+    assert seen == {
+        "beforeRead": [], "replace": ell, "isMask": True,
+        "added": [*ell, "8,1"], "subtracted": ["8,1"], "intersected": ["8,1"],
+        "eightWay": [*ell, "4,4"], "tolerance1": ["0,1", *ell],
+        "global": [*ell, "4,4", "8,1"],
+        "writesBefore": 0, "deleteWrites": 1, "erased": ell, "erasedColours": ["#00000000"],
+        "matches": True,
+    }
+
+
+def test_the_gradient_writes_only_selected_pixels_as_one_bands_colour_and_stops_at_the_cap(tmp_path):
+    seen = _run(_tools("""
+sprite(16, 16);
+pen.ink = "#000000"; pen.second = "#ffffff"; pen.steps = 3; pen.bayer = 4;
+const holes = Array.from({ length: 4 }, (_, y) => Array.from({ length: 6 }, (_, x) => (x + y) % 3 !== 0));
+sel.rect = { x: 2, y: 2, w: 6, h: 4, mask: holes };
+pen.tool = "gradient";
+fire("pointerdown", over(2, 3)); fire("pointermove", over(5, 3)); fire("pointermove", over(7, 3));
+const previewMap = drag.gradient ? [...drag.gradient.pixels.entries()].sort() : null;
+fire("pointerup", over(7, 3));
+await T.settle();
+const got = edits()[0].body.pixels;
+const want = [];
+for (let y = 0; y < 4; y++) for (let x = 0; x < 6; x++) if (holes[y][x]) want.push((x + 2) + "," + (y + 2));
+const out = {
+  edits: edits().length,
+  insideSelection: JSON.stringify(got.map((p) => p.x + "," + p.y).sort()) === JSON.stringify(want.sort()),
+  colours: [...new Set(got.map((p) => p.color))].sort(),
+  previewIsCommit: JSON.stringify(previewMap)
+    === JSON.stringify(got.map((p) => [p.x + "," + p.y, p.color]).sort()),
+  previewCount: previewMap.length,
+};
+// No selection on 200 x 200 = 40,000 pixels: refused before anything is worked out.
+sprite(200, 200);
+sel.rect = null;
+const n = edits().length;
+fire("pointerdown", over(10, 10)); fire("pointermove", over(100, 10)); fire("pointerup", over(100, 10));
+await T.settle();
+out.overCap = { edits: edits().length - n, dragOn: drag.on };
+// A selection on the large sprite is fine.
+sel.rect = { x: 0, y: 0, w: 100, h: 100 };
+fire("pointerdown", over(0, 0)); fire("pointermove", over(99, 0)); fire("pointerup", over(99, 0));
+await T.settle();
+out.selectedOnLarge = edits().length - n === 1 ? edits()[edits().length - 1].body.pixels.length : null;
+// Indexed: the bands are the nearest palette colours, so only palette colours are sent.
+sprite(8, 4);
+doc.mode = "indexed"; doc.palette = ["#00000000", "#101010ff", "#808080ff", "#f0f0f0ff", "#ff0000ff"];
+sel.rect = null; pen.steps = 5; pen.ink = "#000000"; pen.second = "#ffffff";
+const m = edits().length;
+fire("pointerdown", over(0, 0)); fire("pointermove", over(7, 0)); fire("pointerup", over(7, 0));
+await T.settle();
+out.indexed = [...new Set(edits()[m].body.pixels.map((p) => p.color))].sort();
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "edits": 1, "insideSelection": True, "colours": ["#000000", "#808080", "#ffffff"],
+        "previewIsCommit": True, "previewCount": 16,
+        "overCap": {"edits": 0, "dragOn": False}, "selectedOnLarge": 10000,
+        "indexed": ["#101010", "#808080", "#f0f0f0"],
+    }
+
+
+def test_a_reference_image_stays_in_the_page_and_a_bad_file_is_refused_before_it_is_decoded(tmp_path):
+    seen = _run(_tools("""
+sprite(16, 16);
+const decoded = [];
+let bitmapSize = { width: 32, height: 16 };
+globalThis.createImageBitmap = async (file) => {
+  decoded.push(file.name);
+  return { width: bitmapSize.width, height: bitmapSize.height,
+           close() { decoded.push("closed " + file.name); } };
+};
+// The first bytes of a PNG of w x h: the signature and the IHDR chunk.
+const png = (w, h) => {
+  const b = new Uint8Array(33);
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  b.set([w >>> 24, (w >>> 16) & 255, (w >>> 8) & 255, w & 255,
+         h >>> 24, (h >>> 16) & 255, (h >>> 8) & 255, h & 255], 16);
+  return b;
+};
+const fileOf = (name, type, bytes, size) => ({ name, type,
+  size: size === undefined ? bytes.length : size, marker: "REFERENCE-BYTES",
+  arrayBuffer: async () => bytes.buffer });
+const pick = (f) => $("reffile").onchange({ target: { files: [f], value: "C:\\fakepath\\\\" + f.name } });
+const before = T.requests.length;
+pick(fileOf("secret-reference.png", "image/png", png(32, 16)));
+await T.settle();
+const afterLoad = T.requests.length;
+const loaded = { has: Boolean(ref.bitmap), name: ref.name, scale: ref.scale };
+// Wrong type, too large, empty: refused, never decoded.
+pick(fileOf("notes.txt", "text/plain", png(4, 4)));
+pick(fileOf("huge.png", "image/png", png(4, 4), 9 * 1024 * 1024));
+pick(fileOf("empty.png", "image/png", new Uint8Array(0)));
+// A small file whose header claims a huge picture, one a pixel too wide, and one that is not
+// a picture at all: refused from the header, never decoded.
+pick(fileOf("bomb.png", "image/png", png(60000, 60000)));
+pick(fileOf("wide.png", "image/png", png(4097, 10)));
+pick(fileOf("garbage.png", "image/png", new Uint8Array(
+  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26])));
+await T.settle();
+const decodedBeforeLie = decoded.slice();
+// A header that says 10 x 10 over a picture that decodes larger: let go after decoding.
+bitmapSize = { width: 5000, height: 10 };
+pick(fileOf("liar.png", "image/png", png(10, 10)));
+await T.settle();
+const stillFirst = ref.name;
+// Drawing, the hand moving the unlocked reference, a stroke saved: nothing carries it.
+pen.tool = "hand"; ref.locked = false;
+fire("pointerdown", over(2, 2)); fire("pointermove", over(5, 4)); fire("pointerup", over(5, 4));
+const moved = { x: ref.x, y: ref.y };
+ref.locked = true;
+pen.tool = "pencil"; pen.ink = "#ff0000";
+fire("pointerdown", over(1, 1)); fire("pointerup", over(1, 1));
+await T.settle();
+const text = JSON.stringify(T.requests);
+return {
+  requestsDuringLoad: afterLoad - before, loaded, decodedBeforeLie, decoded, stillFirst, moved,
+  anyRequestCarriesIt: /secret-reference|REFERENCE-BYTES|fakepath|bomb|liar/.test(text),
+  paths: T.requests.map((r) => r.path.split("?")[0]),
+};
+"""), tmp_path)
+
+    assert seen == {
+        "requestsDuringLoad": 0, "loaded": {"has": True, "name": "secret-reference.png", "scale": 0.5},
+        # Everything refused from its header or its kind was never decoded.
+        "decodedBeforeLie": ["secret-reference.png"],
+        "decoded": ["secret-reference.png", "liar.png", "closed liar.png"],
+        "stillFirst": "secret-reference.png", "moved": {"x": 3, "y": 2},
+        "anyRequestCarriesIt": False, "paths": ["/api/edit", "/api/preview"],
+    }
+
+
+def test_guides_and_the_axis_snap_and_no_view_aid_writes_or_reads_a_layer(tmp_path):
+    seen = _run(_tools("""
+view.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+const pic = sprite(16, 16);
+const snap = () => JSON.stringify(
+  GRID(16, 16, () => true).map((k) => pic.colour(...k.split(",").map(Number))));
+const before = snap();
+const ox = 400 - 16 * ZOOM / 2, oy = 300 - 16 * ZOOM / 2;
+const at = (cx, cy) => ({ pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false,
+  preventDefault() {}, clientX: cx, clientY: cy });
+const out = {};
+// A horizontal guide out of the top ruler, let go between pixel edges: it lands on one.
+fire("pointerdown", at(ox + 40, 5)); fire("pointermove", at(ox + 40, oy + 3.3 * ZOOM));
+fire("pointerup", at(ox + 40, oy + 3.3 * ZOOM));
+out.guideY = viewOf().guides.y.slice();
+// A vertical guide out of the left ruler, then picked up by its mark and moved.
+fire("pointerdown", at(5, oy + 40)); fire("pointermove", at(ox + 9.6 * ZOOM, oy + 40));
+fire("pointerup", at(ox + 9.6 * ZOOM, oy + 40));
+out.guideX = viewOf().guides.x.slice();
+fire("pointerdown", at(ox + 10 * ZOOM, 5)); fire("pointermove", at(ox + 12 * ZOOM, oy + 50));
+fire("pointerup", at(ox + 12 * ZOOM, oy + 50));
+out.guideXMoved = viewOf().guides.x.slice();
+// Taken back onto a ruler, it is gone.
+fire("pointerdown", at(ox + 12 * ZOOM, 5)); fire("pointermove", at(ox + 12 * ZOOM, oy + 50));
+fire("pointermove", at(ox + 12 * ZOOM, 4)); fire("pointerup", at(ox + 12 * ZOOM, 4));
+out.guideXRemoved = viewOf().guides.x.slice();
+// Escape during a guide drag puts it back.
+fire("pointerdown", at(ox + 40, 5)); fire("pointermove", at(ox + 40, oy + 7 * ZOOM));
+const during = viewOf().guides.y.slice();
+key("Escape");
+out.duringDrag = during; out.afterEscape = viewOf().guides.y.slice();
+// The symmetry axis, dragged on the top ruler, snaps to a pixel centre, then to an edge.
+pen.symmetry = "lr";
+out.axisAtStart = symmetryAxes().x;
+fire("pointerdown", at(ox + 8 * ZOOM, 5)); fire("pointermove", at(ox + 5.4 * ZOOM, 5));
+fire("pointermove", at(ox + 5.4 * ZOOM, oy + 30));
+out.axisCentre = symmetryAxes().x;
+fire("pointermove", at(ox + 6.1 * ZOOM, oy + 30)); fire("pointerup", at(ox + 6.1 * ZOOM, oy + 30));
+out.axisEdge = symmetryAxes().x;
+// Escape puts a dragged axis back too.
+fire("pointerdown", at(ox + 6 * ZOOM, 5)); fire("pointermove", at(ox + 3 * ZOOM, oy + 30));
+const axisDuring = symmetryAxes().x;
+key("Escape");
+out.axisDuring = axisDuring; out.axisEscaped = symmetryAxes().x;
+// The other switches, and the pointer going over the stage.
+shifted("T"); out.tiled = cam.tiled;
+shifted("R"); out.rulersOff = cam.rulers; shifted("R");
+key("'"); out.grid = viewOf().grid.on;
+shifted("P"); out.mini = cam.mini; playMini(); await T.settle(); stopMini();
+shifted("O"); out.onionTag = cam.onionTag;
+key("`");
+snapTargets();
+for (let i = 0; i < 20; i++) {
+  fire("pointermove", at(ox + i * 7, oy + i * 5));
+  paint(view.getContext("2d"));
+}
+await T.settle();
+out.writes = edits().length;
+out.layerReads = T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+out.otherPaths = [...new Set(T.requests.map((r) => r.path.split("?")[0]))];
+out.pictureSame = before === snap();
+out.lineJobs = lineJobs.length;
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "guideY": [3], "guideX": [10], "guideXMoved": [12], "guideXRemoved": [],
+        "duringDrag": [3, 7], "afterEscape": [3],
+        "axisAtStart": 16, "axisCentre": 11, "axisEdge": 12, "axisDuring": 6, "axisEscaped": 12,
+        "tiled": "both", "rulersOff": False, "grid": True, "mini": True, "onionTag": True,
+        "writes": 0, "layerReads": 0, "otherPaths": ["/api/preview"], "pictureSame": True, "lineJobs": 0,
+    }
+
+
+def test_shift_alt_and_ctrl_change_a_shape_as_it_is_dragged_and_as_the_key_goes_down_or_up(tmp_path):
+    seen = _run(_tools("""
+sprite(16, 16);
+pen.ink = "#ff0000"; pen.size = 1; pen.symmetry = "off"; pen.dither = false;
+pen.solid = false; pen.perfect = false;
+const out = {};
+const grab = async (tool, a, b, held) => {
+  pen.tool = tool;
+  const n = edits().length;
+  drag3(a, b, held);
+  await T.settle();
+  return edits().length > n ? cells(n) : null;
+};
+out.rect = (await grab("rect", [2, 2], [6, 4])).length;
+out.rectShift = await grab("rect", [2, 2], [6, 4], { shiftKey: true });
+out.rectAlt = await grab("rect", [4, 4], [6, 5], { altKey: true });
+out.rectCtrl = (await grab("rect", [2, 2], [4, 4], { ctrlKey: true })).length;
+out.ellipseShift = await grab("ellipse", [1, 1], [7, 3], { shiftKey: true });
+out.line = await grab("line", [1, 1], [7, 2]);
+out.lineShift = await grab("line", [1, 1], [7, 2], { shiftKey: true });
+out.lineShiftDiagonal = await grab("line", [1, 1], [5, 6], { shiftKey: true });
+out.lineShiftTwoToOne = await grab("line", [1, 1], [9, 5], { shiftKey: true });
+out.lineAlt = await grab("line", [4, 4], [6, 4], { altKey: true });
+// Held down or let go while the pointer rests: the preview changes at once.
+pen.tool = "rect";
+fire("pointerdown", over(2, 2)); fire("pointermove", over(6, 4));
+const plain = drag.preview.length;
+press("Shift", { shiftKey: true });
+const withShift = drag.preview.length;
+press("Shift", { shiftKey: false });
+const letGo = drag.preview.length;
+press("Control", { ctrlKey: true });
+const withCtrl = drag.preview.length;
+fire("pointerup", over(6, 4));
+out.mid = { plain, withShift, letGo, withCtrl };
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "rect": 12,
+        # Both sides take the longer one, toward the pointer: 5 by 5, hollow.
+        "rectShift": ["2,2", "2,3", "2,4", "2,5", "2,6", "3,2", "3,6", "4,2", "4,6", "5,2", "5,6",
+                      "6,2", "6,3", "6,4", "6,5", "6,6"],
+        # Dragged from the middle: the box reaches as far the other way, 5 by 3.
+        "rectAlt": ["2,3", "2,4", "2,5", "3,3", "3,5", "4,3", "4,5", "5,3", "5,5", "6,3", "6,4", "6,5"],
+        "rectCtrl": 9,
+        "ellipseShift": ["1,3", "1,4", "1,5", "2,2", "2,6", "3,1", "3,7", "4,1", "4,7", "5,1", "5,7",
+                         "6,2", "6,6", "7,3", "7,4", "7,5"],
+        "line": ["1,1", "2,1", "3,1", "4,2", "5,2", "6,2", "7,2"],
+        "lineShift": ["1,1", "2,1", "3,1", "4,1", "5,1", "6,1", "7,1"],
+        "lineShiftDiagonal": ["1,1", "2,2", "3,3", "4,4", "5,5", "6,6"],
+        "lineShiftTwoToOne": ["1,1", "2,1", "3,2", "4,2", "5,3", "6,3", "7,4", "8,4", "9,5"],
+        "lineAlt": ["2,4", "3,4", "4,4", "5,4", "6,4"],
+        "mid": {"plain": 12, "withShift": 16, "letGo": 12, "withCtrl": 15},
+    }
+
+
+def test_symmetry_mirrors_a_pencil_stroke_about_an_edge_axis_and_about_a_centre_axis(tmp_path):
+    seen = _run(_tools("""
+sprite(8, 8);
+pen.ink = "#ff0000"; pen.size = 1; pen.dither = false; pen.perfect = false; pen.tool = "pencil";
+const out = {};
+const stroke = async (points) => {
+  const n = edits().length;
+  fire("pointerdown", over(...points[0]));
+  for (const p of points.slice(1)) fire("pointermove", over(...p));
+  fire("pointerup", over(...points[points.length - 1]));
+  await T.settle();
+  return cells(n);
+};
+pen.symmetry = "lr";
+out.axisDefault = symmetryAxes();                  // the middle: an edge between pixels 3 and 4
+out.edgeDab = await stroke([[1, 2]]);
+out.edgeStroke = await stroke([[1, 1], [2, 1]]);
+viewOf().axisX = 7;                                // through the middle of pixel 3
+out.axisCentre = symmetryAxes();
+out.centreDab = await stroke([[1, 5]]);
+out.onTheAxis = await stroke([[3, 6]]);
+pen.symmetry = "both"; viewOf().axisX = 8; viewOf().axisY = 7;
+out.both = await stroke([[1, 1]]);
+out.bothOnRow = await stroke([[1, 3]]);
+pen.symmetry = "tb";
+out.tb = await stroke([[0, 0]]);
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "axisDefault": {"x": 8, "y": None},
+        "edgeDab": ["1,2", "6,2"],
+        "edgeStroke": ["1,1", "2,1", "5,1", "6,1"],
+        "axisCentre": {"x": 7, "y": None},
+        "centreDab": ["1,5", "5,5"],
+        "onTheAxis": ["3,6"],
+        "both": ["1,1", "1,5", "6,1", "6,5"],
+        "bothOnRow": ["1,3", "6,3"],
+        "tb": ["0,0", "0,6"],
+    }
+
+
+def test_the_bracket_keys_size_the_brush_and_u_makes_it_round(tmp_path):
+    seen = _run(_tools("""
+sprite(8, 8);
+pen.ink = "#ff0000"; pen.dither = false; pen.perfect = false; pen.tool = "pencil";
+pen.size = 1; pen.shape = "square"; pen.symmetry = "off";
+const out = {};
+const dab = async (x, y) => {
+  const n = edits().length;
+  fire("pointerdown", over(x, y)); fire("pointerup", over(x, y));
+  await T.settle();
+  return cells(n);
+};
+press("]"); press("]");
+out.size = pen.size;
+press("u");
+out.shape = pen.shape;
+out.round = await dab(5, 5);
+press("u");
+out.square = (await dab(5, 2)).length;
+for (let i = 0; i < 30; i++) press("]");
+out.most = pen.size;
+for (let i = 0; i < 30; i++) press("[");
+out.least = pen.size;
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "size": 3, "shape": "round",
+        # A disc three across leaves out its box's four corners.
+        "round": ["4,5", "5,4", "5,5", "5,6", "6,5"],
+        "square": 9, "most": 16, "least": 1,
+    }
+
+
+def test_the_tiled_preview_and_the_onion_options_write_nothing_and_read_no_layer(tmp_path):
+    seen = _run(_tools("""
+view.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+const pic = sprite(8, 8);
+pic.ctx.fillStyle = "#336699"; pic.ctx.fillRect(1, 1, 3, 3);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }, { duration: 0.1 }];
+const out = { tiled: [] };
+for (let i = 0; i < 4; i++) { shifted("T"); out.tiled.push(cam.tiled); }
+$("tiled").onchange({ target: { value: "x" } });
+out.select = cam.tiled;
+$("tiled").onchange({ target: { value: "nonsense" } });
+out.refused = cam.tiled;
+$("tiled").onchange({ target: { value: "both" } });
+$("onionon").onchange({ target: { checked: true } });
+$("onionbefore").onchange({ target: { value: "2" } });
+$("onionafter").onchange({ target: { value: "1" } });
+$("onionalpha").onchange({ target: { value: "50" } });
+$("oniontint").onchange({ target: { checked: true } });
+$("oniontag").onchange({ target: { checked: true } });
+out.onion = { on: cam.onion, before: cam.before, after: cam.after, alpha: cam.onionAlpha,
+              tint: cam.tint, tag: cam.onionTag };
+const centre = (x, y) => ({ pointerId: 1, button: 0, altKey: false, shiftKey: false, preventDefault() {},
+  clientX: 400 + (x - doc.w / 2) * ZOOM + ZOOM / 2, clientY: 300 + (y - doc.h / 2) * ZOOM + ZOOM / 2 });
+for (let i = 0; i < 5; i++) { fire("pointermove", centre(i - 2, i * 3 - 4)); paint(view.getContext("2d")); }
+out.readout = $("where").textContent;
+await T.settle();
+out.writes = edits().length;
+out.layerReads = T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+out.pictureSame = pic.colour(1, 1) === "#336699ff" && pic.colour(0, 0) === "empty";
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "tiled": ["both", "x", "y", "off"], "select": "x", "refused": "off",
+        "onion": {"on": True, "before": 2, "after": 1, "alpha": 0.5, "tint": True, "tag": True},
+        "readout": seen["readout"], "writes": 0, "layerReads": 0, "pictureSame": True,
+    }
+    # Over a copy the status bar names the sprite's own pixel, and says it is a copy.
+    assert seen["readout"].endswith("(tiled copy)")
+
+
+def test_every_key_in_the_table_does_what_it_says(tmp_path):
+    seen = _run(_tools("""
+view.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+sprite(16, 16);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }, { duration: 0.1 }];
+const out = {};
+const toggled = (k, read, held) => { const a = read(); (held ? shifted : press)(k); return [a, read()]; };
+const cycled = (k, read, n, held) => {
+  const seen = [];
+  for (let i = 0; i < n; i++) { (held ? shifted : press)(k); seen.push(read()); }
+  return seen;
+};
+out.tools = {};
+for (const k of "begl" + "rcdsqwih") { press(k); out.tools[k] = pen.tool; }
+shifted("G"); out.gradient = pen.tool;
+pen.tool = "pencil";
+out.fill = toggled("f", () => pen.solid);
+out.perfect = toggled("p", () => pen.perfect);
+out.contiguous = toggled("a", () => pen.contiguous);
+out.eight = toggled("8", () => pen.eight);
+out.sampleAll = toggled("y", () => pen.sampleAll);
+out.pickLayer = toggled("k", () => pen.pickLayer);
+out.round = toggled("u", () => pen.shape);
+out.dither = cycled("t", () => pen.dither, 4);
+out.bayer = cycled("n", () => pen.bayer, 4);
+out.symmetry = cycled("m", () => pen.symmetry, 4);
+pen.tolerance = 0;
+out.tolerance = [];
+for (const k of ["}", "}", "{"]) { press(k); out.tolerance.push(pen.tolerance); }
+for (let i = 0; i < 40; i++) press("}");
+out.tolerance.push(pen.tolerance);
+for (let i = 0; i < 40; i++) press("{");
+out.tolerance.push(pen.tolerance);
+viewOf().axisX = 3; viewOf().axisY = 5;
+shifted("M");
+out.axes = [viewOf().axisX, viewOf().axisY];
+out.customGrid = toggled("'", () => viewOf().grid.on);
+out.pixelGrid = toggled("#", () => cam.grid);
+out.onion = toggled("o", () => cam.onion);
+out.check = toggled("v", () => cam.sheet);
+$("viewpanel").hidden = true;
+press("`"); out.panelOpen = !$("viewpanel").hidden;
+press("`"); out.panelShut = $("viewpanel").hidden;
+out.tiled = cycled("T", () => cam.tiled, 4, true);
+out.rulers = toggled("R", () => cam.rulers, true);
+out.onionTag = toggled("O", () => cam.onionTag, true);
+out.mini = toggled("P", () => cam.mini, true);
+out.noReference = toggled("I", () => ref.shown, true);       // nothing loaded: nothing to switch
+ref.bitmap = { width: 4, height: 4 };
+out.referenceShown = toggled("I", () => ref.shown, true);
+out.referenceLocked = toggled("K", () => ref.locked, true);
+out.referenceAbove = toggled("J", () => ref.above, true);
+cam.zoom = 8;
+press("+"); out.zoomIn = cam.zoom;
+press("-"); press("-"); out.zoomOut = cam.zoom;
+press("0"); out.fit = cam.zoom;
+out.zooms = {};
+for (const k of "123456") { press(k); out.zooms[k] = cam.zoom; }
+doc.frame = 1;
+press("."); out.next = doc.frame;
+await T.settle();
+press(","); out.previous = doc.frame;
+await T.settle();
+pen.ink = "#111111"; pen.second = "#222222";
+press("x"); out.swap = [pen.ink, pen.second];
+pen.size = 1;
+press("]"); out.larger = pen.size;
+press("["); out.smaller = pen.size;
+out.writes = edits().length;
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "tools": {"b": "pencil", "e": "eraser", "g": "fill", "l": "line", "r": "rect", "c": "ellipse",
+                  "d": "shade", "s": "select", "q": "lasso", "w": "wand", "i": "picker", "h": "hand"},
+        "gradient": "gradient",
+        "fill": [False, True], "perfect": [True, False], "contiguous": [True, False],
+        "eight": [False, True], "sampleAll": [False, True], "pickLayer": [False, True],
+        "round": ["square", "round"],
+        "dither": ["checker", "25", "75", False], "bayer": [8, 1, 2, 4],
+        "symmetry": ["lr", "tb", "both", "off"],
+        "tolerance": [8, 16, 8, 255, 0], "axes": [16, 16],
+        "customGrid": [False, True], "pixelGrid": [True, False], "onion": [False, True],
+        "check": [False, True], "panelOpen": True, "panelShut": True,
+        "tiled": ["both", "x", "y", "off"], "rulers": [True, False], "onionTag": [False, True],
+        "mini": [False, True], "noReference": [True, True],
+        "referenceShown": [True, False], "referenceLocked": [True, False], "referenceAbove": [False, True],
+        "zoomIn": 12, "zoomOut": 6, "fit": 32, "zooms": {"1": 1, "2": 2, "3": 4, "4": 8, "5": 16, "6": 32},
+        "next": 2, "previous": 1, "swap": ["#222222", "#111111"], "larger": 2, "smaller": 1,
+        "writes": 0,
+    }
+
+
+def test_escape_in_the_view_panel_only_closes_it_and_every_answered_key_is_kept_from_the_browser(
+    tmp_path,
+):
+    seen = _run(_canvas("""
+sprite(16, 16);
+sel.rect = { x: 2, y: 2, w: 4, h: 4 };
+const pressAt = (where, name, extra) => {
+  const event = Object.assign({ key: name,
+    target: { tagName: where === "viewpanel" ? "BUTTON" : "CANVAS" }, defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }, extra || {});
+  // The panel hears it first, as it bubbles up to the window.
+  if (where === "viewpanel") T.listeners("viewpanel", "keydown").forEach((fn) => fn(event));
+  T.listeners("window", "keydown").forEach((fn) => fn(event));
+  return event;
+};
+openViewPanel(true);
+const opened = !$("viewpanel").hidden;
+pressAt("viewpanel", "Escape");
+const inPanel = { panelClosed: $("viewpanel").hidden, selectionKept: Boolean(sel.rect) };
+pressAt("stage", "Escape");
+const onStage = { selectionDropped: sel.rect === null };
+const kept = {};
+for (const name of ["'", "`", "[", "]", "x", "m", "u", "t", "a", "8", "y", "n", "3", "#", "b", "w"]) {
+  kept[name] = pressAt("stage", name).defaultPrevented;
+  if (name === "`") openViewPanel(false);
+}
+const shifted = pressAt("stage", "T", { shiftKey: true }).defaultPrevented;
+const leftAlone = { j: pressAt("stage", "j").defaultPrevented,
+  F5: pressAt("stage", "F5").defaultPrevented, Tab: pressAt("stage", "Tab").defaultPrevented };
+return { opened, inPanel, onStage, kept, shifted, leftAlone };
+"""), tmp_path)
+
+    assert seen == {
+        "opened": True, "inPanel": {"panelClosed": True, "selectionKept": True},
+        "onStage": {"selectionDropped": True},
+        "kept": dict.fromkeys(["'", "`", "[", "]", "x", "m", "u", "t", "a", "8", "y", "n", "3", "#",
+                               "b", "w"], True),
+        "shifted": True, "leftAlone": {"j": False, "F5": False, "Tab": False},
+    }
+
+
+def test_a_wand_click_over_the_selection_cap_is_refused_before_any_mask_is_built(tmp_path):
+    seen = _run(_canvas("""
+// A one-pixel diagonal across a 300 x 300 sprite, joined 8-way, is 300 pixels in a box of
+// 90,000 cells, over the 65,536 a selection may span.
+const pic = sprite(300, 300);
+pic.ctx.fillStyle = "#ff0000";
+for (let i = 0; i < 300; i++) pic.ctx.fillRect(i, i, 1, 1);
+pen.tool = "wand"; pen.sampleAll = true; pen.eight = true; pen.contiguous = true; pen.tolerance = 0;
+const realFrom = Array.from;
+let rowsAsked = 0;
+Array.from = function (source, ...rest) {
+  if (source && typeof source.length === "number" && !Array.isArray(source)) {
+    rowsAsked = Math.max(rowsAsked, source.length);
+  }
+  return realFrom.call(this, source, ...rest);
+};
+const out = {};
+for (const mode of ["replace", "add"]) {
+  sel.rect = null; pen.wandMode = mode; rowsAsked = 0;
+  fire("pointerdown", over(0, 0)); fire("pointerup", over(0, 0));
+  out[mode] = { selection: sel.rect, largestMaskRows: rowsAsked };
+}
+// Under the cap it still works: a 200-pixel diagonal is a 40,000-cell box.
+const small = sprite(200, 200);
+small.ctx.fillStyle = "#ff0000";
+for (let i = 0; i < 200; i++) small.ctx.fillRect(i, i, 1, 1);
+sel.rect = null; pen.wandMode = "replace";
+fire("pointerdown", over(0, 0)); fire("pointerup", over(0, 0));
+out.underCap = sel.rect ? { w: sel.rect.w, h: sel.rect.h, mask: Boolean(sel.rect.mask) } : null;
+Array.from = realFrom;
+out.writes = edits().length;
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "replace": {"selection": None, "largestMaskRows": 0},
+        "add": {"selection": None, "largestMaskRows": 0},
+        "underCap": {"w": 200, "h": 200, "mask": True}, "writes": 0,
+    }
+
+
+def test_dragging_a_huge_shape_lists_no_more_points_than_the_limit_and_a_filled_box_is_refused(
+    tmp_path,
+):
+    seen = _run(_canvas("""
+doc.file = "a.aseprite"; doc.frame = 1; doc.w = 4000; doc.h = 4000; doc.mode = "rgb";
+doc.frames = [{ duration: 0.1 }];
+doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }];
+doc.layer = "Layer 1";
+const limit = shapeClip().limit, out = {};
+const cases = [
+  ["rect", true, {}, { x: 0, y: 0 }, { x: 3999, y: 3999 }],
+  ["ellipse", true, {}, { x: 0, y: 0 }, { x: 3999, y: 3999 }],
+  ["ellipse", false, {}, { x: 0, y: 0 }, { x: 3999, y: 3999 }],
+  ["rect", false, { shift: true, alt: true }, { x: 3990, y: 3990 }, { x: 10, y: 3000 }],
+  ["ellipse", false, {}, { x: -1e6, y: -1e6 }, { x: 1e6, y: 1e6 }],
+  ["line", false, {}, { x: -1e6, y: 5 }, { x: 1e6, y: 5 }],
+  ["line", false, { shift: true, alt: true }, { x: 2000, y: 2000 }, { x: 1e6, y: 1e6 }],
+];
+for (const [tool, solid, mods, from, to] of cases) {
+  pen.tool = tool; pen.solid = solid; pen.size = 16; pen.shape = "round"; pen.symmetry = "both";
+  const points = shapeCentres(from, to, mods, shapeClip());
+  Object.assign(drag, { on: true, pan: false, from, to, mods, colour: "#ff0000" });
+  shapePreview();
+  out[tool + (solid ? " filled " : " ") + JSON.stringify(mods) + " " + from.x] = {
+    listed: points.length <= limit + 1 ? points.length : -1,
+    over: Boolean(drag.preview.over), box: Boolean(drag.preview.box),
+  };
+  clearDrag();
+}
+pen.symmetry = "off";
+return { limit, out, writes: edits().length };
+"""), tmp_path)
+
+    assert seen["limit"] == 80000 and seen["writes"] == 0
+    got = seen["out"]
+    # No case lists more than the limit (and the one point that shows it was passed).
+    assert all(row["listed"] >= 0 for row in got.values())
+    # A filled box over the limit is refused before a single point is listed.
+    assert got["rect filled {} 0"] == {"listed": 0, "over": True, "box": True}
+    # A filled ellipse, an outlined one and a square from the centre are bounded, and say so.
+    assert got["ellipse filled {} 0"]["over"] and got["ellipse filled {} 0"]["box"]
+    assert got["ellipse {} 0"]["over"] and got['rect {"shift":true,"alt":true} 3990']["over"]
+    # A line out to a million pixels is refused whole.
+    assert got["line {} -1000000"] == {"listed": 0, "over": True, "box": True}
+
+
+def test_the_right_button_on_a_tile_layer_picks_stamps_the_empty_tile_or_does_nothing(tmp_path):
+    seen = _run(_canvas("""
+sprite(32, 16, [{ name: "tiles", isTilemap: true, tileWidth: 8, tileHeight: 8, tileCount: 3,
+                  isVisible: true, stackIndex: 1 }]);
+const c = doc.buf.ctx;           // a stamp is drawn on the stage while it is dragged
+for (const m of ["save", "restore", "translate", "scale", "rotate", "transform", "setTransform",
+                 "beginPath", "rect", "clip", "fill", "stroke"]) c[m] = c[m] || (() => {});
+T.route("/api/tiles", () => ({ status: 200, body: { text: "{}" } }));
+T.route("/api/tilemap", () => ({ status: 200, body: { text: JSON.stringify(
+  { inside: true, index: 2, flip_x: false, flip_y: false, flip_d: false }) } }));
+T.route("/api/tileset", () => ({ status: 500, body: { error: "no strip in the fake" } }));
+tiles.pick = 1;
+const right = (x, y) => Object.assign(over(x, y), { button: 2 });
+const sent = () => T.requests.filter((r) => r.path.startsWith("/api/tiles"))
+  .map((r) => r.body.cells.map((c) => c.column + "," + c.row + "=" + c.index));
+const asked = () => T.requests.filter((r) => r.path.startsWith("/api/tilemap")).length;
+const out = {};
+for (const tool of ["pencil", "eraser", "picker", "fill", "rect", "wand"]) {
+  pen.tool = tool; tiles.pick = 1;
+  const s = sent().length, a = asked();
+  fire("pointerdown", right(9, 1)); fire("pointerup", right(9, 1));
+  await T.settle();
+  out[tool] = { stamps: sent().slice(s), picks: asked() - a, pick: tiles.pick };
+}
+pen.tool = "pencil"; tiles.pick = 1;
+const s = sent().length;
+fire("pointerdown", over(17, 1)); fire("pointerup", over(17, 1));
+await T.settle();
+out.leftPencil = sent().slice(s);
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "pencil": {"stamps": [["1,0=0"]], "picks": 0, "pick": 1},
+        "eraser": {"stamps": [["1,0=0"]], "picks": 0, "pick": 1},
+        "picker": {"stamps": [], "picks": 1, "pick": 1},
+        "fill": {"stamps": [], "picks": 0, "pick": 1},
+        "rect": {"stamps": [], "picks": 0, "pick": 1},
+        "wand": {"stamps": [], "picks": 0, "pick": 1},
+        "leftPencil": [["2,0=1"]],
+    }
+
+
+def test_the_small_preview_is_drawn_again_only_when_the_picture_changes(tmp_path):
+    seen = _run(_canvas("""
+sprite(16, 16);
+let drawn = 0;
+const mc = $("minicanvas");
+mc.getContext = () => ({ clearRect() {}, drawImage() { drawn += 1; }, set imageSmoothingEnabled(v) {} });
+mc.width = 0; mc.height = 0;
+setMini(true);
+const ctx = new Proxy({}, {
+  get: (t, k) => (k in t ? t[k] : k === "measureText" ? () => ({ width: 10 }) : () => {}),
+  set: (t, k, v) => { t[k] = v; return true; } });
+paint(ctx);
+const first = drawn;
+pen.tool = "pencil"; pen.ink = "#ff0000"; pen.perfect = false; pen.size = 1;
+pen.symmetry = "off"; pen.dither = false;
+for (let i = 0; i < 20; i++) { fire("pointermove", over(i % 16, 3)); paint(ctx); }
+const afterMoves = drawn;
+fire("pointerdown", over(1, 1)); paint(ctx); fire("pointermove", over(4, 1)); paint(ctx);
+const duringStroke = drawn;
+paint(ctx); paint(ctx);
+const repaintsWithoutChange = drawn;
+fire("pointerup", over(4, 1));
+await T.settle();
+setMini(false);
+return { first, movesAdded: afterMoves - first, strokeAdded: duringStroke - afterMoves,
+         idleRepaintsAdded: repaintsWithoutChange - duringStroke };
+"""), tmp_path)
+
+    assert seen == {"first": 1, "movesAdded": 0, "strokeAdded": 2, "idleRepaintsAdded": 0}
+
+
+def test_a_stroke_makes_one_preview_fetch_and_no_separate_picture_load(tmp_path):
+    seen = _run(_canvas("""
+sprite(8, 8);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+pen.tool = "pencil"; pen.ink = "#ff0000"; pen.perfect = false; pen.size = 1;
+pen.symmetry = "off"; pen.dither = false;
+const realFetch = globalThis.fetch;
+globalThis.fetch = (path, options) => realFetch(path, options).then((reply) =>
+  Object.assign(reply, { blob: async () => ({ png: path }) }));
+const made = [], revoked = [];
+globalThis.URL = { createObjectURL: (blob) => { made.push(blob.png); return "blob:" + made.length; },
+                   revokeObjectURL: (url) => revoked.push(url) };
+globalThis.createImageBitmap = async () => ({ width: 8, height: 8, close() {} });
+T.route("/api/preview", () => ({ status: 200, body: {} }));
+// A picture the browser loads when its src is set to a preview URL counts as a request too.
+const loads = [];
+const thumb = (frame) => {
+  const img = { srcs: [], addEventListener(type, fn) { this.on = this.on || {}; this.on[type] = fn; } };
+  Object.defineProperty(img, "src", {
+    get() { return this.srcs[this.srcs.length - 1] || ""; },
+    set(v) { this.srcs.push(v); if (String(v).startsWith("/api/preview")) loads.push(v); } });
+  return { dataset: { frame: String(frame) }, firstElementChild: img };
+};
+const cells = [thumb(1), thumb(2)];
+$("frames").children = cells;
+const previews = () => T.requests.filter((r) => r.path.startsWith("/api/preview"));
+const before = previews().length, loadsBefore = loads.length;
+fire("pointerdown", over(1, 1)); fire("pointermove", over(3, 1)); fire("pointerup", over(3, 1));
+await T.settle();
+const onStage = { edits: edits().length, previewReads: previews().length - before,
+                  pictureLoads: loads.length - loadsBefore, thumb: cells[0].firstElementChild.src,
+                  madeFrom: made.slice() };
+cells[0].firstElementChild.on.load();
+onStage.revokedOnLoad = revoked.slice();
+// Frame 2 written while frame 1 is shown: the strip asks for frame 2's picture; the stage
+// reads nothing.
+const p2 = previews().length, l2 = loads.length;
+lineWrite({ file: doc.file, frame: 2, layer: doc.layer }, () => ({ pixels: new Map([["0,0", "#00ff00"]]) }));
+await T.settle();
+const otherFrame = { previewReads: previews().length - p2, pictureLoads: loads.length - l2,
+                     thumb: cells[1].firstElementChild.src.split("?")[0] };
+return { onStage, otherFrame };
+"""), tmp_path)
+
+    assert seen == {
+        "onStage": {"edits": 1, "previewReads": 1, "pictureLoads": 0, "thumb": "blob:1",
+                    "revokedOnLoad": ["blob:1"],
+                    "madeFrom": ["/api/preview?file=a.aseprite&frame=1&scale=1&v=1&s="]},
+        "otherFrame": {"previewReads": 0, "pictureLoads": 1, "thumb": "/api/preview"},
+    }
+
+
+def test_a_frame_strip_picture_goes_only_to_its_own_files_strip_and_its_object_url_is_never_leaked(
+    tmp_path,
+):
+    seen = _run(_canvas("""
+sprite(8, 8);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+const made = [], revoked = [];
+globalThis.URL = { createObjectURL: (blob) => { made.push(blob.png); return "blob:" + made.length; },
+                   revokeObjectURL: (url) => revoked.push(url) };
+globalThis.createImageBitmap = async () => ({ width: 8, height: 8, close() {} });
+const realFetch = globalThis.fetch;
+globalThis.fetch = (path, options) => realFetch(path, options).then((reply) =>
+  Object.assign(reply, { blob: async () => ({ png: String(path).split("&v=")[0] }) }));
+const gates = [];
+let failNext = false;
+T.route("/api/preview", () => {
+  const gate = T.deferred(), fail = failNext;
+  gates.push(gate);
+  return gate.promise.then(() => (fail
+    ? { status: 500, body: { error: "The frame could not be read." } } : { status: 200, body: {} }));
+});
+const strip = (file) => [1, 2].map((frame) => {
+  const img = { file, srcs: [], on: {},
+    addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); } };
+  Object.defineProperty(img, "src", {
+    get() { return this.srcs[this.srcs.length - 1] || ""; }, set(v) { this.srcs.push(v); } });
+  return { dataset: { frame: String(frame) }, classList: { toggle() {} }, setAttribute() {},
+           firstElementChild: img };
+});
+const out = {};
+
+// other: the read-back of a.aseprite answers after b.aseprite was opened and its strip built.
+let cells = strip("a.aseprite");
+$("frames").children = cells;
+doc.file = "a.aseprite"; doc.frame = 1;
+doc.thumbFor = thumbKey(doc.file, 1, doc.version);
+let reading = showFrame(1);
+await T.settle();
+const bCells = strip("b.aseprite");
+doc.loading += 1; doc.file = "b.aseprite"; doc.version += 1;       // as open() does
+$("frames").children = bCells;
+gates.shift().go(); await T.settle(); await reading;
+out.other = { bFrame1: bCells[0].firstElementChild.srcs.slice(),
+              aFrame1: cells[0].firstElementChild.srcs.slice(), made: made.length };
+
+// rebuilt: the picture has its object URL, and the strip is built again before it loads.
+doc.file = "a.aseprite"; doc.version += 1;
+cells = strip("a.aseprite");
+$("frames").children = cells;
+doc.thumbFor = thumbKey(doc.file, 1, doc.version);
+reading = showFrame(1);
+await T.settle(); gates.shift().go(); await T.settle(); await reading;
+const given = cells[0].firstElementChild.src;
+const before = revoked.length;
+showReel();
+out.rebuilt = { given, revokedOnRebuild: revoked.slice(before) };
+for (const g of gates.splice(0)) g.go();
+await T.settle();
+
+// failed: the read-back fails, and the strip asks for its own picture.
+cells = strip("a.aseprite");
+$("frames").children = cells;
+doc.version += 1;
+doc.thumbFor = thumbKey(doc.file, 1, doc.version);
+failNext = true;
+reading = showFrame(1);
+await T.settle(); gates.shift().go(); await T.settle(); await reading;
+failNext = false;
+out.failed = { frame1: cells[0].firstElementChild.srcs.map((s) => s.split("?")[0]) };
+
+// replaced: a picture given an object URL is pointed elsewhere before it loads.
+const img = cells[1].firstElementChild, n0 = revoked.length;
+setThumb(img, "blob:x", "blob:x");
+setThumb(img, "/api/preview?frame=2", null);
+out.replaced = { revoked: revoked.slice(n0), loadAfter: (img.on.load || []).length };
+for (const fn of img.on.load || []) fn();
+out.replaced.afterLoad = revoked.slice(n0);
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "other": {"bFrame1": [], "aFrame1": [], "made": 0},
+        "rebuilt": {"given": "blob:1", "revokedOnRebuild": ["blob:1"]},
+        "failed": {"frame1": ["/api/preview"]},
+        "replaced": {"revoked": ["blob:x"], "loadAfter": 1, "afterLoad": ["blob:x"]},
+    }
+
+
+def test_a_mirrored_stroke_or_shape_with_the_pointer_off_the_canvas_puts_its_other_half_on_it(tmp_path):
+    seen = _run(_tools("""
+sprite(16, 16);
+pen.ink = "#ff0000"; pen.size = 1; pen.dither = false; pen.perfect = false; pen.symmetry = "lr";
+viewOf().axisX = 20;                         // the axis runs through x = 10, off the middle
+const out = {};
+const grab = async (f) => {
+  const a = edits().length;
+  f();
+  await T.settle();
+  return edits().length > a ? cells(a) : null;
+};
+pen.tool = "pencil";
+out.dab = await grab(() => { fire("pointerdown", over(18, 5)); fire("pointerup", over(18, 5)); });
+out.stroke = await grab(() => {
+  fire("pointerdown", over(18, 7)); fire("pointermove", over(16, 7)); fire("pointerup", over(16, 7)); });
+out.crossing = await grab(() => {
+  fire("pointerdown", over(14, 8)); fire("pointermove", over(18, 8)); fire("pointerup", over(18, 8)); });
+pen.tool = "rect"; pen.solid = false;
+out.rect = await grab(() => drag3([17, 2], [19, 4]));
+out.filled = await grab(() => drag3([17, 10], [19, 11], { ctrlKey: true }));
+return out;
+"""), tmp_path)
+
+    assert seen == {
+        "dab": ["1,5"],
+        "stroke": ["1,7", "2,7", "3,7"],
+        "crossing": ["1,8", "14,8", "15,8", "2,8", "3,8", "4,8", "5,8"],
+        "rect": ["0,2", "0,3", "0,4", "1,2", "1,4", "2,2", "2,3", "2,4"],
+        "filled": ["0,10", "0,11", "1,10", "1,11", "2,10", "2,11"],
+    }
+
+
+def test_a_filled_shape_or_gradient_over_a_big_sprite_writes_only_what_the_selection_holds(tmp_path):
+    seen = _run(_tools("""
+// Over 262,144 cells, the most a drag inside a selection may list: the whole box would be
+// refused, so only the selection's own part can be what is counted.
+sprite(600, 600);
+pen.ink = "#ff0000"; pen.second = "#0000ff"; pen.size = 1; pen.dither = false;
+pen.symmetry = "off"; pen.solid = false; pen.steps = 3; pen.bayer = 4;
+sel.rect = { x: 290, y: 290, w: 10, h: 10 };
+const out = {};
+const done = async () => { for (let i = 0; i < 4; i++) await T.settle(); };
+pen.tool = "rect"; drag3([0, 0], [599, 599], { ctrlKey: true }); await done();
+out.rect = edits().length ? written(0).length : 0;
+pen.tool = "ellipse"; drag3([0, 0], [599, 599], { ctrlKey: true }); await done();
+out.ellipse = edits().length > 1 ? written(1).length : 0;
+pen.tool = "gradient"; drag3([0, 0], [599, 599]); await done();
+out.gradient = edits().length > 2 ? written(2).length : 0;
+out.inside = edits().every((e) => e.body.pixels.every(
+  (p) => p.x >= 290 && p.x < 300 && p.y >= 290 && p.y < 300));
+return out;
+"""), tmp_path)
+
+    assert seen == {"rect": 100, "ellipse": 100, "gradient": 100, "inside": True}
+
+
+def test_after_pause_the_small_preview_shows_the_stage_and_a_late_tick_draws_nothing(tmp_path):
+    seen = _run(_canvas("""
+sprite(4, 4);
+const drawn = [];
+$("minicanvas").getContext = () => ({ clearRect() {},
+  drawImage(p) { drawn.push(p.tag || "stage"); }, set imageSmoothingEnabled(v) {} });
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }, { duration: 0.1 }];
+cam.mini = true;
+doc.buf.tag = "stage-frame-1";
+const reads = [];
+frameBitmap = (f) => new Promise((resolve) =>
+  reads.push({ f, go: () => resolve({ tag: "played-frame-" + f }) }));
+const out = {};
+paintMini();
+out.first = drawn.slice();
+
+// Play, one tick lands, Pause: the stage's frame is drawn again.
+playMini();
+T.fire(T.pending().findIndex((t) => t.ms === 0)); await T.settle();   // its read is held open
+reads.shift().go(); await T.settle();
+stopMini();
+paintMini();
+out.afterPause = drawn.slice();
+
+// Play, a tick asks for its frame, Pause, then the read lands: it draws nothing.
+const before = drawn.length;
+playMini();
+T.fire(T.pending().findIndex((t) => t.ms === 0)); await T.settle();
+stopMini();
+paintMini();
+const afterStop = drawn.slice(before);
+reads.shift().go(); await T.settle();
+out.lateTick = { afterStop, afterLanding: drawn.slice(before), timers: T.pending().length };
+
+// A tick from an older Play, whose read lands after a newer Play began, draws nothing.
+const mark = drawn.length;
+playMini();
+T.fire(T.pending().findIndex((t) => t.ms === 0)); await T.settle();
+const older = reads.shift();
+stopMini();
+playMini();
+older.go(); await T.settle();
+out.olderPlay = drawn.slice(mark);
+stopMini();
+
+// The main stage: a tick's read lands after Pause. The frame it was reading becomes the
+// frame on the stage, its number and its picture together, and no further tick is set.
+doc.frame = 1;
+play();
+T.fire(T.pending().findIndex((t) => t.ms >= 20)); await T.settle();
+play();                                     // Pause, while frame 2 is being read
+const frameWhilePaused = doc.frame;
+reads.shift().go(); await T.settle();
+out.stage = { frameWhilePaused, frame: doc.frame, shown: doc.shown && doc.shown.frame,
+              playing: Boolean(doc.playing) };
+return out;
+"""), tmp_path)
+
+    assert seen["first"] == ["stage-frame-1"]
+    assert seen["afterPause"] == ["stage-frame-1", "played-frame-2", "stage-frame-1"]
+    assert seen["lateTick"] == {"afterStop": ["stage-frame-1"], "afterLanding": ["stage-frame-1"],
+                                "timers": 0}
+    assert seen["olderPlay"] == []
+    assert seen["stage"] == {"frameWhilePaused": 2, "frame": 2, "shown": 2, "playing": False}
+
+
+def test_a_read_back_answered_after_the_version_moved_points_the_strip_at_its_current_picture(tmp_path):
+    seen = _run(_canvas("""
+sprite(8, 8);
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
+const made = [];
+globalThis.URL = { createObjectURL: (blob) => { made.push(blob.png); return "blob:" + made.length; },
+                   revokeObjectURL() {} };
+globalThis.createImageBitmap = async () => ({ width: 8, height: 8, close() {} });
+const realFetch = globalThis.fetch;
+globalThis.fetch = (path, options) => realFetch(path, options).then((reply) =>
+  Object.assign(reply, { blob: async () => ({ png: String(path).split("&v=")[0] }) }));
+const gates = [];
+T.route("/api/preview", () => {
+  const gate = T.deferred();
+  gates.push(gate);
+  return gate.promise.then(() => ({ status: 200, body: {} }));
+});
+const strip = (file) => [1, 2].map((frame) => {
+  const img = { file, srcs: [], on: {},
+    addEventListener(type, fn) { (this.on[type] = this.on[type] || []).push(fn); } };
+  Object.defineProperty(img, "src", {
+    get() { return this.srcs[this.srcs.length - 1] || ""; }, set(v) { this.srcs.push(v); } });
+  return { dataset: { frame: String(frame) }, classList: { toggle() {} }, setAttribute() {},
+           firstElementChild: img };
+});
+// A stroke on frame 1 is read back; before the read answers, a write to frame 2 of the same
+// file bumps the version. The read is already old, so frame 1's strip picture is asked for as
+// the file is now, not left at its picture from before the stroke.
+const cells = strip("a.aseprite");
+$("frames").children = cells;
+doc.file = "a.aseprite"; doc.frame = 1;
+cells[0].firstElementChild.src = "before-stroke";
+const version = doc.version;
+doc.thumbFor = thumbKey(doc.file, 1, version);
+const reading = showFrame(1);
+await T.settle();
+doc.version += 1;                                  // the frame 2 write's completion
+thumbAfterWrite({ file: "a.aseprite", frame: 2 });
+gates.shift().go(); await T.settle(); await reading;
+for (const g of gates.splice(0)) g.go();
+await T.settle();
+return { frame1: cells[0].firstElementChild.src.split("&s=")[0],
+         frame2: cells[1].firstElementChild.src.split("&s=")[0],
+         objectUrls: made.length, versions: [version, doc.version] };
+"""), tmp_path)
+
+    assert seen == {
+        "frame1": "/api/preview?file=a.aseprite&frame=1&scale=1&v=1",
+        "frame2": "/api/preview?file=a.aseprite&frame=2&scale=1&v=1",
+        "objectUrls": 0, "versions": [0, 1],
+    }
+
+
+def test_the_work_a_pointer_move_does_is_bounded_whatever_the_selection_brush_and_axes(tmp_path):
+    seen = _run(_canvas("""
+// A wand-sized selection (a 256 x 256 box holding two pixels) on a 4000 x 4000 sprite, a
+// round brush 16 across, symmetry both ways about x = 1300 and y = 1300, and a filled
+// rectangle and ellipse dragged over the selection and its mirror images.
+doc.file = "a.aseprite"; doc.frame = 1; doc.w = 4000; doc.h = 4000; doc.mode = "rgb";
+doc.frames = [{ duration: 0.1 }];
+doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }];
+doc.layer = "Layer 1";
+const mask = Array.from({ length: 256 }, () => new Array(256).fill(false));
+mask[0][0] = true; mask[255][255] = true;
+sel.rect = { x: 1000, y: 1000, w: 256, h: 256, mask };
+pen.size = 16; pen.shape = "round"; pen.symmetry = "both"; pen.dither = false;
+const v = viewOf(); v.axisX = 2600; v.axisY = 2600;
+const out = { axes: symmetryAxes(), most: 8 * 65536 };
+for (const tool of ["rect", "ellipse"]) for (const to of [{ x: 1300, y: 1300 }, { x: 1700, y: 1700 }]) {
+  pen.tool = tool; pen.solid = true;
+  const from = { x: 900, y: 900 };
+  Object.assign(drag, { on: true, pan: false, from, to, mods: {}, colour: "#ff0000" });
+  shapePreview();
+  const centres = shapeCentres(from, to, {}, shapeClip());
+  out[tool + " to " + to.x] = { listed: centres.length, withinBudget: centres.length <= 8 * 65536,
+    over: Boolean(drag.preview.over), shown: drag.preview.map((p) => p.join(",")).sort() };
+  clearDrag();
+}
+return out;
+"""), tmp_path)
+
+    assert seen["axes"] == {"x": 2600, "y": 2600}
+    for name, shown in [("rect to 1300", ["1000,1000", "1255,1255"]),
+                        ("rect to 1700", ["1000,1000", "1255,1255"]),
+                        ("ellipse to 1300", ["1000,1000"]), ("ellipse to 1700", ["1255,1255"])]:
+        assert seen[name]["withinBudget"] and not seen[name]["over"], name
+        assert seen[name]["shown"] == shown, name
+
+
+def test_the_row_path_and_the_stamp_path_give_the_same_stroke(tmp_path, monkeypatch):
+    scenario = _tools("""
+sprite(200, 200);
+pen.ink = "#ff0000"; pen.dither = false; pen.perfect = false;
+const mask = Array.from({ length: 60 }, (_, y) =>
+  Array.from({ length: 60 }, (_, x) => (x * 7 + y * 3) % 5 !== 0));
+sel.rect = { x: 40, y: 50, w: 60, h: 60, mask };
+pen.symmetry = "both"; viewOf().axisX = 261; viewOf().axisY = 207;     // off the middle, through pixels
+const sets = [];
+const grab = async (f) => {
+  const a = edits().length;
+  f();
+  for (let i = 0; i < 4; i++) await T.settle();
+  sets.push(edits().length > a ? cells(a).sort() : null);
+};
+pen.size = 5; pen.shape = "round"; pen.tool = "pencil";
+await grab(() => { fire("pointerdown", over(45, 55)); fire("pointermove", over(90, 100));
+                   fire("pointermove", over(60, 70)); fire("pointerup", over(60, 70)); });
+pen.size = 16; pen.shape = "square"; pen.tool = "rect"; pen.solid = true;
+await grab(() => drag3([30, 40], [150, 150]));
+pen.size = 7; pen.shape = "round"; pen.tool = "ellipse"; pen.solid = false;
+await grab(() => drag3([20, 30], [160, 170]));
+pen.dither = "checker"; pen.size = 3; pen.tool = "line";
+await grab(() => drag3([30, 60], [140, 120]));
+return sets;
+""")
+    page = pathlib.Path(os.environ.get("STUDIO_JS_UNDER_TEST") or _PAGE)
+    source = page.read_text(encoding="utf-8")
+    assert source.count("const STAMP_WORK = 2000000;") == 1
+    rows = tmp_path / "rows.js"
+    rows.write_text(source.replace("const STAMP_WORK = 2000000;", "const STAMP_WORK = 0;"),
+                    encoding="utf-8")
+    stamps = _run(scenario, tmp_path)
+    monkeypatch.setenv("STUDIO_JS_UNDER_TEST", str(rows))
+    by_rows = _run(scenario, tmp_path)
+
+    assert all(stamps), "every drag put something down"
+    assert by_rows == stamps
+
+
+def test_a_filled_shape_inside_a_selection_is_not_refused_for_a_box_over_the_no_selection_limit(
+    tmp_path,
+):
+    seen = _run(_tools("""
+sprite(1000, 1000);
+const mask = Array.from({ length: 256 }, () => new Array(256).fill(false));
+mask[0][0] = true; mask[255][255] = true;
+sel.rect = { x: 100, y: 100, w: 256, h: 256, mask };
+pen.ink = "#ff0000"; pen.size = 16; pen.shape = "round"; pen.symmetry = "lr"; pen.dither = false;
+pen.solid = true; viewOf().axisX = 1000;          // the mirror image of the selection is on the canvas
+pen.tool = "rect";
+const out = {};
+fire("pointerdown", over(0, 0)); fire("pointermove", over(999, 999));
+out.over = Boolean(drag.preview.over);
+out.shown = drag.preview.map((p) => p.join(",")).sort();
+out.listed = shapeCentres({ x: 0, y: 0 }, { x: 999, y: 999 }, {}, shapeClip()).length;
+fire("pointerup", over(999, 999));
+for (let i = 0; i < 4; i++) await T.settle();
+out.written = edits().length ? written(0) : null;
+return out;
+"""), tmp_path)
+
+    # Two mirrored copies of the selection's reach are listed: over the 80,000 a drag with no
+    # selection may list, and under the eight selections' worth one inside a selection may.
+    assert 80000 < seen["listed"] <= 8 * 65536
+    assert seen["over"] is False
+    assert seen["shown"] == ["100,100", "355,355"]
+    assert seen["written"] == ["100,100=#ff0000", "355,355=#ff0000"]

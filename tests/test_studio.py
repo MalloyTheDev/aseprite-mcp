@@ -2685,8 +2685,14 @@ console.log(JSON.stringify(grids));
 """
 
 
+# What the ellipse needs from the page: a row's span, the one-pixel test the round brush
+# uses, a shape's row, and the marked list a bounded generator returns.
+_ELLIPSE = ("overList", "ellipseSpan", "ellipseInside", "shapeSpan")
+
+
 def test_the_ellipse_tool_draws_what_aseprite_draws_in_a_box_up_to_four_pixels():
-    drawn = _node(_page_functions("ellipseInside", "boxOf", "line", "shape") + _ELLIPSE_GRIDS)
+    drawn = _node(_page_functions(
+        *_ELLIPSE, "boxOf", "line", "lineWalk", "clipRuns", "shape") + _ELLIPSE_GRIDS)
 
     for solid, grids in _ASEPRITE_ELLIPSES.items():
         for entry in grids.split():
@@ -2719,7 +2725,8 @@ console.log(JSON.stringify({
 
 
 # The page's pure selection functions, with what they read from the page stubbed.
-_SELECTION_FUNCTIONS = ("line", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
+_SELECTION_FUNCTIONS = (
+    "line", "lineWalk", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
                         "turnedRows", "turnedBox", "scaledRows", "angleOf", "angleFrame", "angleBox",
                         "angleRows", "pixelIds", "scale2x", "reshape", "changed", "placed", "fitsCanvas")
 
@@ -5088,9 +5095,12 @@ def test_on_a_tilemap_layer_the_page_places_tiles_and_never_pixels():
     assert "queued(" in sending and "tileCells(" in sending
     assert "sendTiles(" in _page_functions("endStroke")
     assert "call(" not in _page_functions("addTileCell") + _page_functions("tileDown")
-    assert 'if (event.button === 0 && (pen.tool === "picker" || event.altKey)) { pickTile' in (
-        _page_functions("tileDown"))
-    assert "event.button === 2" in _page_functions("tileDown"), "the right button erases"
+    down_js = _page_functions("tileDown")
+    picks = 'if (pen.tool === "picker" || (event.button === 0 && event.altKey)) { pickTile'
+    assert picks in down_js, "the picker picks with either button"
+    assert "event.button === 2" in down_js, "the right button stamps the empty tile"
+    stamp_only = down_js.index('["pencil", "eraser"].includes(pen.tool)') < down_js.index("const erase")
+    assert stamp_only, "with the stamp or the eraser only"
     # The pixel tools say why they are off, and a selection is not rewritten as pixels.
     assert "TILE_REASON" in _page_functions("showTileMode") and "TILE_REASON" in _page_functions("setTool")
     for name in ("eraseSelection", "pasteSelection", "changeSelection"):
@@ -5150,8 +5160,14 @@ _CANVAS_HEAD = "const clamp = (value, low, high) => Math.min(high, Math.max(low,
 
 
 def _canvas_js(names, body):
-    """Run `body` after the page's own functions `names`; it returns a value as JSON."""
-    return _node(_CANVAS_HEAD + _page_functions(*names)
+    """Run `body` after the page's own functions `names`; it returns a value as JSON.
+    pixelSet comes with the path it takes for many stamps and the page's threshold for it,
+    which a body can set lower (`globalThis.STAMP_WORK = 0`) to take that path every time."""
+    names, head = list(names), _CANVAS_HEAD
+    if "pixelSet" in names and "pixelRuns" not in names:
+        names.append("pixelRuns")
+        head += _page_const("STAMP_WORK")
+    return _node(head + _page_functions(*names)
                  + "\nconsole.log(JSON.stringify((() => {" + body + "})()));")
 
 
@@ -5298,7 +5314,8 @@ return { small: small.length, huge: huge.length, inside: huge.every((x) => x >= 
     assert counts["tiles"] == [64, 128, 192]
 
 
-_BRUSH = ["selectedIn", "pixelSet", "perfectPath", "floodArea", "line", "boxOf", "ellipseInside", "shape"]
+_BRUSH = ["selectedIn", "brushOffsets", "mirrorCopies", "ditherKeeps", "pixelSet", "perfectPath", "floodArea",
+          "line", "lineWalk", "clipRuns", "boxOf", *_ELLIPSE, "shape"]
 
 
 def test_one_pixel_set_gives_what_the_old_dab_put_down_for_size_mirror_dither_and_selection():
@@ -5597,3 +5614,828 @@ def test_the_stage_handles_every_pointer_and_never_blanks():
     assert "createPattern" in _page_functions("checker")
     assert not re.search(r"for \(let y = 0; y \* tile", painting), "no square-by-square checker"
     assert "closeRetired();" in showing and "bitmap.close()" in _page_functions("closeRetired")
+
+
+# ---- drawing tools and view aids (canvas round, part 2) -----------------------------------
+
+_DISC = ["ellipseSpan", "ellipseInside", "brushOffsets"]
+
+
+def test_a_round_brush_is_a_symmetric_disc_with_no_stray_corner_at_every_size():
+    discs = _canvas_js(_DISC, """
+const out = {};
+for (let n = 1; n <= 16; n++) {
+  const half = Math.floor((n - 1) / 2), grid = Array.from({ length: n }, () => new Array(n).fill("."));
+  for (const [dx, dy] of brushOffsets(n, true)) grid[dy + half][dx + half] = "#";
+  out[n] = { rows: grid.map((row) => row.join("")), square: brushOffsets(n, false).length };
+}
+return out;""")
+
+    assert discs["1"]["rows"] == ["#"] and discs["2"]["rows"] == ["##", "##"]
+    assert discs["3"]["rows"] == [".#.", "###", ".#."]
+    assert discs["4"]["rows"] == [".##.", "####", "####", ".##."]
+    assert discs["5"]["rows"] == [".###.", "#####", "#####", "#####", ".###."]
+    for n in range(1, 17):
+        rows = discs[str(n)]["rows"]
+        assert discs[str(n)]["square"] == n * n
+        assert rows == [row[::-1] for row in rows] == rows[::-1], f"{n} is symmetric both ways"
+        columns = ["".join(column) for column in zip(*rows, strict=True)]
+        assert columns == rows, f"{n} is round"
+        if n >= 3:
+            assert rows[0][0] == rows[0][-1] == rows[-1][0] == rows[-1][-1] == ".", f"{n} has no corner"
+        for row in rows:                      # each row one run, never widening toward the edge
+            assert "#." not in row.strip(".") and row.count("#") >= 1
+        widths = [row.count("#") for row in rows]
+        middle = (n - 1) // 2
+        assert widths[:middle + 1] == sorted(widths[:middle + 1]), f"{n} grows to the middle"
+        if n >= 5:
+            assert widths[0] >= 3, f"{n} has no lone pixel at its top"
+
+
+def test_the_round_brush_stamps_its_disc_through_pixel_set():
+    got = _canvas_js(_BRUSH, """
+const dab = (shape, size) => pixelSet([[8, 8]], { size, shape, w: 20, h: 20 })
+  .map(([x, y]) => x + "," + y).sort();
+return { round3: dab("round", 3), square3: dab("square", 3).length, round16: dab("round", 16).length };""")
+
+    assert got["round3"] == sorted(["8,7", "7,8", "8,8", "9,8", "8,9"])
+    assert got["square3"] == 9 and 150 < got["round16"] < 256
+
+
+_SHAPES = ["line", "lineWalk", "clippedLine", "clipRuns", "clippedArea", "clipFor",
+           "constrainedStep", "constrainedLine", "shapeCorners", "boxOf", *_ELLIPSE, "shape",
+           "shapeCentres", "shapeBox"]
+
+
+def _page_const(name: str) -> str:
+    """A top-level constant of the page, set on globalThis so extracted functions see it."""
+    import re
+
+    found = re.search(rf"^const {name} = .*?;$", web.page().decode(), re.M)
+    assert found, name
+    return "globalThis." + found.group(0)[len("const "):] + "\n"
+
+
+def test_shift_holds_a_line_to_flat_steep_diagonal_and_the_two_to_one_slopes():
+    lines = _canvas_js(_SHAPES, _page_const("SLOPES") + """
+const from = { x: 20, y: 20 };
+const run = (to) => constrainedLine(from, to);
+return {
+  flat: run({ x: 30, y: 21 }), steep: run({ x: 19, y: 9 }), diagonal: run({ x: 25, y: 26 }),
+  twoToOne: run({ x: 29, y: 24 }), oneToTwo: run({ x: 16, y: 11 }), back: run({ x: 11, y: 16 }),
+};""")
+
+    assert lines["flat"] == [[20 + i, 20] for i in range(11)]
+    assert lines["steep"] == [[20, 20 - i] for i in range(12)]
+    assert lines["diagonal"] == [[20 + i, 20 + i] for i in range(7)]
+    # 2:1: one pixel down for exactly every two across, in even runs from the first pixel.
+    assert lines["twoToOne"] == [[20 + i, 20 + i // 2] for i in range(10)]
+    assert lines["oneToTwo"] == [[20 - i // 2, 20 - i] for i in range(10)]
+    assert lines["back"] == [[20 - i, 20 - i // 2] for i in range(10)]
+    for points in (lines["twoToOne"], lines["back"]):
+        runs = {}
+        for _, y in points:
+            runs[y] = runs.get(y, 0) + 1
+        assert set(runs.values()) == {2}
+
+
+def test_shift_makes_a_square_or_circle_alt_draws_from_the_centre_and_ctrl_fills():
+    got = _canvas_js(_SHAPES, _page_const("SLOPES") + """
+globalThis.pen = { tool: "rect", solid: false };
+const box = (pts) => { const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; };
+const out = {};
+out.square = box(shapeCentres({ x: 5, y: 5 }, { x: 12, y: 8 }, { shift: true }));
+out.squareUp = box(shapeCentres({ x: 5, y: 5 }, { x: 2, y: -4 }, { shift: true }));
+out.centred = box(shapeCentres({ x: 10, y: 10 }, { x: 13, y: 12 }, { alt: true }));
+out.outline = shapeCentres({ x: 0, y: 0 }, { x: 4, y: 4 }, {}).length;
+out.filled = shapeCentres({ x: 0, y: 0 }, { x: 4, y: 4 }, { ctrl: true }).length;
+pen.tool = "ellipse";
+out.circle = box(shapeCentres({ x: 5, y: 5 }, { x: 9, y: 7 }, { shift: true }));
+pen.tool = "line";
+out.lineCentred = shapeCentres({ x: 10, y: 10 }, { x: 14, y: 10 }, { alt: true })
+  .map(([x]) => x).sort((a, b) => a - b);
+return out;""")
+
+    assert got["square"] == [5, 5, 12, 12] and got["squareUp"] == [-4, -4, 5, 5]
+    assert got["centred"] == [7, 8, 13, 12], "as far the other way, centred on the start"
+    assert got["outline"] == 16 and got["filled"] == 25
+    assert got["circle"] == [5, 5, 9, 9]
+    assert got["lineCentred"] == list(range(6, 15))
+
+
+def test_every_ellipse_from_1_to_64_fits_its_box_and_is_symmetric_closed_and_connected():
+    """An ellipse touches all four sides of its box (a thin one used to lose its top and
+    bottom rows), is the same mirrored either way, and its outline is one 8-connected ring
+    that is exactly the filled ellipse's 4-way boundary, so nothing leaks out of it."""
+    bad = _canvas_js(_SHAPES, _page_const("SLOPES") + """
+globalThis.pen = { tool: "ellipse", solid: false };
+const bad = [];
+for (let h = 1; h <= 64; h++) for (let w = 1; w <= 64; w++) {
+  const corner = { x: 3, y: 4 }, far = { x: 3 + w - 1, y: 4 + h - 1 };
+  const fill = new Set(shape(corner, far, true).map(([x, y]) => (x - 3) + "," + (y - 4)));
+  const edge = new Set(shape(corner, far, false).map(([x, y]) => (x - 3) + "," + (y - 4)));
+  const has = (set, x, y) => set.has(x + "," + y), why = [];
+  const rows = new Set(), cols = new Set();
+  for (const k of fill) { const [x, y] = k.split(",").map(Number); cols.add(x); rows.add(y);
+    if (x < 0 || y < 0 || x >= w || y >= h) why.push("outside");
+    if (!has(fill, w - 1 - x, y) || !has(fill, x, h - 1 - y)) why.push("asymmetric");
+    const boundary = !has(fill, x - 1, y) || !has(fill, x + 1, y) ||
+                     !has(fill, x, y - 1) || !has(fill, x, y + 1);
+    if (boundary !== edge.has(k)) why.push("outline is not the boundary");
+  }
+  if (rows.size !== h || cols.size !== w) why.push("does not fit its box");
+  for (const k of edge) if (!fill.has(k)) why.push("outline outside the fill");
+  // one ring: every outline pixel reached from the first, 8-way
+  const first = edge.values().next().value, ring = new Set([first]), todo = [first];
+  while (todo.length) { const [x, y] = todo.pop().split(",").map(Number);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const k = (x + dx) + "," + (y + dy);
+      if (edge.has(k) && !ring.has(k)) { ring.add(k); todo.push(k); } } }
+  if (ring.size !== edge.size) why.push("outline in pieces");
+  // closed: from outside, 4-way, without crossing the outline, reaches exactly what is not filled
+  const out = new Set(["-1,-1"]), go = [[-1, -1]];
+  while (go.length) { const [x, y] = go.pop();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, k = nx + "," + ny;
+      if (nx < -1 || ny < -1 || nx > w || ny > h || out.has(k) || edge.has(k)) continue;
+      out.add(k); go.push([nx, ny]);
+    } }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (fill.has(x + "," + y) === out.has(x + "," + y)) why.push("open");
+  }
+  if (why.length) bad.push([w, h, [...new Set(why)]]);
+}
+for (let dx = 0; dx <= 9; dx++) for (let dy = 0; dy <= 9; dy++) {
+  const pts = shapeCentres({ x: 20, y: 20 }, { x: 20 + dx, y: 20 - dy }, { alt: true });
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const centred = Math.min(...xs) + Math.max(...xs) === 40 && Math.min(...ys) + Math.max(...ys) === 40;
+  if (!centred) bad.push(["centre", dx, dy]);
+}
+return bad.slice(0, 10);""")
+
+    assert bad == []
+
+
+def test_a_thin_ellipse_reaches_its_top_and_bottom_rows():
+    rows = _canvas_js(_SHAPES, """
+globalThis.pen = { tool: "ellipse", solid: true };
+const grid = (w, h) => {
+  const on = new Set(shape({ x: 0, y: 0 }, { x: w - 1, y: h - 1 }).map((p) => p.join(",")));
+  const row = (y) => Array.from({ length: w }, (_, x) => on.has(x + "," + y) ? "#" : ".").join("");
+  return Array.from({ length: h }, (_, y) => row(y));
+};
+return { two: grid(2, 8), four: grid(4, 40), wide: grid(40, 4) };""")
+
+    assert rows["two"] == ["##"] * 8
+    assert rows["four"][0] == rows["four"][-1] == ".##." and rows["four"][20] == "####"
+    assert rows["wide"][0][19:21] == "##" and rows["wide"][1].startswith("#")
+
+
+def test_a_shape_dragged_over_a_huge_canvas_lists_no_more_than_its_limit():
+    """Bound before you build: a filled box over the limit is refused before a pixel is
+    listed, anything else stops one past the limit, an outline costs its perimeter, and the
+    rows and columns off the canvas (beyond a brush's reach) are never listed."""
+    got = _canvas_js(_SHAPES, _page_const("SLOPES") + _page_const("LINE_MAX") + """
+const clip = clipFor(4000, 4000, null, null, 16, 80000), out = {};
+const run = (tool, solid, a, b, mods) => { globalThis.pen = { tool, solid };
+  const t = Date.now(), p = mods ? shapeCentres(a, b, mods, clip) : shape(a, b, solid, clip);
+  return { n: p.length, over: Boolean(p.over), ms: Date.now() - t }; };
+out.rectFilled = run("rect", true, { x: 0, y: 0 }, { x: 3999, y: 3999 });
+out.ellipseFilled = run("ellipse", true, { x: 0, y: 0 }, { x: 3999, y: 3999 });
+out.rectOutline = run("rect", false, { x: 0, y: 0 }, { x: 3999, y: 3999 });
+out.ellipseOutline = run("ellipse", false, { x: 0, y: 0 }, { x: 3999, y: 3999 });
+out.farOff = run("ellipse", false, { x: -1000000, y: -1000000 }, { x: 1000000, y: 1000000 });
+out.centreSquare = run("rect", false, { x: 3990, y: 3990 }, { x: 10, y: 3000 }, { shift: true, alt: true });
+out.longLine = run("line", false, { x: -1000000, y: 5 }, { x: 1000000, y: 5 }, {});
+out.longSlope = run("line", false, { x: 0, y: 0 }, { x: 900000, y: 450000 }, { shift: true });
+const small = run("rect", false, { x: 1, y: 1 }, { x: 3, y: 3 });
+out.small = small.n;
+out.clippedRow = (() => { globalThis.pen = { tool: "rect", solid: false };
+  const p = shape({ x: -100, y: 2 }, { x: 100, y: 2 }, false, clipFor(10, 10, null, null, 5, 1000));
+  return [Math.min(...p.map((q) => q[0])), Math.max(...p.map((q) => q[0])), p.length]; })();
+return out;""")
+
+    assert (got["rectFilled"]["n"], got["rectFilled"]["over"]) == (0, True), "refused before listing"
+    assert got["ellipseFilled"]["over"] and got["ellipseFilled"]["n"] == 80001
+    assert (got["rectOutline"]["n"], got["rectOutline"]["over"]) == (15996, False)
+    assert not got["ellipseOutline"]["over"] and got["ellipseOutline"]["n"] < 16000
+    assert got["farOff"]["n"] == 0 and not got["farOff"]["over"], "its rows are all off the canvas"
+    assert got["centreSquare"]["n"] <= 80001
+    assert (got["longLine"]["n"], got["longLine"]["over"]) == (0, True)
+    assert got["longSlope"]["n"] == 0 and got["longSlope"]["over"]
+    assert got["small"] == 8
+    assert got["clippedRow"] == [-2, 11, 14], "only within the brush's reach of the canvas"
+    assert max(case["ms"] for case in got.values() if isinstance(case, dict)) < 1500
+
+
+# The whole pipeline without any early bound, kept here as the reference the bounded one is
+# held to: every centre of the unclipped shape, stamped with the brush, each pixel's copies
+# from `mirrorCopies`, then the canvas, the dither pattern and the selection, in that order.
+_UNBOUNDED_JS = """
+const reference = (points, o) => {
+  const offsets = brushOffsets(o.size, o.shape === "round"), seen = new Set(), out = [];
+  const pattern = o.dither === true ? "checker" : o.dither || "";
+  for (const [cx, cy] of points) for (const [dx, dy] of offsets) for (const [x, y] of mirrorCopies(
+    cx + dx, cy + dy, o.axes)) {
+    if (x < 0 || y < 0 || x >= o.w || y >= o.h || seen.has(x + "," + y)) continue;
+    seen.add(x + "," + y);
+    if (ditherKeeps(pattern, x, y) && selectedIn(o.sel, x, y)) out.push([x, y]);
+  }
+  return out;
+};
+const keys = (p) => p.map(([x, y]) => x + "," + y).sort().join(" ");
+let seed = 20261210;
+const R = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const ri = (a, b) => a + Math.floor(R() * (b - a + 1));
+"""
+
+
+@pytest.mark.parametrize("path", ["stamps", "runs"])
+def test_the_bounded_shape_pipeline_puts_down_exactly_what_the_unbounded_one_does(path):
+    """An early bound may leave out only what no later stage could keep: the clip is the
+    canvas inside the selection's box, joined with its mirror images under the axes and
+    grown by the brush's reach. Random boxes, modifiers, tools, brushes, dither patterns,
+    selections (with and without a mask) and axes, the drag running well off the canvas:
+    the same pixels as the reference every time, by pixelSet's stamp by stamp path and by
+    the row by row one it takes for many stamps (forced here for every call)."""
+    consts = _page_const("SLOPES") + _page_const("LINE_MAX")
+    if path == "runs":
+        consts += "globalThis.STAMP_WORK = 0;\n"
+    got = _canvas_js([*_SHAPES, *_BRUSH, "gradientRegion"], consts + _UNBOUNDED_JS + """
+const differ = [], overs = [];
+let compared = 0, mirrored = 0, offCanvasMirrored = 0, twice = 0;
+for (let t = 0; t < 900; t++) {
+  const W = ri(1, 24), H = ri(1, 24);
+  globalThis.pen = { tool: ["rect", "ellipse", "line"][ri(0, 2)], solid: R() < 0.3 };
+  const from = { x: ri(-40, W + 40), y: ri(-40, H + 40) }, to = { x: ri(-40, W + 40), y: ri(-40, H + 40) };
+  const mods = { shift: R() < 0.3, alt: R() < 0.3, ctrl: R() < 0.3 };
+  const size = ri(1, 12);
+  const axes = R() < 0.6 ? { x: R() < 0.7 ? ri(0, 2 * W) : null, y: R() < 0.5 ? ri(0, 2 * H) : null } : null;
+  let s = null;
+  if (R() < 0.35) {
+    s = { x: ri(0, W - 1), y: ri(0, H - 1), w: ri(1, W), h: ri(1, H) };
+    if (R() < 0.5) s.mask = Array.from({ length: s.h }, () => Array.from({ length: s.w }, () => R() < 0.5));
+  }
+  const o = { size, shape: R() < 0.5 ? "round" : "square", axes, w: W, h: H, sel: s, cap: 0,
+              dither: [false, "checker", "25", "75"][ri(0, 3)] };
+  const want = reference(shapeCentres(from, to, mods, null), o);
+  const centres = shapeCentres(from, to, mods, clipFor(W, H, s, axes, size, 80000));
+  const bounded = pixelSet(centres, o);
+  if (new Set(centres.map((p) => p.join(","))).size !== centres.length && !mods.alt) twice++;
+  compared++;
+  if (axes) mirrored++;
+  if (bounded.over) { overs.push(t); continue; }
+  if (keys(want) !== keys(bounded) && differ.length < 4) {
+    differ.push({ t, W, H, tool: pen.tool, from, to, mods, size, axes, s, want: want.length,
+                  got: bounded.length });
+  }
+}
+// pixelSet alone, stamps far off the canvas whose mirror images land on it
+const stamps = [];
+for (let t = 0; t < 600; t++) {
+  const W = ri(1, 20), H = ri(1, 20);
+  const points = Array.from({ length: ri(1, 5) }, () => [ri(-40, W + 40), ri(-40, H + 40)]);
+  const o = { size: ri(1, 12), shape: R() < 0.5 ? "round" : "square", w: W, h: H, cap: 0,
+              axes: { x: R() < 0.8 ? ri(0, 2 * W) : null, y: R() < 0.5 ? ri(0, 2 * H) : null } };
+  const want = reference(points, o);
+  if (points.some(([x, y]) => x < 0 || y < 0 || x >= W || y >= H) && want.length) offCanvasMirrored++;
+  if (keys(want) !== keys(pixelSet(points, o)) && stamps.length < 4) stamps.push({ W, H, points, o });
+}
+const minimal = pixelSet([[-2, 0]], { size: 1, w: 20, h: 4, axes: { x: 10, y: null } });
+// A filled rectangle or ellipse over a 600 x 600 canvas, with a 10 x 10 selection: the
+// selection bounds it, not the canvas. And a selection that is only the ring of a 256 x 256
+// box (its box as large as a selection gets, its pixels few).
+const sel10 = { x: 100, y: 100, w: 10, h: 10 };
+const ring = { x: 20, y: 20, w: 256, h: 256, mask: Array.from({ length: 256 }, (_, j) =>
+  Array.from({ length: 256 }, (_, i) => i === 0 || j === 0 || i === 255 || j === 255)) };
+const inSelection = (tool, s, axes) => { globalThis.pen = { tool, solid: true };
+  const clip = clipFor(600, 600, s, axes, 1, s ? 4 * 65536 : 80000);
+  const set = pixelSet(shapeCentres({ x: 0, y: 0 }, { x: 599, y: 599 }, { ctrl: true }, clip),
+                       { size: 1, w: 600, h: 600, sel: s, axes, cap: 20000 });
+  return [set.length, Boolean(set.over)]; };
+const blank = new Uint8ClampedArray(300 * 300 * 4);
+// rectangles that overlap are counted and listed once where they do
+const overlap = [{ x0: 0, y0: 0, x1: 5, y1: 3 }, { x0: 3, y0: 2, x1: 9, y1: 6 },
+                 { x0: 20, y0: 0, x1: 21, y1: 0 }];
+const merged = [clipRuns(overlap, 2), clipRuns(overlap, 0),
+                clippedArea({ x0: -5, y0: -5, x1: 100, y1: 100 }, overlap),
+                clippedArea({ x0: 4, y0: 3, x1: 4, y1: 3 }, overlap)];
+// an Alt line's other half is clipped as its first half is: only centres that can land are listed
+globalThis.pen = { tool: "line", solid: false };
+const altLine = shapeCentres({ x: 10, y: 5 }, { x: 5000, y: 5 }, { alt: true },
+                             clipFor(100, 100, null, null, 1, 80000));
+const columns = altLine.map((p) => p[0]);
+return { compared, mirrored, overs, differ, stamps, offCanvasMirrored, minimal, twice, merged,
+         altLine: [altLine.length, Math.min(...columns), Math.max(...columns)],
+         rect: inSelection("rect", sel10, null), ellipse: inSelection("ellipse", sel10, null),
+         mirroredSel: inSelection("rect", sel10, { x: 600, y: 600 }), ring: inSelection("rect", ring, null),
+         canvasOver: inSelection("rect", null, null),
+         gradient: gradientRegion(300, 300, sel10, 20000).length,
+         fill: floodArea({ x: 105, y: 105 }, blank, 300, 300, sel10, 20000).length };""")
+
+    assert got["differ"] == [] and got["overs"] == [], "the clipped pipeline drops nothing the whole keeps"
+    assert got["compared"] == 900 and got["mirrored"] > 400
+    assert got["stamps"] == [] and got["offCanvasMirrored"] > 50, "off the canvas, it lands by its mirror"
+    assert got["minimal"] == [[11, 0]]
+    assert got["twice"] == 0, "no centre is listed twice where the rectangles overlap"
+    assert got["merged"] == [[[0, 9]], [[0, 5], [20, 21]], 24 + 35 - 6 + 2, 1]
+    assert got["altLine"] == [100, 0, 99], "both halves clipped: the canvas's 100 columns, no more"
+    assert got["rect"] == [100, False] and got["ellipse"] == [100, False], "the selection bounds it"
+    assert got["mirroredSel"] == [100, False] and got["ring"] == [1020, False]
+    assert got["canvasOver"] == [0, True], "with no selection, 360,000 centres are refused before listing"
+    clip = _page_functions("shapeClip")
+    assert "clipFor(doc.w, doc.h, sel.rect, symmetryAxes(), pen.size," in clip, "pixelSet's own inputs"
+    assert got["gradient"] == 100 and got["fill"] == 100
+
+
+def test_a_drag_does_a_fixed_budget_of_work_whatever_the_selection_brush_and_axes():
+    """The worst drag found: a wand-sized selection (a 256 x 256 box with two pixels in it),
+    brush 16, symmetry, a filled shape over it and its mirror image. Inside a selection the clip allows
+    eight selections' worth of centres (here 146,882, past the 80,000 allowed without one, so
+    the two limits are told apart); pixelSet then takes its row by row path, whose work is
+    the runs plus the canvas inside the selection's box once per copy, not every stamp."""
+    assert "const SELECTION_CAP = 65536;" in web.page().decode()
+    consts = "".join(_page_const(n) for n in ("SLOPES", "LINE_MAX", "EDIT_CAP"))
+    consts += "globalThis.SELECTION_CAP = 65536;"
+    got = _canvas_js([*_SHAPES, *_BRUSH, "shapeClip"], consts + """
+const mask = Array.from({ length: 256 }, () => new Array(256).fill(false));
+mask[0][0] = true; mask[255][255] = true;
+globalThis.doc = { w: 4000, h: 4000 };
+globalThis.sel = { rect: { x: 1000, y: 1000, w: 256, h: 256, mask } };
+let axes = { x: 2600, y: null };          // an axis at x = 1300, just right of the selection
+globalThis.symmetryAxes = () => axes;
+const out = {};
+for (const tool of ["rect", "ellipse"]) {
+  globalThis.pen = { tool, solid: true, size: 16 };
+  const t = Date.now(), clip = shapeClip();
+  const centres = shapeCentres({ x: 900, y: 900 }, { x: 1700, y: 1400 }, {}, clip);
+  const set = pixelSet(centres, { size: 16, shape: "round", axes, w: 4000, h: 4000, sel: sel.rect,
+                                  cap: 20000 });
+  out[tool] = { limit: clip.limit, centres: centres.length, over: Boolean(centres.over || set.over),
+                kept: set.map((p) => p.join(",")).sort(), ms: Date.now() - t };
+}
+sel.rect = null; axes = null; globalThis.pen = { tool: "rect", solid: true, size: 1 };
+out.noSelection = shapeClip().limit;
+// with no symmetry, a filled box over the whole canvas lists only the selection's box and reach
+sel.rect = { x: 1000, y: 1000, w: 256, h: 256, mask }; pen.size = 16;
+out.fewCentres = shapeCentres({ x: 0, y: 0 }, { x: 3999, y: 3999 }, { ctrl: true }, shapeClip()).length;
+return out;""")
+
+    for tool in ("rect", "ellipse"):
+        row = got[tool]
+        assert row["limit"] == 8 * 65536 and row["centres"] > 80000 and not row["over"], tool
+        assert row["kept"] == ["1000,1000", "1255,1255"], "two pixels, and they are all that is kept"
+        assert row["ms"] < 1000, "was 1.5 to 1.7 s a move"
+    assert got["noSelection"] == 80000
+    assert got["fewCentres"] == 271 * 271, "the selection's box grown by the reach of a 16 brush"
+    assert _page_const("STAMP_WORK") == "globalThis.STAMP_WORK = 2000000;\n"
+    stamps = _page_functions("pixelSet")
+    assert stamps.index("> STAMP_WORK) return pixelRuns(") < stamps.index("for (const [cx, cy] of points)")
+
+
+_MIRROR = [*_BRUSH, "putColour"]
+
+
+def test_symmetry_mirrors_about_a_pixel_edge_or_a_pixel_centre():
+    got = _canvas_js(_BRUSH, """
+const copies = (x, y, axes) => mirrorCopies(x, y, axes).map((p) => p.join(",")).sort();
+const keys = (pixels) => pixels.map((p) => p.join(",")).sort();
+const set = (axes, w) => keys(pixelSet([[1, 2], [2, 2]], { size: 1, axes, w, h: 6 }));
+const legacy = keys(pixelSet([[1, 2], [2, 2]], { size: 1, mirror: true, w: 7, h: 6 }));
+return {
+  edge: copies(3, 1, { x: 8, y: null }),            // axis at x = 4, between pixels 3 and 4
+  centre: copies(3, 1, { x: 9, y: null }),          // axis through the centre of pixel 4
+  onAxis: copies(4, 1, { x: 9, y: null }),
+  both: copies(1, 1, { x: 8, y: 6 }),
+  legacy: JSON.stringify(set({ x: 7, y: null }, 7)) === JSON.stringify(legacy),
+  even: set({ x: 8, y: null }, 8), odd: set({ x: 7, y: null }, 7),
+  // pixelSet's own copies are mirrorCopies', in the same order, for every kind of axis
+  agrees: (() => {
+    for (const axes of [{ x: 8, y: null }, { x: 9, y: 7 }, { x: null, y: 6 }, { x: 3, y: 3 }]) {
+      for (let y = 0; y < 6; y++) for (let x = 0; x < 8; x++) {
+        const want = mirrorCopies(x, y, axes).filter(([a, b]) => a >= 0 && b >= 0 && a < 8 && b < 6);
+        const done = new Set(), once = want.filter((p) => !done.has(p.join()) && done.add(p.join()));
+        const got = pixelSet([[x, y]], { size: 1, axes, w: 8, h: 6 });
+        if (JSON.stringify(got) !== JSON.stringify(once)) return [x, y, axes];
+      }
+    }
+    return true;
+  })(),
+};""")
+
+    assert got["edge"] == ["3,1", "4,1"]
+    assert got["centre"] == ["3,1", "5,1"]
+    assert got["onAxis"] == ["4,1"], "a pixel on the axis is its own copy"
+    assert got["both"] == ["1,1", "1,4", "6,1", "6,4"]
+    assert got["legacy"], "mirror: true is left and right about the middle"
+    assert got["agrees"] is True
+    assert got["even"] == ["1,2", "2,2", "5,2", "6,2"] and got["odd"] == ["1,2", "2,2", "4,2", "5,2"]
+
+
+def test_the_fill_matches_within_a_tolerance_on_every_channel_and_joins_corners_when_eight_way():
+    got = _canvas_js(_MIRROR, """
+const w = 6, h = 3, data = new Uint8ClampedArray(w * h * 4);
+const put = (x, y, c) => putColour(data, w, x, y, c);
+for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, "#ffffff");
+put(0, 0, "#808080"); put(1, 0, "#848080"); put(2, 0, "#80808a");
+put(1, 1, "#808080"); put(3, 2, "#808080"); put(5, 0, "#808080");
+put(4, 0, "#808080f7");                           // alpha 247, eight off the grey's 255
+const area = (o, sel) => (floodArea({ x: 0, y: 0 }, data, w, h, sel || null, 100, o) || ["over"])
+  .map((p) => p.join(",")).sort();
+return {
+  exact: area(), tol4: area({ tolerance: 4 }), tol9: area({ tolerance: 9 }),
+  eight: area({ eight: true }), eightTol: area({ eight: true, tolerance: 4 }),
+  global: area({ contiguous: false }), globalSel: area({ contiguous: false }, { x: 0, y: 0, w: 4, h: 3 }),
+  alpha: area({ tolerance: 9, contiguous: false }).includes("4,0"),
+  capped: floodArea({ x: 0, y: 0 }, data, w, h, null, 3, { contiguous: false, tolerance: 255 }),
+  diagonals: (() => {                      // an X of grey: from its middle, every arm 8-way
+    const d = new Uint8ClampedArray(7 * 7 * 4);
+    for (let i = 0; i < 7; i++) { putColour(d, 7, i, i, "#808080"); putColour(d, 7, 6 - i, i, "#808080"); }
+    const four = floodArea({ x: 3, y: 3 }, d, 7, 7, null, 100).length;
+    const eight = floodArea({ x: 3, y: 3 }, d, 7, 7, null, 100, { eight: true })
+      .map((p) => p.join(",")).sort();
+    return { four, eight };
+  })(),
+};""")
+
+    assert got["exact"] == ["0,0"]
+    assert got["tol4"] == ["0,0", "1,0", "1,1"], "red 4 off is in; blue 10 off is not"
+    assert got["tol9"] == ["0,0", "1,0", "1,1"]
+    assert got["eight"] == ["0,0", "1,1"], "corner to corner"
+    assert got["eightTol"] == ["0,0", "1,0", "1,1"]
+    assert got["global"] == ["0,0", "1,1", "3,2", "5,0"]
+    assert got["globalSel"] == ["0,0", "1,1", "3,2"], "bounded by the selection"
+    assert got["alpha"] is True and got["capped"] is None
+    assert got["diagonals"]["four"] == 1
+    x_shape = sorted({f"{i},{i}" for i in range(7)} | {f"{6 - i},{i}" for i in range(7)})
+    assert got["diagonals"]["eight"] == x_shape, "all four diagonal directions"
+
+
+_WAND = ["selectedIn", "trimmed", "areaSelection", "combineSelections", "wandOperation"]
+
+
+def test_the_wand_adds_subtracts_and_intersects_into_one_mask_selection():
+    got = _canvas_js(_WAND, """
+const cells = (s) => { if (!s) return null; if (s.over) return "over"; const out = [];
+  for (let y = s.y; y < s.y + s.h; y++) for (let x = s.x; x < s.x + s.w; x++) {
+    if (selectedIn(s, x, y)) out.push(x + "," + y);
+  }
+  return out.sort(); };
+const a = areaSelection([[1, 1], [2, 1], [3, 1], [1, 2]]), b = areaSelection([[3, 1], [4, 1], [3, 3]]);
+return {
+  a: cells(a), mask: Boolean(a.mask), whole: areaSelection([[0, 0], [1, 0]]),
+  add: cells(combineSelections(a, b, "add", 1000)),
+  subtract: cells(combineSelections(a, b, "subtract", 1000)),
+  intersect: cells(combineSelections(a, b, "intersect", 1000)),
+  replace: cells(combineSelections(a, b, "replace", 1000)),
+  apart: combineSelections(a, areaSelection([[9, 9]]), "intersect", 1000),
+  // two masks whose boxes overlap but whose pixels meet in only one place
+  ring: cells(combineSelections(
+    areaSelection([[0, 0], [1, 0], [2, 0], [0, 1], [2, 1], [0, 2], [1, 2], [2, 2]]),
+    areaSelection([[1, 1], [2, 1], [3, 1], [1, 2]]), "intersect", 1000)),
+  ringSubtract: cells(combineSelections(areaSelection([[0, 0], [1, 0], [2, 0], [0, 1], [2, 1]]),
+                                        areaSelection([[1, 0], [1, 1], [2, 1]]), "subtract", 1000)),
+  capped: [areaSelection([[0, 0], [299, 299]], 65536), areaSelection([[0, 0], [255, 255]], 65536).w],
+  replaceOver: combineSelections(null, areaSelection([[0, 0], [299, 299]], 65536), "replace", 65536),
+  fromNothing: [cells(combineSelections(null, b, "add", 1000)), combineSelections(null, b, "subtract", 1000),
+                combineSelections(null, b, "intersect", 1000)],
+  over: cells(combineSelections(areaSelection([[0, 0]]), areaSelection([[300, 300]]), "add", 65536)),
+  // an over-cap area put together with a selection there was leaves it to the caller as over
+  intoKept: ["add", "subtract", "intersect"].map((how) =>
+    combineSelections(a, areaSelection([[0, 0], [299, 299]], 65536), how, 65536)),
+  ops: [wandOperation(false, false, "replace"), wandOperation(true, false, "replace"),
+        wandOperation(false, true, "add"), wandOperation(true, true, "replace"),
+        wandOperation(false, false, "intersect")],
+};""")
+
+    assert got["a"] == ["1,1", "1,2", "2,1", "3,1"] and got["mask"] is True
+    assert got["whole"] == {"x": 0, "y": 0, "w": 2, "h": 1}, "a whole box has no mask"
+    assert got["add"] == ["1,1", "1,2", "2,1", "3,1", "3,3", "4,1"]
+    assert got["subtract"] == ["1,1", "1,2", "2,1"]
+    assert got["intersect"] == ["3,1"] and got["replace"] == ["3,1", "3,3", "4,1"]
+    assert got["apart"] is None
+    assert got["ring"] == ["1,2", "2,1"], "only where both masks select, not their boxes"
+    assert got["ringSubtract"] == ["0,0", "0,1", "2,0"]
+    assert got["capped"] == [{"over": True}, 256], "refused from the box, before a mask"
+    assert got["replaceOver"] == {"over": True}
+    assert got["fromNothing"] == [["3,1", "3,3", "4,1"], None, None]
+    assert got["over"] == "over", "a box past the most a selection can be read back with"
+    assert got["intoKept"] == [{"over": True}] * 3, "Shift or Alt over the cap keeps what was selected"
+    assert got["ops"] == ["replace", "add", "subtract", "intersect", "intersect"]
+
+
+_GRADIENT = ["bayer", "rgbOf", "hex", "gradientColours", "gradientPixels", "gradientRegion", "selectedIn"]
+
+
+def _gradient_js(body):
+    return _canvas_js(_GRADIENT, _page_const("STEPS_MAX") + body)
+
+
+def test_the_bayer_matrices_are_the_standard_ones():
+    got = _gradient_js("return [bayer(1), bayer(2), bayer(4), bayer(8)];")
+
+    assert got[0] == [[0]] and got[1] == [[0, 2], [3, 1]]
+    assert got[2] == [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+    eight = got[3]
+    assert sorted(v for row in eight for v in row) == list(range(64))
+    # Ordered: the first k thresholds of the 8x8 are spread evenly over every 4x4 quarter.
+    for k in (4, 16, 32):
+        quarters = [sum(eight[y][x] < k for y in range(qy, qy + 4) for x in range(qx, qx + 4))
+                    for qy in (0, 4) for qx in (0, 4)]
+        assert len(set(quarters)) == 1, k
+
+
+def test_a_gradient_is_flat_bands_of_real_colours_and_dithers_only_between_neighbours():
+    got = _gradient_js("""
+const row = []; for (let x = 0; x < 32; x++) row.push([x, 0], [x, 1], [x, 2], [x, 3]);
+const bands = gradientColours("#000000", "#ffffff", 4);
+const flat = gradientPixels(row, { x: 0, y: 0 }, { x: 31, y: 0 }, bands, 1);
+const dith = gradientPixels(row, { x: 0, y: 0 }, { x: 31, y: 0 }, bands, 4);
+const column = (map, x) => [0, 1, 2, 3].map((y) => bands.indexOf(map.get(x + "," + y)));
+const out = { bands, flat: [], dith: [], light: [] };
+for (let x = 0; x < 32; x++) { out.flat.push(column(flat, x)); out.dith.push(column(dith, x)); }
+// The share of lighter pixels in each band's span grows along the drag.
+for (let x = 0; x < 32; x++) out.light.push(out.dith[x].reduce((s, b) => s + b, 0));
+const palette = ["#00000000", "#202020ff", "#7f7f7fff", "#e0e0e0", "#ff0000ff"];
+out.palette = gradientColours("#000000", "#ffffff", 5, palette);
+out.held = [...gradientPixels([[0, 0], [40, 0]], { x: 5, y: 0 }, { x: 10, y: 0 }, ["#111111", "#eeeeee"], 4)
+  .values()];
+return out;""")
+
+    assert got["bands"] == ["#000000", "#555555", "#aaaaaa", "#ffffff"]
+    for col in got["flat"]:
+        assert len(set(col)) == 1 and -1 not in col, "a flat band without dither"
+    flat = [col[0] for col in got["flat"]]
+    assert flat == sorted(flat) and set(flat) == {0, 1, 2, 3}
+    for col in got["dith"]:
+        assert -1 not in col and max(col) - min(col) <= 1, "only the two neighbouring bands"
+    assert got["dith"][0] == [0, 0, 0, 0] and got["dith"][31] == [3, 3, 3, 3]
+    # Each pixel is never darker than the one four along (same Bayer threshold, further
+    # along the drag), so every 4 x 4 block is at least as light as the block before it.
+    blocks = [sum(got["light"][x:x + 4]) for x in range(0, 32, 4)]
+    assert blocks == sorted(blocks) and blocks[0] < blocks[-1], "lighter along the drag"
+    assert got["palette"] == ["#202020", "#7f7f7f", "#e0e0e0"], "nearest palette colours, each once"
+    assert got["held"] == ["#111111", "#eeeeee"], "past either end, held at the end's band"
+
+
+def test_a_gradient_covers_the_selection_only_and_stops_at_the_cap():
+    got = _gradient_js("""
+const mask = [[true, false, true], [false, true, false]];
+const inSel = gradientRegion(10, 10, { x: 2, y: 3, w: 3, h: 2, mask }, 100).map((p) => p.join(","));
+const all = gradientRegion(300, 300, null, 20000);
+const clipped = gradientRegion(4, 4, { x: 2, y: 2, w: 5, h: 5 }, 100).length;
+const steps = [40, 16, 17, 1].map((n) => gradientColours("#000000", "#ffffff", n).length);
+return { inSel, over: all.over === true, length: all.length, clipped, steps };""")
+
+    assert got["inSel"] == ["2,3", "4,3", "3,4"]
+    assert got["over"] is True and got["length"] == 20001, "it stops as soon as it is past the cap"
+    assert got["steps"] == [16, 16, 16, 2], "from 2 to 16 bands, whatever is asked"
+    assert got["clipped"] == 4
+
+
+def test_the_gradient_dither_lines_up_with_the_sprite_grid_not_the_drag():
+    got = _gradient_js("""
+const pts = []; for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) pts.push([x, y]);
+const bands = ["#000000", "#ffffff"];
+// The same place along two drags that start at different pixels: the same pixel choice.
+const a = gradientPixels(pts, { x: 0, y: 0 }, { x: 0, y: 0 }, bands, 4);
+const half = (map) => [...map.entries()].filter(([, c]) => c === "#ffffff").length;
+const mid = gradientPixels(pts.map(([x, y]) => [x, y]), { x: -100, y: 0 }, { x: 100, y: 0 }, bands, 4);
+const midPattern = pts.map(([x, y]) => mid.get(x + "," + y) === "#ffffff" ? 1 : 0).join("");
+// A gradient running down only: where it starts across makes no difference to any pixel.
+const down = (sx) => [...gradientPixels(pts, { x: sx, y: 0 }, { x: sx, y: 7 }, bands, 4).entries()]
+  .sort().join(";");
+const startsAcross = [down(0), down(1), down(3), down(-5)];
+return { zeroLength: half(a), midPattern, sameAcross: new Set(startsAcross).size };""")
+
+    assert got["zeroLength"] == 0, "a click is the first colour"
+    # Halfway along, a 4x4 Bayer threshold below 0.5 picks the second colour: half the
+    # pixels, at the same places in every 4x4 block of the sprite.
+    pattern = got["midPattern"]
+    assert pattern.count("1") == 32
+    blocks = {pattern[y * 8 + x] + str((x % 4, y % 4)) for y in range(8) for x in range(8)}
+    assert len(blocks) == 16
+    assert got["sameAcross"] == 1, "the Bayer cell is the pixel's, not its place in the drag"
+
+
+def test_dither_patterns_line_up_with_the_sprite_grid_wherever_the_stroke_starts():
+    got = _canvas_js(_BRUSH, """
+const kept = (pattern, from) => pixelSet([from], { size: 4, w: 32, h: 32, dither: pattern })
+  .map((p) => p.join(","));
+const out = {};
+for (const pattern of ["checker", "25", "75"]) {
+  const a = new Set(kept(pattern, [8, 8])), b = new Set(kept(pattern, [9, 9]));
+  const both = [...a].filter((k) => b.has(k));
+  const ok = [...a, ...b].every((k) => {
+    const [x, y] = k.split(",").map(Number);
+    return ditherKeeps(pattern, x, y);
+  });
+  const block = [];
+  for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+    if (ditherKeeps(pattern, x + 10, y + 6)) block.push(1);
+  }
+  out[pattern] = { agree: both.length > 0 && ok, density: block.length };
+}
+out.trueIsChecker = JSON.stringify(kept(true, [5, 5])) === JSON.stringify(kept("checker", [5, 5]));
+out.off = kept(false, [5, 5]).length;
+return out;""")
+
+    assert got["checker"] == {"agree": True, "density": 8}
+    assert got["25"] == {"agree": True, "density": 4}
+    assert got["75"] == {"agree": True, "density": 12}
+    assert got["trueIsChecker"] and got["off"] == 16
+
+
+def test_the_tiled_preview_maps_every_copy_back_to_the_sprite_pixel_it_shows():
+    got = _canvas_js(["tileCopies", "wrapPixel"], """
+const w = 5, h = 3, at = (x, y, mode) => wrapPixel({ x, y }, w, h, mode);
+return {
+  counts: ["off", "both", "x", "y"].map((m) => tileCopies(m).length),
+  x: tileCopies("x"), y: tileCopies("y"),
+  inside: at(2, 1, "both"), left: at(-1, 1, "both"), corner: at(-5, -3, "both"), farRight: at(9, 2, "both"),
+  past: at(10, 0, "both"), notAcross: at(-1, 1, "y"), down: at(2, 4, "y"), off: at(-1, 0, "off"),
+  acrossOnly: [at(-1, 1, "x"), at(2, 4, "x"), at(2, -1, "x"), at(7, 2, "x")],
+};""")
+
+    assert got["counts"] == [0, 8, 2, 2]
+    assert got["x"] == [[-1, 0], [1, 0]] and got["y"] == [[0, -1], [0, 1]]
+    assert got["inside"] == {"x": 2, "y": 1, "copy": False}
+    assert got["left"] == {"x": 4, "y": 1, "copy": True}
+    assert got["corner"] == {"x": 0, "y": 0, "copy": True}
+    assert got["farRight"] == {"x": 4, "y": 2, "copy": True}
+    assert got["past"] is None and got["notAcross"] is None and got["off"] is None
+    assert got["down"] == {"x": 2, "y": 1, "copy": True}
+    assert got["acrossOnly"] == [{"x": 4, "y": 1, "copy": True}, None, None, {"x": 2, "y": 2, "copy": True}]
+
+
+def test_guides_snap_to_pixel_edges_and_the_axis_to_edges_and_centres():
+    got = _canvas_js(["guideAt", "axisAt", "snapTo", "gridLines", "rulerStep", "onionFrames"], """
+return {
+  guides: [3.49, 3.5, -2, 40.2, 15.7].map((v) => guideAt(v, 16)),
+  axes: [5.2, 5.3, 5.74, 5.76, -1, 99].map((v) => axisAt(v, 16)),
+  snapped: [snapTo(7.6, [0, 8, 16], 0.5), snapTo(7.3, [0, 8, 16], 0.5), snapTo(4, [3, 5], 2)],
+  grid: gridLines(100, 8, 4, 2, 16, 1000), gridLeft: gridLines(-50, 8, 4, 0, 64, 300).slice(0, 2),
+  steps: [rulerStep(8, 48), rulerStep(1, 48), rulerStep(0.125, 48), rulerStep(64, 48)],
+  onion: onionFrames(5, 2, 1, 1, 6), onionTag: onionFrames(3, 3, 3, 2, 4),
+};""")
+
+    assert got["guides"] == [3, 4, 0, 16, 16]
+    assert got["axes"] == [10, 11, 11, 12, 0, 32], "half pixels: an odd number is a pixel's centre"
+    assert got["snapped"] == [8, 7.3, 3]
+    assert got["grid"] == [116, 148, 180, 212], "offset 2, every 4: lines at 2, 6, 10 and 14"
+    assert got["gridLeft"] == [14, 46], "only lines on the canvas: -18 is off it"
+    assert got["steps"] == [10, 50, 500, 1]
+    assert got["onion"] == [{"frame": 4, "side": -1, "distance": 1}, {"frame": 3, "side": -1, "distance": 2},
+                            {"frame": 6, "side": 1, "distance": 1}]
+    assert got["onionTag"] == [{"frame": 2, "side": -1, "distance": 1},
+                               {"frame": 4, "side": 1, "distance": 1}]
+
+
+def test_a_reference_picture_is_checked_in_the_page_and_the_loader_sends_nothing():
+    got = _canvas_js(["referenceProblem"], _page_const("REFERENCE_TYPES") + """
+return [{ type: "image/png", size: 10 }, { type: "image/svg+xml", size: 10 }, { type: "text/html", size: 10 },
+        { type: "image/png", size: 0 }, { type: "image/webp", size: 8 * 1024 * 1024 },
+        { type: "image/jpeg", size: 8 * 1024 * 1024 + 1 }, null].map((f) => referenceProblem(f));""")
+
+    assert got[0] is None and got[4] is None
+    assert all(isinstance(why, str) for why in (got[1], got[2], got[3], got[5], got[6]))
+    loader = _page_functions("loadReference") + _page_functions("referenceProblem")
+    for sending in ("call(", "fetch(", "api(", "/api/", "XMLHttpRequest", "sendBeacon", "FileReader"):
+        assert sending not in loader, sending
+    assert "createImageBitmap(file)" in loader and "referenceProblem(file)" in loader
+
+
+def test_the_overlays_are_drawn_in_one_ordered_pass_and_the_brush_cursor_writes_nothing():
+    import re
+
+    script = web.page().decode()
+    painting = _page_functions("paint")
+    assert "for (const overlay of OVERLAYS) overlay(ctx, view2);" in painting
+    order = re.search(r"const OVERLAYS = \[([^\]]*)\]", script).group(1).split(",")
+    assert [name.strip() for name in order] == [
+        "overlayPreview", "overlayMoving", "overlayGrids", "overlayGuides", "overlayAxes", "overlaySelection",
+        "overlayCursor", "overlayReadout", "overlayRulers"]
+    cursor = _page_functions("cursorPixels") + _page_functions("overlayCursor")
+    assert "pixelSet(" in cursor and "brushOptions(pen.tool)" in cursor
+    for writing in ("plot(", "commit(", "drag.stroke", "lay.", "queued(", "call("):
+        assert writing not in cursor, writing
+    for name in ("snapTargets", "snapTo"):
+        assert f"function {name}(" in script, "the snap targets part 3's handles use"
+
+
+def test_every_key_is_in_the_key_table_and_no_key_does_two_things():
+    import re
+
+    markup = web.resources.files("aseprite_mcp.studio").joinpath("static", "index.html").read_text("utf-8")
+    script = web.page().decode()
+    start = script.index('window.addEventListener("keydown"')
+    end = script.index('window.addEventListener("keyup"')
+    keyboard = script[start:end]
+    table_js = keyboard[keyboard.index("const tools = {"):keyboard.index("};")]
+    tools = dict(re.findall(r'(\w): "(\w+)"', table_js))
+    plain = []                                    # each branch's keys, once per branch
+    for line in keyboard.splitlines():
+        if "event.shiftKey &&" not in line:     # Shift+H and Shift+V turn the selection
+            plain += dict.fromkeys(re.findall(r'key === "([^"]+)"', line))
+    ignored = ("Delete", "Backspace", "Escape", "Shift", "Alt", "Control", " ")
+    plain = [k for k in plain if k not in ignored]
+    shifted = re.findall(r"^  (\w): ", script[script.index("const SHIFTED = {"):], re.M)[:9]
+
+    zooms = re.findall(r"(\d): \d+", script[script.index("const KEY_ZOOMS = {"):].split("}")[0])
+    assert zooms == ["1", "2", "3", "4", "5", "6"]
+    assert tools["w"] == "wand" and "g: () => setTool(\"gradient\")" in script
+    singles = list(tools) + plain + zooms
+    assert len(singles) == len(set(singles)), "one key, one job"
+    assert sorted(shifted) == ["g", "i", "j", "k", "m", "o", "p", "r", "t"]
+    assert not set(shifted) & {"h", "v"}, "Shift+H and Shift+V flip the selection"
+    table = " ".join(re.findall(r"<dt>(.*?)</dt>", markup))
+    for needed in ("1 to 6",
+                   "W, Shift+G", "X", "[ ] U", "M, Shift+M", "F T P", "A 8 Y { }", "N", "# ' O V", "`",
+                   "Shift+T R", "Shift+O P", "Shift+I K J", "Right button", "Ctrl while dragging"):
+        assert needed in table, needed
+    ids = set(re.findall(r'\bid="([\w-]+)"', markup)) | set(re.findall(r'\.id = "([\w-]+)"', script))
+    assert set(re.findall(r'\$\("([\w-]+)"\)', script)) <= ids, "every element the script uses is there"
+    for control in ("options", "viewpanel", "viewbtn", "recent", "second", "secondpick", "swapcolours",
+                    "wandmode", "tolerance", "bayer", "steps", "symmetry", "axisx", "axisy", "brushshape",
+                    "tiled", "rulers", "minicanvas", "reffile", "refload", "gridw", "onionbefore",
+                    "oniontint", "oniontag"):
+        assert control in ids, control
+    assert 'data-tool="wand"' in markup and 'data-tool="gradient"' in markup
+    assert 'role="toolbar" aria-label="Tool options"' in markup
+
+
+def test_a_strip_picture_owed_after_a_write_goes_to_its_own_file_as_the_file_is_now():
+    """The stage's read-back gives the strip its picture only when the file and version are
+    the ones written; the same file changed again meanwhile (another write) asks for the
+    frame as it is now; another file's strip is left alone; a failed read asks too."""
+    got = _canvas_js(["thumbKey", "letThumbGo", "setThumb", "thumbOwed", "previewUrl"], """
+globalThis.TOKEN = "t"; globalThis.frameBlobs = new WeakMap(); globalThis.thumbUrls = new Map();
+let made = 0;
+globalThis.URL = { createObjectURL: () => "blob:" + (++made), revokeObjectURL() {} };
+const img = () => ({ src: "old", addEventListener() {} });
+const cells = [{ dataset: { frame: "1" }, firstElementChild: img() },
+               { dataset: { frame: "2" }, firstElementChild: img() }];
+globalThis.$ = () => ({ children: cells });
+const bitmap = {}; frameBlobs.set(bitmap, { png: 1 });
+// a write to `file` at `version` owes frame 1 its picture; the page now shows `shown` at `now`
+const run = (file, version, read, shown, now) => {
+  cells[0].firstElementChild.src = "old";
+  globalThis.doc = { file: shown, version: now, thumbFor: thumbKey(file, 1, version) };
+  thumbOwed(file, 1, version, read);
+  return [cells[0].firstElementChild.src.split("&s=")[0], doc.thumbFor];
+};
+return { same: run("a.aseprite", 5, bitmap, "a.aseprite", 5),
+         changed: run("a.aseprite", 5, bitmap, "a.aseprite", 7),
+         other: run("b.aseprite", 5, bitmap, "a.aseprite", 6),
+         failed: run("a.aseprite", 5, null, "a.aseprite", 7),
+         notOwed: (() => { doc.thumbFor = null; cells[0].firstElementChild.src = "old";
+                           thumbOwed("a.aseprite", 1, 7, bitmap);
+                           return cells[0].firstElementChild.src; })() };""")
+
+    assert got["same"] == ["blob:1", None], "the stage's own read, once"
+    assert got["changed"] == ["/api/preview?file=a.aseprite&frame=1&scale=1&v=7", None], "as the file is now"
+    assert got["failed"] == got["changed"]
+    assert got["other"] == ["old", None], "another file's read gives this strip nothing"
+    assert got["notOwed"] == "old"
+
+
+def test_a_reference_picture_s_size_is_read_from_its_header_before_it_is_decoded():
+    """PNG, GIF, BMP (both headers, top-down), WebP (lossy, lossless, extended) and JPEG
+    (past an APP segment and fill bytes): the width and height the file states, or null
+    for what cannot be read, so the page refuses it without decoding it."""
+    got = _canvas_js(["imageSize"], """
+const bytes = (...parts) => Uint8Array.from(parts.flat());
+const ascii = (s) => [...s].map((c) => c.charCodeAt(0));
+const be32 = (v) => [v >>> 24, (v >>> 16) & 255, (v >>> 8) & 255, v & 255], le16 = (v) => [v & 255, v >> 8];
+const le32 = (v) => [v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >>> 24) & 255];
+const le24 = (v) => [v & 255, (v >> 8) & 255, v >> 16];
+const png = (w, h) => bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], be32(13), ascii("IHDR"),
+                            be32(w), be32(h), [8, 6, 0, 0, 0]);
+const gif = bytes(ascii("GIF89a"), le16(320), le16(200), [0, 0, 0]);
+const bmp = bytes(ascii("BM"), le32(0), le32(0), le32(54), le32(40), le32(640), le32(-480), [1, 0, 32, 0]);
+const bmpCore = bytes(ascii("BM"), le32(0), le32(0), le32(26), le32(12), le16(33), le16(44), [1, 0, 24, 0]);
+const riff = (chunk, body) => bytes(ascii("RIFF"), le32(100), ascii("WEBP"), ascii(chunk), le32(30), ...body);
+const vp8 = riff("VP8 ", [[0, 0, 0], [0x9d, 0x01, 0x2a], le16(500), le16(300), [0, 0]]);
+const lossless = (w, h) => riff("VP8L", [[0x2f], le32(((w - 1) | ((h - 1) << 14)) >>> 0), [0, 0, 0, 0, 0]]);
+const ext = riff("VP8X", [[0, 0, 0, 0], le24(4095), le24(99)]);
+const jpeg = bytes([0xff, 0xd8, 0xff, 0xe0], [0, 6], [1, 2, 3, 4], [0xff, 0xff, 0xc2], [0, 11, 8],
+                   [0x03, 0x00], [0x04, 0x00], [3, 1, 2]);
+const jpegNoFrame = bytes([0xff, 0xd8, 0xff, 0xda, 0, 2, 0, 0]);
+// a Huffman table (C4) and an arithmetic table (CC) come before the frame; neither is one
+const jpegTables = bytes([0xff, 0xd8], [0xff, 0xc4, 0, 9, 0, 7, 0, 9, 1, 2, 3],
+                         [0xff, 0xcc, 0, 6, 0, 5, 0, 6],
+                         [0xff, 0xc0, 0, 11, 8, 0, 40, 0, 50, 1, 1, 0x11, 0]);
+return [png(32, 16), png(4097, 1), gif, bmp, bmpCore, vp8, lossless(16384, 1), ext, jpeg, jpegNoFrame,
+        jpegTables,
+        bytes([1, 2, 3]), bytes(ascii("RIFF"), le32(4), ascii("WAVE")), bytes([0x89], ascii("PNG"))]
+  .map((b) => imageSize(b));""")
+
+    assert got[:11] == [
+        {"w": 32, "h": 16}, {"w": 4097, "h": 1}, {"w": 320, "h": 200}, {"w": 640, "h": 480},
+        {"w": 33, "h": 44}, {"w": 500, "h": 300}, {"w": 16384, "h": 1}, {"w": 4096, "h": 100},
+        {"w": 1024, "h": 768}, None, {"w": 50, "h": 40}]
+    assert got[11:] == [None, None, None]
+    loader = _page_functions("loadReference")
+    assert loader.index("imageSize(") < loader.index("createImageBitmap(file)"), "the header is read first"
+    assert "REFERENCE_SIDE" in loader and "bitmap.close()" in loader
+    assert _page_const("REFERENCE_SIDE") == "globalThis.REFERENCE_SIDE = 4096;\n"

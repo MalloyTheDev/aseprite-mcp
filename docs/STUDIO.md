@@ -106,9 +106,12 @@ That matters for a workspace you were sent or cloned: delete the link and start 
 
 ## The window
 
-- **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, ellipse, shade,
-  select, lasso, colour picker and hand; then the drawing colour, the brush size, and switches
-  for mirroring, filled shapes, dithering and the pixel-perfect pencil.
+- **Tools**, down the left edge: pencil, eraser, fill, gradient, line, rectangle, ellipse,
+  shade, select, lasso, magic wand, colour picker and hand; then the drawing colour and the
+  second colour (the right button's), and a **View** button for the grids, rulers and the
+  like (see [Looking around the sprite](#looking-around-the-sprite)). In a row above the
+  stage are the options of the tool in use: brush, symmetry, dither, filled shapes, the
+  pixel-perfect pencil, what the fill and the wand match, the gradient's steps.
 - **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
   a search box. **New** makes a blank sprite.
 - **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom (see
@@ -136,14 +139,19 @@ nothing to sync: open the file in Aseprite and it is already there.
   with the mouse button held, or another mouse button is ignored and the first stroke
   carries on, so a touch screen or a pen draws as the mouse does. A stroke also ends,
   and is saved, if the browser takes the pointer away or the window loses focus.
-  **Esc** takes back the stroke or shape being drawn (or a selection being dragged): the
-  stage goes back as it was and nothing is sent. The browser's own right-click menu never
+  **Esc** takes back the stroke or shape being drawn (or a selection being dragged, or a
+  guide or symmetry axis being dragged): the stage goes back as it was and nothing is sent. The browser's own right-click menu never
   opens over the stage.
 - In the status bar, a running count shows how many pixels the stroke or shape under way
   would change. One write carries at most 20,000 pixels: a freehand stroke stops growing
   at that many, says so, and what it has is saved when you let go, while a shape that
   would be larger is refused whole when you let go (the count turns red while you drag)
-  and nothing is drawn. Draw it smaller or in parts.
+  and nothing is drawn. Draw it smaller or in parts. A filled rectangle that would be
+  too large is refused as soon as it is dragged, before any of its pixels are worked out
+  (when there is a selection, only the part of the shape inside it counts toward the
+  limit, so a big filled rectangle over a small selection draws just that part),
+  and any other shape too large is shown as its box instead of its pixels, so dragging
+  one over a very large sprite stays quick.
 - **Shade** steps a pixel to the next darker colour the sprite already uses in the same
   family of hues, or the next lighter one with Shift held. It never invents a colour, so
   shading by hand keeps the palette as tight as it was. It works out the new colour from
@@ -187,6 +195,75 @@ nothing to sync: open the file in Aseprite and it is already there.
   eraser reads the box its stroke covers, just before writing, and erases only what the
   layer has there, sending nothing over empty pixels; a box of more than 65,536 pixels, or
   one whose read failed, is erased as drawn.
+- **The second colour.** Beside the drawing colour is a second one. The left button draws
+  with the drawing colour and the right button with the second, with the pencil, line,
+  rectangle, ellipse and fill; with Shade the right button steps lighter, as Shift does; the
+  eraser erases with either; with the gradient the right button runs it from the second
+  colour to the drawing colour. With the picker the right button picks into the second
+  colour and leaves the drawing colour alone. The selecting tools and the wand take the
+  left button only. **X** swaps the two. Holding **Alt** with any tool but the line,
+  rectangle, ellipse and wand (where Alt means something else) picks a colour as the picker
+  does.
+- **Brush.** The pencil, eraser, shade, line, rectangle and ellipse draw with a brush from 1
+  to 16 pixels across, square or round (the **Brush** and **Size** options; `[` and `]` change
+  the size, U the shape). A round brush is a disc: a pixel is in it when its centre is
+  inside the circle, and from three across up the box's four corners are left out, so it is
+  the same shape left to right and top to bottom. An even size is centred on the pixel
+  just left of and above the middle. The brush's outline follows the pointer over the
+  stage; for the fill, wand, gradient and picker it is the one pixel they will act on. The
+  outline is drawn over the picture and is no part of it: moving the pointer sends
+  nothing and reads nothing.
+- **Symmetry** (M, or the **Symmetry** option) mirrors what the pencil, eraser, shade,
+  line, rectangle and ellipse put down: M goes round off, left and right, top and bottom,
+  both. The axes start in the middle of the canvas. An axis at a whole number is an edge
+  between two pixels; at a half it runs through the middle of a pixel, which is then its own
+  mirror image. Drag an axis along the ruler (the top ruler for the vertical axis, the left
+  one for the horizontal) and it lands on the nearest edge or pixel middle, or type it in
+  the **Axis x** and **Axis y** boxes; **Centre**, or Shift+M, puts both back in the middle.
+  A mirrored copy is drawn even when the pointer itself is off the canvas, so a stroke
+  or shape dragged past the edge puts its other half on it. The fill, wand and gradient
+  are not mirrored. The axes belong to the sprite and last
+  until the page is reloaded; they are never written into it.
+- **Shapes and their keys.** While dragging a line, rectangle or ellipse, **Shift** makes
+  the line run at whichever of 0, 45 and 90 degrees and the slopes 2:1 and 1:2 is nearest
+  to where the pointer is (a 2:1 line steps one pixel across for exactly every two along),
+  and makes a rectangle a square and an ellipse a circle (both sides take the longer one,
+  toward the pointer); **Alt** draws from the centre, the pixel pressed being the middle,
+  so a rectangle or ellipse is an odd number of pixels across; **Ctrl** fills a rectangle
+  or ellipse (the **Filled** switch, F, does it always). Pressing or letting go of a key
+  while the pointer rests changes the shape at once. What is shown while dragging and what
+  is saved come from the same working out, so they are the same pixels.
+- **Dither** (T, or the **Dither** option) draws only some of the pixels a pencil, line,
+  shape or fill covers: off, a checker, 25% (one pixel in each 2 by 2 block) or 75% (three).
+  The pattern is worked out from the sprite's own x and y, not from where the stroke began,
+  so separate strokes line up. The eraser and shade ignore it.
+- **Fill and wand options.** **Contiguous** (A) is on: only pixels joined to the one clicked
+  match; off, every matching pixel of the layer does. **Tolerance** (0 to 255, `{` and `}`
+  by 8) is how far each of red, green, blue and alpha may differ from the clicked pixel's
+  and still match; 0 means exactly the same. **8-way** (8) joins pixels corner to corner as
+  well as side by side. **All layers** (Y) matches against the picture of every layer
+  shown instead of the layer drawn on; the fill still goes on that layer only.
+- **Magic wand** (W) selects what a fill would cover from the pixel clicked, with the same
+  options, from the layer being drawn on (or the picture, with **All layers**). The result
+  is an ordinary free-form selection, like a lasso's, so moving, flipping, turning, copying,
+  pasting, Delete and the limit on the other tools all work on exactly those pixels. The
+  wand itself writes nothing. It waits for the layer to be read, as the fill does. **Shift**
+  adds the new area to the selection, **Alt** takes it away, **Shift** and **Alt** together
+  keep only what is in both; with none of them the **Mode** option applies (Replace to
+  begin with). A selection whose box would span more than 65,536 pixels is refused with a
+  message and nothing is selected, whether it is the area clicked or the area put together
+  with the one there was; no mask is built for it.
+- **Gradient** (Shift+G) is dragged from where the drawing colour should be to where the
+  second colour should be. It covers the selection (only the selected pixels, free-form
+  ones included) or, with none, the whole canvas, and is one write and one step for Undo.
+  The colours are **Steps** (2 to 16) whole colours evenly from one to the other, as flat
+  bands: no pixel is a blend. **Dither** sets what happens where two bands meet: None gives
+  flat stripes, and Bayer 2 by 2, 4 by 4 or 8 by 8 (N cycles them) mixes the two bands
+  there with an ordered pattern lined up with the sprite's own grid, not with the drag.
+  What is shown while dragging is exactly what is saved. On an indexed sprite each band is
+  the nearest opaque colour of the palette, and bands that come out the same are one, so
+  only palette colours are sent. A gradient that would cover more than 20,000 pixels does
+  not start, and says to select the part to fill first.
 - **Select** drags a box. Drag inside it to move what the active layer holds there,
   Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it, Esc to let go. While a box
   is selected, the other tools only draw inside it. The selected pixels can also be
@@ -231,8 +308,10 @@ nothing to sync: open the file in Aseprite and it is already there.
   box. Click a tile, or press the left and right arrow keys on the strip, to choose it.
   The pencil then stamps the chosen tile into the cell under the pointer, by click or by
   dragging across several cells. A whole drag is one request to the server and one step for
-  Undo, however many cells it crossed. The eraser, or the right mouse button, places the
-  empty tile with no flips. **Alt**-click, or the picker, takes the tile and flips of the
+  Undo, however many cells it crossed. The eraser places the empty tile with no flips, and
+  so does the right mouse button with the pencil or the eraser, as it draws with the second
+  colour on pixels. The picker picks with either button; every other tool does nothing on a
+  tilemap layer and says why. **Alt**-click, or the picker, takes the tile and flips of the
   cell under the pointer as the brush (the page asks the server for that one cell, not the
   whole map). **Flip X** and **Flip Y** mirror the brush and
   **Turn clockwise** turns it a quarter; four turns come back to where they began. Turn is
@@ -248,8 +327,9 @@ nothing to sync: open the file in Aseprite and it is already there.
   blurring, change the canvas size while keeping the art at any of nine anchors, crop
   to the selected box (for a lasso, the box round it), or trim the empty border. Each is one step for Undo. The canvas
   stops at 16384 pixels a side.
-- The **pixel-perfect pencil** takes out the doubled pixel a freehand line leaves at each
-  corner. **Dither** draws every other pixel in a checker, for blending two colours.
+- The **pixel-perfect pencil** (P) takes out the doubled pixel a freehand line leaves at each
+  corner. It applies to a one-pixel brush with symmetry and dither off; with any of those on,
+  the stroke is drawn as it was moved.
 - Frames can be added, duplicated, moved earlier or later, retimed and deleted under the
   stage, and a range of them can be named as an animation tag; see
   [Frames and tags](#frames-and-tags).
@@ -264,24 +344,36 @@ nothing to sync: open the file in Aseprite and it is already there.
 | Key | Does |
 | --- | --- |
 | B, E, G, L, R, C | Pencil, eraser, fill, line, rectangle, ellipse |
-| D, S, Q, I, H | Shade (Shift for lighter), select, lasso, picker, hand |
-| F, T, P | Filled shapes, dither, pixel-perfect pencil |
+| D, S, Q, W, I, H | Shade (Shift for lighter), select, lasso, magic wand, picker, hand |
+| Shift+G | Gradient |
+| Shift while dragging | Line: 0, 45, 90 degrees and 2:1 slopes. Rectangle, ellipse: square, circle. Wand: add |
+| Alt while dragging | Line, rectangle, ellipse: from the centre. Wand: subtract (Shift+Alt intersects). Any other tool: pick a colour |
+| Ctrl while dragging | A filled rectangle or ellipse |
+| Right button | Draw with the second colour; the picker picks into it |
+| X | Swap the drawing colour and the second colour |
+| `[` and `]`, U | Smaller or larger brush (1 to 16), square or round brush |
+| M | Symmetry: off, left and right, top and bottom, both |
+| Shift+M | Put the symmetry axes in the middle |
+| F, T, P | Filled shapes, dither pattern (off, checker, 25%, 75%), pixel-perfect pencil |
+| A, 8, Y | Fill and wand: contiguous, 8-way, all layers |
+| `{` and `}` | Less or more tolerance (steps of 8, 0 to 255) |
+| N | Gradient dither: none, Bayer 2 by 2, 4 by 4, 8 by 8 |
+| K | Picker takes colours from this layer, or from every layer shown |
 | Ctrl+C, Ctrl+V | Copy the selection, paste it (they copy text as usual when text is selected) |
-| Delete or Backspace, Esc | Erase the selection, let go of it |
-| Esc while drawing | Take back the stroke or shape under way; nothing is saved |
+| Delete or Backspace, Esc | Erase the selection, let go of it (with the View panel open, Esc only closes it and the selection stays) |
+| Esc while drawing | Take back the stroke or shape under way, or the guide or axis being dragged; nothing is saved |
 | Shift+H, Shift+V | Flip the selection horizontally, vertically |
-| Alt | Hold to pick a colour with any tool; on a tilemap layer, to pick a cell's tile and flips |
 | Space | Hold to move the view |
-| `[` and `]` | Smaller or larger brush |
-| X | Swap to the previous colour |
-| M | Mirror strokes left to right |
 | `+`, `-`, 0 | Zoom in, zoom out, fit |
 | 1 to 6 | Zoom to 100, 200, 400, 800, 1600 or 3200%, about the pointer |
-| K | Picker takes colours from this layer, or from every layer shown |
 | `,` and `.` | Previous frame, next frame |
 | Arrow keys, Home, End | In the palette: move between entries (up and down move a row of 16) |
 | Enter | Play or pause the animation |
-| `#`, O, V | Pixel grid, onion skin, check views |
+| `#`, `'`, O, V | Pixel grid, custom grid, onion skin, check views |
+| `` ` `` | Open or close the View panel |
+| Shift+T, Shift+R | Tiled preview (both ways, across, down, off), rulers and guides |
+| Shift+O, Shift+P | Onion skin within the chosen tag only, the small preview |
+| Shift+I, Shift+K, Shift+J | Reference image: show, lock, over or under the sprite |
 | Ctrl+Z | Undo the last change |
 | Ctrl+Shift+Z or Ctrl+Y | Redo what was undone |
 | `?` | Show the shortcuts |
@@ -296,9 +388,8 @@ within it. Choosing an entry with Space or Enter makes it the drawing colour. Th
 tag and palette buttons have no shortcuts of their own beyond the ones in the table.
 
 The editor covers drawing, shading and arranging a small sprite, and placing tiles on a
-tilemap. It has no magic-wand selection, cannot edit the pixels of a tile in place and
-cannot resize a tilemap's grid; Aseprite is still the editor for those, and it opens the
-same files.
+tilemap. It cannot edit the pixels of a tile in place and cannot resize a tilemap's grid;
+Aseprite is still the editor for those, and it opens the same files.
 
 ### Zoom and the stage
 
@@ -329,6 +420,51 @@ a layer action, a transform or a turn of Claude's), is shown but not drawn on, s
 stroke would land somewhere other than where it was seen: drawing on one older than the
 file reads the frame again first and says so; that press draws nothing, so draw again
 once the frame is back.
+
+### Looking around the sprite
+
+The **View** button (or the backtick key) opens a panel of aids to seeing. None of them is ever
+written into the sprite: changing one sends nothing to the studio's server to write and
+reads no layer. They keep nothing in the file or in the browser either: what belongs to a
+sprite (its symmetry axes, its guides, its custom grid and the zoom from which the pixel grid
+shows) is kept for each sprite for as long as the page stays open, and the rest (the tiled
+preview, the rulers, the onion skin, the small preview, the reference image and its
+settings) is the page's own. Reload the page and all of it is back to its start.
+Esc on a control in the panel closes the panel and nothing else; a key the studio answers is
+not also given to the browser (Firefox would open its quick find on `'`).
+
+- **Grids.** The **pixel grid** (`#`) draws a line between pixels from a zoom you choose
+  (600% to begin with). The **custom grid** (`'`) draws lines every so many pixels, a width
+  and a height of 1 to 1024, from an offset, in a colour and an opacity of your choosing.
+- **Rulers and guides** (Shift+R). Drag from the top ruler to make a horizontal guide, or from
+  the left ruler for a vertical one; it lands on the nearest pixel edge. Take hold of its
+  mark on the ruler to move it, and drag it back onto the ruler to remove it. Esc while
+  dragging puts it back where it was. Guides can also be added by number, and all removed at
+  once, in the panel. The symmetry axes are dragged on the same rulers, as above.
+- **Tiled preview** (Shift+T goes round both ways, across, down, off). The sprite is
+  drawn repeated around itself, so a pattern's seams show. The copies are for looking at:
+  pixels outside the sprite are never drawn, and over a copy the status bar names the
+  sprite pixel it shows and says it is a copy.
+- **Onion skin** (O) shows the frames around this one faintly: 0 to 3 before and 0 to 3
+  after (one before to begin with), at an opacity of 5 to 100%, optionally tinted red before
+  and blue after, and (Shift+O) only the frames of the chosen tag. Each change reads the
+  frames round the current one again as the file has them.
+- **Small preview** (Shift+P) shows the frame at actual size (or 2x) beside the stage, with
+  its own Play button that plays the animation there without moving the stage; Pause
+  puts it back on the frame the stage shows.
+- **Reference image.** **Load a picture** takes a PNG, JPEG, GIF, WebP or BMP file of at most
+  8 MB and at most 4096 pixels a side. The file (8 MB at most) is read in the page, and only
+  its header is examined to find the size, before the browser decodes anything: the fixed
+  header bytes of a PNG, GIF, BMP or WebP, and a JPEG up to its first frame header. A small
+  file that claims to be enormous, or one whose size cannot be read, is refused with a
+  message and never decoded; a picture that
+  turns out larger than its header said is let go after decoding. The browser reads it from your disk into the page: it is never sent to the
+  studio, to Claude or anywhere else, and never written into the sprite, so it is in no
+  export either. It is fitted to the sprite at the top left corner to begin with and drawn
+  at 50% opacity under the sprite (or over it, Shift+J). Show or hide it (Shift+I); lock it
+  (Shift+K, locked to begin with) or, unlocked, move it with the hand tool; set its x and y
+  (whole pixels, -16384 to 16384), its scale (0.05 to 64) and its opacity (5 to 100%) in the
+  panel; **Remove the reference** lets it go. One picture at a time.
 
 ### The palette
 

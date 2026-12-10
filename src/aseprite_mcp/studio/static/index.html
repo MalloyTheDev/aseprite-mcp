@@ -25,25 +25,23 @@
 
 <main id="room">
   <nav id="rail" aria-label="Drawing tools">
-    <button class="tool" data-tool="pencil" title="Pencil (B)"><canvas data-icon="pencil" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="eraser" title="Eraser (E)"><canvas data-icon="eraser" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="fill" title="Fill (G)"><canvas data-icon="fill" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="line" title="Line (L)"><canvas data-icon="line" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="rect" title="Rectangle (R)"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="ellipse" title="Ellipse (C)"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="select" title="Select an area to move, copy or delete (S)"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="lasso" title="Lasso: select the pixels inside an outline you draw (Q)"><canvas data-icon="lasso" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="picker" title="Pick a colour from the sprite (I, or hold Alt)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" data-tool="hand" title="Move the view (H, or hold Space)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="pencil" title="Pencil (B)" aria-label="Pencil (B)"><canvas data-icon="pencil" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="eraser" title="Eraser (E)" aria-label="Eraser (E)"><canvas data-icon="eraser" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="fill" title="Fill (G)" aria-label="Fill (G)"><canvas data-icon="fill" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="gradient" title="Gradient: drag across the selection or the layer, in bands of real colours, dithered (Shift+G)" aria-label="Gradient (Shift+G)"><canvas data-icon="gradient" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="line" title="Line: Shift for 0, 45, 90 degrees and 2:1 slopes, Alt from the centre (L)" aria-label="Line (L)"><canvas data-icon="line" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="rect" title="Rectangle: Shift for a square, Alt from the centre, Ctrl filled (R)" aria-label="Rectangle (R)"><canvas data-icon="rect" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="ellipse" title="Ellipse: Shift for a circle, Alt from the centre, Ctrl filled (C)" aria-label="Ellipse (C)"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)" aria-label="Shade (D)"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="select" title="Select an area to move, copy or delete (S)" aria-label="Select (S)"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="lasso" title="Lasso: select the pixels inside an outline you draw (Q)" aria-label="Lasso (Q)"><canvas data-icon="lasso" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="wand" title="Magic wand: select what a fill would cover; Shift adds, Alt subtracts, both intersect (W)" aria-label="Magic wand (W)"><canvas data-icon="wand" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="picker" title="Pick a colour from the sprite; the right button picks the second colour (I, or hold Alt)" aria-label="Colour picker (I)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="hand" title="Move the view, or an unlocked reference image (H, or hold Space)" aria-label="Hand (H)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
     <hr>
-    <label id="ink" title="Drawing colour. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour"></label>
-    <input id="size" class="field num" type="number" min="1" max="8" value="1" title="Brush size in pixels ([ and ])" aria-label="Brush size">
-    <button class="tool" id="mirror" title="Mirror strokes left to right (M)"><canvas data-icon="mirror" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" id="solid" title="Fill rectangles and ellipses (F)"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" id="dither" title="Dither: draw every other pixel in a checker (T)"><canvas data-icon="dither" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" id="perfect" title="Pixel-perfect pencil: no doubled corners (P)"><canvas data-icon="perfect" width="9" height="9" class="pix"></canvas></button>
-    <button class="tool" id="picklayer" title="The picker takes colours from the layer being drawn on, not from every layer shown (K)"><canvas data-icon="picklayer" width="9" height="9" class="pix"></canvas></button>
+    <label id="ink" title="Drawing colour, for the left button. Click to choose."><input type="color" id="inkpick" aria-label="Drawing colour, left button"></label>
+    <label id="second" title="Second colour, for the right button. Click to choose."><input type="color" id="secondpick" aria-label="Second colour, right button"></label>
+    <button class="tool" id="swapcolours" title="Swap the two colours (X)" aria-label="Swap the two colours (X)"><canvas data-icon="swap" width="9" height="9" class="pix"></canvas></button>
   </nav>
 
   <section id="files" class="panel">
@@ -60,6 +58,7 @@
       <button id="redo" class="btn" disabled title="Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)">Redo</button>
       <span class="grow"></span>
       <span id="saving" role="status" hidden></span>
+      <button id="viewbtn" class="btn quiet" aria-expanded="false" aria-controls="viewpanel" aria-pressed="false" title="View: grids, tiled preview, rulers and guides, onion skin, preview, reference image (`)">View</button>
       <button id="grid" class="btn quiet on" aria-pressed="true" title="Pixel grid (#)">Grid</button>
       <button id="onion" class="btn quiet" aria-pressed="false" title="Show the previous frame faintly under this one (O)">Onion skin</button>
       <button id="check" class="btn quiet" aria-pressed="false" title="Colour, value and silhouette side by side: the check Claude runs on its own work (V)">Check views</button>
@@ -68,10 +67,115 @@
       <button id="zoomin" class="btn quiet" title="Zoom in (+)">+</button>
       <button id="fit" class="btn quiet" title="Fit the sprite to the stage (0)">Fit</button>
     </div>
+    <div id="options" role="toolbar" aria-label="Tool options">
+      <b id="optname">Pencil</b>
+      <div class="opt" data-tools="pencil eraser shade line rect ellipse">
+        <label>Brush <select id="brushshape" class="field" title="Square or round brush (U)">
+          <option value="square">Square</option><option value="round">Round</option></select></label>
+        <label>Size <input id="size" class="field num" type="number" min="1" max="16" value="1" title="Brush size in pixels, 1 to 16 ([ and ])"></label>
+      </div>
+      <div class="opt" data-tools="pencil eraser shade line rect ellipse">
+        <label>Symmetry <select id="symmetry" class="field" title="Mirror what is drawn about an axis (M)">
+          <option value="off">Off</option><option value="lr">Left and right</option><option value="tb">Top and bottom</option><option value="both">Both</option></select></label>
+        <label>Axis x <input id="axisx" class="field num" type="number" step="0.5" min="0" title="Where the vertical axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the top ruler."></label>
+        <label>Axis y <input id="axisy" class="field num" type="number" step="0.5" min="0" title="Where the horizontal axis is: a whole number is a pixel edge, a half a pixel's centre. Drag it on the left ruler."></label>
+        <button id="axiscentre" class="btn quiet" type="button" title="Put the axes back in the middle (Shift+M)">Centre</button>
+      </div>
+      <div class="opt" data-tools="pencil line rect ellipse fill">
+        <label>Pattern <select id="dither" class="field" aria-label="Dither pattern" title="Draw in a pattern lined up with the sprite's grid (T)">
+          <option value="">Off</option><option value="checker">Checker</option><option value="25">25%</option><option value="75">75%</option></select></label>
+      </div>
+      <div class="opt" data-tools="pencil">
+        <button class="tool" id="perfect" type="button" title="Pixel-perfect pencil: no doubled corners (P)" aria-label="Pixel-perfect (P)"><canvas data-icon="perfect" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <div class="opt" data-tools="rect ellipse">
+        <button class="tool" id="solid" type="button" title="Filled shapes; or hold Ctrl while dragging (F)" aria-label="Filled (F)"><canvas data-icon="solid" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <div class="opt" data-tools="fill wand">
+        <button id="contiguous" class="btn quiet" type="button" title="Only pixels joined to the one clicked; off, every matching pixel (A)">Contiguous</button>
+        <label>Tolerance <input id="tolerance" class="field num" type="number" min="0" max="255" value="0" title="How far each of red, green, blue and alpha may be from the clicked pixel's, 0 to 255 ({ and })"></label>
+        <button id="eight" class="btn quiet" type="button" title="Join pixels corner to corner as well as side by side (8)">8-way</button>
+        <button id="sampleall" class="btn quiet" type="button" title="Match against every layer shown, not only this one; it still fills this layer (Y)">All layers</button>
+      </div>
+      <div class="opt" data-tools="wand">
+        <label>Mode <select id="wandmode" class="field" title="How a new wand selection meets the one there is; Shift adds, Alt subtracts, both intersect">
+          <option value="replace">Replace</option><option value="add">Add</option><option value="subtract">Subtract</option><option value="intersect">Intersect</option></select></label>
+      </div>
+      <div class="opt" data-tools="gradient">
+        <label>Dither <select id="bayer" class="field" aria-label="Gradient dither" title="Ordered dither between the bands (N)">
+          <option value="1">None</option><option value="2">Bayer 2x2</option><option value="4">Bayer 4x4</option><option value="8">Bayer 8x8</option></select></label>
+        <label>Steps <input id="steps" class="field num" type="number" min="2" max="16" value="2" title="How many colours from the drawing colour to the second; on an indexed sprite, the nearest palette colours"></label>
+      </div>
+      <div class="opt" data-tools="picker">
+        <button class="tool" id="picklayer" type="button" title="The picker takes colours from the layer being drawn on, not from every layer shown (K)" aria-label="Pick from this layer (K)"><canvas data-icon="picklayer" width="9" height="9" class="pix"></canvas></button>
+      </div>
+      <span class="grow"></span>
+      <div id="recent" role="group" aria-label="Recent colours"></div>
+    </div>
     <div id="stage">
       <canvas id="view"></canvas>
       <div id="stagenote" role="alert" hidden><span></span><button id="retry" class="btn" type="button">Retry</button></div>
       <div id="sheet" hidden><img alt="Colour, value and silhouette views"></div>
+      <div id="mini" hidden><canvas id="minicanvas" width="1" height="1" role="img" aria-label="The frame at actual size"></canvas>
+        <button id="miniplay" class="btn quiet" type="button" aria-pressed="false" title="Play the animation here, without changing the stage">Play</button></div>
+      <div id="viewpanel" role="region" aria-label="View" hidden>
+        <fieldset><legend>Grids</legend>
+          <label class="check"><input type="checkbox" id="gridon"> Custom grid (')</label>
+          <div class="cols">
+            <label>Width <input id="gridw" class="field num" type="number" min="1" max="1024"></label>
+            <label>Height <input id="gridh" class="field num" type="number" min="1" max="1024"></label>
+            <label>Offset x <input id="gridx" class="field num" type="number" min="-1024" max="1024"></label>
+            <label>Offset y <input id="gridy" class="field num" type="number" min="-1024" max="1024"></label>
+            <label>Colour <input id="gridcolour" class="field" type="color"></label>
+            <label>Opacity <input id="gridalpha" type="range" min="5" max="100" aria-label="Grid opacity"></label>
+          </div>
+          <label>Pixel grid (#) from <select id="pixelfrom" class="field">
+            <option value="2">200%</option><option value="3">300%</option><option value="4">400%</option><option value="6">600%</option>
+            <option value="8">800%</option><option value="12">1200%</option><option value="16">1600%</option></select></label>
+        </fieldset>
+        <fieldset><legend>Around the sprite</legend>
+          <label>Tiled preview (Shift+T) <select id="tiled" class="field">
+            <option value="off">Off</option><option value="both">Both ways</option><option value="x">Across</option><option value="y">Down</option></select></label>
+          <label class="check"><input type="checkbox" id="rulers"> Rulers and guides (Shift+R). Drag a guide out of a ruler, back onto it to remove it.</label>
+          <div class="cols">
+            <label>Guide at x <input id="guidex" class="field num" type="number" min="0"></label>
+            <button id="addguidex" class="btn quiet" type="button" aria-label="Add a guide at x">Add</button>
+            <label>Guide at y <input id="guidey" class="field num" type="number" min="0"></label>
+            <button id="addguidey" class="btn quiet" type="button" aria-label="Add a guide at y">Add</button>
+          </div>
+          <button id="clearguides" class="btn quiet" type="button">Remove every guide</button>
+        </fieldset>
+        <fieldset><legend>Onion skin</legend>
+          <label class="check"><input type="checkbox" id="onionon"> Show other frames faintly (O)</label>
+          <div class="cols">
+            <label>Before <select id="onionbefore" class="field"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+            <label>After <select id="onionafter" class="field"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+            <label>Opacity <input id="onionalpha" type="range" min="5" max="100" aria-label="Onion skin opacity"></label>
+          </div>
+          <label class="check"><input type="checkbox" id="oniontint"> Red before, blue after</label>
+          <label class="check"><input type="checkbox" id="oniontag"> Only the chosen tag's frames (Shift+O)</label>
+        </fieldset>
+        <fieldset><legend>Preview</legend>
+          <label class="check"><input type="checkbox" id="minion"> Small preview at actual size (Shift+P)</label>
+          <label class="check"><input type="checkbox" id="mini2x"> At 2x</label>
+        </fieldset>
+        <fieldset><legend>Reference image</legend>
+          <p class="aside">Read from your disk into this page only. It is never sent anywhere and never written into the sprite.</p>
+          <div class="cols"><button id="refload" class="btn" type="button">Load a picture</button><span id="refname"></span></div>
+          <input type="file" id="reffile" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" hidden>
+          <label class="check"><input type="checkbox" id="refshown"> Show it (Shift+I)</label>
+          <label class="check"><input type="checkbox" id="reflock"> Locked (Shift+K). Unlocked, the hand tool moves it.</label>
+          <label class="check"><input type="checkbox" id="refabove"> Over the sprite instead of under it (Shift+J)</label>
+          <div class="cols">
+            <label>x <input id="refx" class="field num" type="number"></label>
+            <label>y <input id="refy" class="field num" type="number"></label>
+            <label>Scale <input id="refscale" class="field num" type="number" min="0.05" max="64" step="0.05"></label>
+            <label>Opacity <input id="refalpha" type="range" min="5" max="100" aria-label="Reference opacity"></label>
+          </div>
+          <button id="refdrop" class="btn quiet" type="button">Remove the reference</button>
+        </fieldset>
+        <div class="end"><button id="viewclose" class="btn" type="button">Close</button></div>
+      </div>
       <div id="hint"><p>Ask Claude for a sprite, make a blank one with New, or open a file from the workspace. Then draw on it right here.</p></div>
     </div>
     <div id="deck" hidden>
@@ -329,23 +433,32 @@
     <dl id="keys">
       <dt>B E G L R C</dt><dd>Pencil, eraser, fill, line, rectangle, ellipse</dd>
       <dt>D S Q I H</dt><dd>Shade, select, lasso, picker, hand</dd>
-      <dt>Shift</dt><dd>With shade: lighter instead of darker</dd>
-      <dt>F T P</dt><dd>Filled shapes, dither, pixel-perfect pencil</dd>
+      <dt>W, Shift+G</dt><dd>Magic wand, gradient</dd>
+      <dt>Shift</dt><dd>Shade: lighter. Line: 0, 45, 90 degrees and 2:1 slopes. Rectangle, ellipse: square, circle. Wand: add</dd>
+      <dt>Alt</dt><dd>Line, rectangle, ellipse: from the centre. Wand: subtract (Shift+Alt intersects). Other tools: pick a colour</dd>
+      <dt>Ctrl while dragging</dt><dd>A filled rectangle or ellipse</dd>
+      <dt>Right button</dt><dd>Draw with the second colour; the picker picks it</dd>
+      <dt>X</dt><dd>Swap the drawing colour and the second colour</dd>
+      <dt>[ ] U</dt><dd>Smaller or larger brush (1 to 16), square or round brush</dd>
+      <dt>M, Shift+M</dt><dd>Symmetry: off, left and right, top and bottom, both; put the axes in the middle</dd>
+      <dt>F T P</dt><dd>Filled shapes, dither pattern (off, checker, 25%, 75%), pixel-perfect pencil</dd>
+      <dt>A 8 Y { }</dt><dd>Fill and wand: contiguous, 8-way, all layers, less or more tolerance</dd>
+      <dt>N</dt><dd>Gradient: no dither, Bayer 2x2, 4x4, 8x8</dd>
+      <dt>K</dt><dd>Picker: this layer only, or every layer shown</dd>
       <dt>Ctrl+C V</dt><dd>Copy the selection, paste it</dd>
       <dt>Delete, Esc</dt><dd>Erase the selection, drop the selection</dd>
-      <dt>Esc while drawing</dt><dd>Take back the stroke under way; nothing is saved</dd>
+      <dt>Esc while drawing</dt><dd>Take back the stroke, or the guide or axis being dragged; nothing is saved</dd>
       <dt>Shift+H V</dt><dd>Flip the selection horizontally, vertically</dd>
-      <dt>Alt</dt><dd>Hold to pick a colour with any tool</dd>
       <dt>Space</dt><dd>Hold to move the view</dd>
-      <dt>[ ]</dt><dd>Smaller or larger brush</dd>
-      <dt>X</dt><dd>Swap to the previous colour</dd>
-      <dt>M</dt><dd>Mirror strokes left to right</dd>
       <dt>+ - 0</dt><dd>Zoom in, zoom out, fit</dd>
       <dt>1 to 6</dt><dd>Zoom to 100, 200, 400, 800, 1600 or 3200%</dd>
-      <dt>K</dt><dd>Picker: this layer only, or every layer shown</dd>
       <dt>, .</dt><dd>Previous frame, next frame</dd>
       <dt>Enter</dt><dd>Play or pause the animation</dd>
-      <dt># O V</dt><dd>Grid, onion skin, check views</dd>
+      <dt># ' O V</dt><dd>Pixel grid, custom grid, onion skin, check views</dd>
+      <dt>`</dt><dd>Open or close the View panel</dd>
+      <dt>Shift+T R</dt><dd>Tiled preview (both ways, across, down, off), rulers and guides</dd>
+      <dt>Shift+O P</dt><dd>Onion skin within the chosen tag only, the small preview</dd>
+      <dt>Shift+I K J</dt><dd>Reference image: show, lock, over or under the sprite</dd>
       <dt>Ctrl+Z</dt><dd>Undo the last change</dd>
       <dt>Ctrl+Shift+Z, Ctrl+Y</dt><dd>Redo what was undone</dd>
       <dt>Arrows</dt><dd>In the palette: move between entries</dd>

@@ -95,12 +95,45 @@ select.field { padding: 4px 6px; cursor: pointer; }
 .tool.on { background: var(--lantern); color: var(--lantern-ink); }
 .tool:disabled { opacity: .35; cursor: default; }
 #rail hr { width: 24px; border: 0; border-top: 1px solid var(--ridge); margin: 5px 0; }
-#ink { display: block; width: 30px; height: 30px; border-radius: var(--r-m); border: 2px solid var(--moon); padding: 0; cursor: pointer;
+#ink, #second { display: block; width: 30px; height: 30px; border-radius: var(--r-m); border: 2px solid var(--moon); padding: 0; cursor: pointer;
        background-color: #000; position: relative; overflow: hidden; }
 /* The colour input inside is invisible, so the ring goes on the box around it. */
-#ink:focus-within { outline: 2px solid var(--iris); outline-offset: 1px; }
-#ink input { position: absolute; inset: -6px; width: 200%; height: 200%; opacity: 0; cursor: pointer; }
-#size { width: 34px; text-align: center; padding: 3px 0; }
+#ink:focus-within, #second:focus-within { outline: 2px solid var(--iris); outline-offset: 1px; }
+#ink input, #second input { position: absolute; inset: -6px; width: 200%; height: 200%; opacity: 0; cursor: pointer; }
+#second { width: 24px; height: 24px; border-width: 1px; }
+
+/* the tool-options bar: only the active tool's options are shown */
+#options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 5px 10px; min-height: 38px;
+           border-bottom: 1px solid var(--ridge); background: var(--dusk); color: var(--mist); font-size: 12px; }
+#options .grow { flex: 1; }
+#optname { color: var(--moon); font-weight: 600; min-width: 64px; }
+.opt { display: flex; align-items: center; gap: 8px; }
+.opt[hidden] { display: none; }
+.opt label, #viewpanel label { display: inline-flex; align-items: center; gap: 5px; }
+.opt .field { padding: 3px 6px; }
+.opt .num { width: 58px; }
+.opt .tool { width: 28px; height: 28px; }
+#recent { display: flex; align-items: center; gap: 4px; }
+#recent span { margin-right: 2px; }
+
+/* the small preview and the View panel float over the stage */
+#mini { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+        padding: 6px; border: 1px solid var(--ridge); border-radius: var(--r-m); background: #14182fee; }
+#mini[hidden], #viewpanel[hidden] { display: none; }
+#minicanvas { image-rendering: pixelated; max-width: 260px; max-height: 260px;
+              background: repeating-conic-gradient(#2b3058 0 25%, #333963 0 50%) 0 0 / 8px 8px; }
+#viewpanel { position: absolute; top: 10px; right: 10px; width: 330px; max-height: calc(100% - 20px); overflow: auto;
+             padding: 10px 12px; border: 1px solid var(--ridge-2); border-radius: var(--r-l); background: #14182ff5;
+             font-size: 12.5px; display: flex; flex-direction: column; gap: 8px; }
+#viewpanel fieldset { border: 1px solid var(--ridge); border-radius: var(--r-m); margin: 0; padding: 6px 9px 9px;
+                      display: flex; flex-direction: column; gap: 6px; }
+#viewpanel legend { color: var(--moon); font-weight: 600; padding: 0 4px; }
+#viewpanel .cols { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+#viewpanel .num { width: 64px; padding: 3px 6px; }
+#viewpanel .check { display: flex; align-items: flex-start; gap: 6px; }
+#viewpanel .end { display: flex; justify-content: flex-end; }
+#refname { color: var(--haze); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+#size { text-align: center; }
 
 /* files */
 #files { border-right: 1px solid var(--ridge); }
@@ -118,7 +151,7 @@ select.field { padding: 4px 6px; cursor: pointer; }
 .empty { color: var(--haze); padding: 6px 8px; margin: 0; }
 
 /* stage */
-#work { display: grid; grid-template-rows: 40px minmax(0, 1fr) auto; background: var(--night); }
+#work { display: grid; grid-template-rows: 40px auto minmax(0, 1fr) auto; background: var(--night); }
 #bar { display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--ridge);
        background: var(--dusk); min-width: 0; }
 #bar .grow { flex: 1; }

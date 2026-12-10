@@ -59,6 +59,9 @@ const ICONS = {
   dither: ["#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#"],
   perfect: ["#........", "#........", ".#.......", "..#......", "...##....", ".....#...", "......#..", ".......#.", "........#"],
   picklayer: [".......##", "......###", ".....###.", "....###..", "...#.#...", "..#.#....", ".........", "#########", "#########"],
+  wand:   ["......#.#", ".......#.", "......#.#", ".....#...", "....#....", "...#.....", "..#......", ".#.......", "#........"],
+  gradient: ["####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#.", "#####.#..", "####.#.#."],
+  swap:   ["..#......", ".##......", "#######..", ".##...#..", "..#...#..", "..#...#..", "..#...##.", "..######.", "......#.."],
 };
 function paintIcons() {
   for (const canvas of document.querySelectorAll("canvas[data-icon]")) {
@@ -78,26 +81,41 @@ const ERASE = "#00000000";
 const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0, unsaved: false };
 const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
-  buf: null, under: null, version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
+  buf: null, onion: [], version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
   loading: 0, opening: 0, used: [], usedFor: "", retired: [],
   shown: null,                     // which file, frame and size `buf` is a picture of
   painted: false,                  // strokes are painted on `buf` that it was not read with
   mode: "", tags: [], entry: -1, tag: null,   // colour mode, tags, the chosen palette entry and tag
 };
-const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true, pickLayer: false };
+// The pen. `ink` draws with the left button and `second` with the right; X swaps them.
+// `dither` is false or a pattern ("checker", "25", "75"); `symmetry` is "off", "lr" (left
+// and right of a vertical axis), "tb" (above and below a horizontal one) or "both". The
+// fill and the magic wand share `contiguous`, `tolerance`, `eight` and `sampleAll`.
+const pen = { tool: "pencil", ink: "#f4f0e0", second: "#1a1c2c", size: 1, shape: "square", symmetry: "off",
+              solid: false, dither: false, perfect: true, pickLayer: false,
+              contiguous: true, tolerance: 0, eight: false, sampleAll: false, wandMode: "replace",
+              bayer: 4, steps: 2, recent: [] };
 // The selected area, what was copied, a move in progress. `rect` is the selection's box;
 // a free-form selection also carries `rect.mask`, a row per y of true or false, and a box
 // with no mask is selected whole. The mask lives on the box object so that every place
 // that drops or replaces the box drops its mask with it.
 const sel = { rect: null, clip: null, moving: null };
-const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false };
+// The view: none of it is ever written into a sprite. `tiled` is "off", "both", "x" or "y";
+// onion skin shows `before` and `after` frames (0 to 3 each) at `onionAlpha`, tinted red
+// before and blue after with `tint`, and only within the chosen tag with `onionTag`.
+const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false, tiled: "off", rulers: true,
+              before: 1, after: 0, onionAlpha: 0.3, tint: false, onionTag: false, mini: false, miniScale: 1 };
 // A gesture on the stage. `id` is the pointer that began it, and no other pointer touches
 // it. `stroke` maps "x,y" to the colour each pixel gets; `before` maps the same keys to
 // what the stage and the layer showed there first, so the stroke can be taken back.
 // `preview` is a shape's or a fill's pixel set before it is put down; `snap` is the stage's
 // picture when the stroke began, read once.
+// `colour` is what the gesture draws with (the ink, or the second colour for the right
+// button); `mods` the Shift, Alt and Ctrl held; `handle` a guide, the symmetry axis or the
+// reference image being dragged; `gradient` the pixels a gradient drag would put down.
 const drag = { on: false, pan: false, id: null, stroke: null, before: null, path: null, outline: null, tiles: null,
-               from: null, to: null, px: 0, py: 0, preview: null, snap: null, full: false, selWas: null, where: null, layer: null };
+               from: null, to: null, px: 0, py: 0, preview: null, snap: null, full: false, selWas: null, where: null, layer: null,
+               colour: null, mods: null, handle: null, gradient: null, region: null, bands: null, picked: 0 };
 const view = $("view");
 const vctx = view.getContext("2d");
 
@@ -108,14 +126,30 @@ function hex(r, g, b, a) {
 }
 function setInk(colour) {
   if (colour === ERASE) return;
-  if (colour.slice(0, 7) !== pen.ink) pen.last = pen.ink;
   pen.ink = colour.slice(0, 7);
   $("ink").style.backgroundColor = pen.ink;
   $("inkpick").value = pen.ink;
   markSwatches();
 }
+function setSecond(colour) {
+  if (colour === ERASE) return;
+  pen.second = colour.slice(0, 7);
+  $("second").style.backgroundColor = pen.second;
+  $("secondpick").value = pen.second;
+}
+function swapColours() { const ink = pen.ink; setInk(pen.second); setSecond(ink); }
+// The colours drawn with lately, newest first, at most twelve, each once.
+function recentWith(recent, colour, most) { return [colour, ...recent.filter((c) => c !== colour)].slice(0, most); }
+function addRecent(colour) {
+  if (!colour || colour === ERASE || pen.recent[0] === colour) return;
+  pen.recent = recentWith(pen.recent, colour, 12);
+  const row = $("recent");
+  row.replaceChildren(el("span", "", "Recent"));
+  for (const c of pen.recent) row.append(swatch(c));
+  markSwatches();
+}
 function markSwatches() {
-  for (const node of $("swatches").querySelectorAll(".sw")) {
+  for (const node of document.querySelectorAll(".sw")) {
     const on = node.dataset.colour === pen.ink;
     node.classList.toggle("on", on);
     node.setAttribute("aria-pressed", String(on));
@@ -176,14 +210,64 @@ function previewUrl(file, frame, extra) {
   const query = new URLSearchParams(Object.assign({ file, frame: String(frame), scale: "1", v: String(doc.version), s: TOKEN }, extra || {}));
   return "/api/preview?" + query;
 }
+const frameBlobs = new WeakMap();      // each frame read, as the file came, for its thumbnail
 async function frameBitmap(frame) {
   const key = doc.file + "|" + frame + "|" + doc.version;
   if (doc.cache.has(key)) return doc.cache.get(key);
   const reply = await api(previewUrl(doc.file, frame));
   if (!reply.ok) throw new Error((await reply.json().catch(() => ({}))).error || "The frame could not be read.");
-  const bitmap = await createImageBitmap(await reply.blob());
+  const blob = await reply.blob(), bitmap = await createImageBitmap(blob);
+  frameBlobs.set(bitmap, blob);
   doc.cache.set(key, bitmap);
   return bitmap;
+}
+// A frame's thumbnail in the strip after a write. When the stage is about to read the same
+// frame back, that one read serves both (`thumbOwed`), instead of the strip asking for the
+// same picture again.
+function thumbAfterWrite(where) {
+  if (waiting === 0 && where.frame === doc.frame) return;
+  for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) setThumb(cell.firstElementChild, previewUrl(where.file, where.frame));
+}
+// The strip picture owed by a write, keyed by file, frame and version, so it is given only
+// to the strip of the file it was read from, as that file still is.
+function thumbKey(file, frame, version) { return file + "|" + frame + "|" + version; }
+// Object URLs given to strip pictures and not yet let go, by picture. Each is revoked once
+// its picture has loaded or failed, when the picture is given another source, and when the
+// strip is built again (a picture taken out before it loaded may never say either).
+const thumbUrls = new Map();
+function letThumbGo(img) {
+  const url = thumbUrls.get(img);
+  if (!url) return;
+  thumbUrls.delete(img);
+  URL.revokeObjectURL(url);
+}
+function letThumbsGo() { for (const img of [...thumbUrls.keys()]) letThumbGo(img); }
+function setThumb(img, src, url) {
+  letThumbGo(img);
+  if (url) {
+    thumbUrls.set(img, url);
+    const done = () => { if (thumbUrls.get(img) === url) letThumbGo(img); };    // the picture shown keeps what it needs
+    img.addEventListener("load", done, { once: true });
+    img.addEventListener("error", done, { once: true });
+  }
+  img.src = src;
+}
+// Gives frame `frame` of `file` its strip picture after a write, if one is owed and the
+// file is still the one shown: from the stage's own read (`bitmap`), or, when that read
+// failed or the file has changed since, by the strip asking for it itself.
+function thumbOwed(file, frame, version, bitmap) {
+  if (doc.thumbFor !== thumbKey(file, frame, version)) return;
+  doc.thumbFor = null;
+  if (doc.file !== file) return;
+  // The same file changed again while this was read (another write): the picture read is
+  // already old, so the strip asks for the frame as the file is now.
+  const blob = bitmap && doc.version === version ? frameBlobs.get(bitmap) : null;
+  for (const cell of $("frames").children) {
+    if (Number(cell.dataset.frame) !== frame) continue;
+    let url = null;
+    try { url = blob ? URL.createObjectURL(blob) : null; } catch (problem) { url = null; }
+    setThumb(cell.firstElementChild, url || previewUrl(file, frame), url);
+  }
 }
 function toBuffer(bitmap) {
   const canvas = document.createElement("canvas");
@@ -221,13 +305,14 @@ async function showFrame(frame) {
   if (!doc.file) return;
   const ticket = ++doc.loading;
   doc.frame = clamp(frame, 1, doc.frames.length || 1);
-  const want = doc.frame, version = doc.version;
-  let buf = null, under = null, problem = null;
+  const want = doc.frame, version = doc.version, file = doc.file;
+  let buf = null, skins = [], problem = null, bitmap = null;
   try {
-    buf = toBuffer(await frameBitmap(want));
-    // A copy, like the frame itself: a bitmap in the cache is closed when the cache is let go.
-    under = cam.onion && want > 1 ? toBuffer(await frameBitmap(want - 1)) : null;
+    bitmap = await frameBitmap(want);
+    buf = toBuffer(bitmap);
+    if (cam.onion) skins = await onionSkins(want);
   } catch (failure) { problem = failure; }
+  thumbOwed(file, want, version, bitmap);      // only to this file's strip, as it still is
   if (ticket !== doc.loading) return;          // something newer was asked for meanwhile
   markCells();
   showFrameButtons();
@@ -237,7 +322,7 @@ async function showFrame(frame) {
     return;
   }
   if (drag.on && !drag.pan) return;            // never swap the picture under a stroke
-  doc.buf = buf; doc.under = under;
+  doc.buf = buf; doc.onion = skins;
   doc.shown = { file: doc.file, frame: want, w: doc.w, h: doc.h, version };
   closeRetired();
   showStageNote("");
@@ -249,6 +334,28 @@ async function showFrame(frame) {
   draw();
   askLayerSoon();
   remember();
+}
+// The frames around `frame` that onion skin shows, each a copy of its picture (a bitmap in
+// the cache is closed when the cache is let go), fainter the further it is, tinted red
+// before and blue after when asked. Within the chosen tag when limited to it, and nothing
+// for a frame outside that tag.
+async function onionSkins(frame) {
+  const tag = cam.onionTag ? chosenTag() : null, count = doc.frames.length || 1;
+  const first = tag ? clamp(tag.from, 1, count) : 1, last = tag ? clamp(tag.to, first, count) : count;
+  if (frame < first || frame > last) return [];
+  const out = [];
+  for (const f of onionFrames(frame, cam.before, cam.after, first, last)) {
+    const picture = toBuffer(await frameBitmap(f.frame));
+    if (cam.tint) tintPicture(picture, f.side < 0 ? "#ff4040" : "#4080ff");
+    out.push({ picture, alpha: cam.onionAlpha / f.distance });
+  }
+  return out;
+}
+function tintPicture(canvas, colour) {
+  const c = canvas.getContext("2d");
+  c.globalCompositeOperation = "source-atop"; c.globalAlpha = 0.65; c.fillStyle = colour;
+  c.fillRect(0, 0, canvas.width, canvas.height);
+  c.globalCompositeOperation = "source-over"; c.globalAlpha = 1;
 }
 // Where the stage is, kept in the workspace so the next start reopens it. Sent once the
 // stage has stayed put for a moment, so stepping through frames sends one save and not
@@ -276,6 +383,7 @@ function arrived(img) {
 function showReel() {
   const box = $("frames");
   const loading = [];
+  letThumbsGo();
   keepFocus(box, () => {
     box.replaceChildren();
     doc.frames.forEach((info, index) => {
@@ -416,6 +524,8 @@ async function open(file, keep, how) {
   for (const row of $("list").children) row.classList.toggle("on", row.dataset.file === file);
   doc.reel = showReel();
   showInspector(info);
+  if (!same && mini.timer) stopMini();
+  showViewPanel();                               // this sprite's own grid, guides and axes
   await showFrame(how.frame || (keep || same ? doc.frame : 1));
   if (!same || resized) fit();
 }
@@ -427,7 +537,7 @@ async function redrawPixels(frames) {
     const number = Number(cell.dataset.frame);
     if (!frames.has(number)) continue;
     loading.push(arrived(cell.firstElementChild));
-    cell.firstElementChild.src = previewUrl(doc.file, number);
+    setThumb(cell.firstElementChild, previewUrl(doc.file, number));
   }
   doc.reel = Promise.all(loading);
   // Always, not only when this frame was named: a cel linked across frames changes on
@@ -602,6 +712,156 @@ function cachedSides(mask) {
   if (!sidesOf.has(mask)) sidesOf.set(mask, maskSides(mask));
   return sidesOf.get(mask);
 }
+// ---- view aids ---------------------------------------------------------------------------
+// What the view shows around a sprite: the symmetry axes, a grid, guides, a tiled preview,
+// onion skin, rulers, a small preview and a reference image. None of it is ever written
+// into a sprite, and none of it reads a layer. The settings that belong to one sprite are
+// kept per file for as long as the page is open; nothing here goes into the file.
+const views = new Map();
+function viewOf(file) {
+  const name = file === undefined ? doc.file : file;
+  if (!views.has(name)) {
+    views.set(name, { axisX: null, axisY: null, guides: { x: [], y: [] }, pixelFrom: 6,
+                      grid: { on: false, w: 16, h: 16, x: 0, y: 0, colour: "#6fe0c2", opacity: 0.45 } });
+  }
+  return views.get(name);
+}
+// The symmetry axes, in half pixels (see `mirrorCopies`), or null when symmetry is off. An
+// axis not yet placed is the middle of the canvas.
+function symmetryAxes() {
+  if (pen.symmetry === "off" || !doc.file) return null;
+  const v = viewOf(), lr = pen.symmetry === "lr" || pen.symmetry === "both", tb = pen.symmetry === "tb" || pen.symmetry === "both";
+  return { x: lr ? clamp(v.axisX === null ? doc.w : v.axisX, 0, 2 * doc.w) : null,
+           y: tb ? clamp(v.axisY === null ? doc.h : v.axisY, 0, 2 * doc.h) : null };
+}
+// Where a dragged symmetry axis lands, from a place in sprite pixels: the nearest pixel edge
+// or pixel centre, in half pixels, so an axis can mirror an even-width or an odd-width
+// drawing; never off the canvas.
+function axisAt(v, size) { return clamp(Math.round(v * 2), 0, 2 * size); }
+// Where a dragged guide lands: the nearest pixel edge, on the canvas.
+function guideAt(v, size) { return clamp(Math.round(v), 0, size); }
+// The nearest of `targets` to `v` when one is within `within`, otherwise `v` itself; of two
+// as near, the first.
+function snapTo(v, targets, within) {
+  let best = v, gap = Infinity;
+  for (const t of targets) {
+    const d = Math.abs(t - v);
+    if (d <= within && d < gap) { gap = d; best = t; }
+  }
+  return best;
+}
+// Everything a tool that places things may snap to, in sprite pixels, for each direction:
+// the canvas's edges and middle, the guides, the custom grid's lines and the symmetry axes.
+// Nothing calls this or `snapTo` yet: they are the seam the on-canvas transform handles
+// (next) snap through. Nothing about it depends on who asks.
+function snapTargets() {
+  if (!doc.file) return { x: [], y: [] };
+  const v = viewOf(), axes = symmetryAxes(), out = { x: [0, doc.w / 2, doc.w, ...v.guides.x], y: [0, doc.h / 2, doc.h, ...v.guides.y] };
+  if (axes && axes.x !== null) out.x.push(axes.x / 2);
+  if (axes && axes.y !== null) out.y.push(axes.y / 2);
+  if (v.grid.on) {
+    for (let x = ((v.grid.x % v.grid.w) + v.grid.w) % v.grid.w; x <= doc.w && out.x.length < 4096; x += v.grid.w) out.x.push(x);
+    for (let y = ((v.grid.y % v.grid.h) + v.grid.h) % v.grid.h; y <= doc.h && out.y.length < 4096; y += v.grid.h) out.y.push(y);
+  }
+  return out;
+}
+// The copies a tiled preview draws around the sprite, as whole-sprite steps: "both" the
+// eight around it, "x" the two beside it, "y" the two above and below, "off" none.
+function tileCopies(mode) {
+  const out = [];
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    if ((!i && !j) || mode === "off" || (mode === "x" && j) || (mode === "y" && i)) continue;
+    out.push([i, j]);
+  }
+  return out;
+}
+// The sprite pixel shown at `p` (in sprite pixels, past the edges included) in a tiled
+// preview, with `copy` true when it is one of the copies; null where nothing is shown.
+function wrapPixel(p, w, h, mode) {
+  const rx = mode === "both" || mode === "x", ry = mode === "both" || mode === "y";
+  const inX = p.x >= 0 && p.x < w, inY = p.y >= 0 && p.y < h;
+  if (!(inX || (rx && p.x >= -w && p.x < 2 * w)) || !(inY || (ry && p.y >= -h && p.y < 2 * h))) return null;
+  return { x: ((p.x % w) + w) % w, y: ((p.y % h) + h) % h, copy: !(inX && inY) };
+}
+// The frames onion skin shows around `frame`: up to `before` earlier ones and `after` later
+// ones, nearest first, between `first` and `last` (the tag's frames, or all of them).
+function onionFrames(frame, before, after, first, last) {
+  const out = [];
+  for (let d = 1; d <= before; d++) if (frame - d >= first) out.push({ frame: frame - d, side: -1, distance: d });
+  for (let d = 1; d <= after; d++) if (frame + d <= last) out.push({ frame: frame + d, side: 1, distance: d });
+  return out;
+}
+// The device positions of a grid's lines that are on the canvas: one every `step` sprite
+// pixels starting from `offset`, inside the sprite (its edges are drawn by the border), at
+// most one per canvas pixel. As `visibleLines`, the count depends on the canvas only.
+function gridLines(origin, cell, step, offset, count, size) {
+  const out = [], start = ((offset % step) + step) % step;
+  for (let k = Math.max(0, Math.ceil((-origin / cell - start) / step)); ; k++) {
+    const s = start + k * step;
+    if (s >= count) break;
+    const at = Math.round(origin + s * cell);
+    if (at >= size) break;
+    if (s > 0) out.push(at);
+  }
+  return out;
+}
+// How many sprite pixels apart the rulers' numbered marks are: the smallest of 1, 2, 5, 10,
+// 20, 50 ... that leaves at least `room` device pixels between two marks.
+function rulerStep(cell, room) {
+  for (let base = 1; ; base *= 10) for (const k of [1, 2, 5]) if (base * k * cell >= room) return base * k;
+}
+// What a file chosen as a reference image may be: a picture of a common kind, of at most
+// 8 MB. Said in words when it is not; null when it is.
+const REFERENCE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"];
+function referenceProblem(file) {
+  if (!file || !REFERENCE_TYPES.includes(file.type)) return "A reference has to be a PNG, JPEG, GIF, WebP or BMP picture.";
+  if (!(file.size > 0) || file.size > 8 * 1024 * 1024) return "A reference picture can be up to 8 MB.";
+  return null;
+}
+// A picture's width and height from its file's bytes, without decoding it. The file is read
+// whole (it is at most 8 MB, checked first), but only its header is looked at: the first 24
+// bytes for PNG (IHDR), 10 for GIF (logical screen), 26 for BMP, 30 for WebP (VP8, VP8L or
+// VP8X), and for JPEG the segments up to its first frame header, which can follow tables and
+// metadata of any length. Null for anything it cannot read, which is refused, not decoded.
+function imageSize(b) {
+  const n = b.length, u16be = (i) => (b[i] << 8) | b[i + 1], u16le = (i) => b[i] | (b[i + 1] << 8);
+  const u24le = (i) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16), u32be = (i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+  const i32le = (i) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24);
+  const text = (i, s) => i + s.length <= n && [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+  if (n >= 24 && b[0] === 0x89 && text(1, "PNG\r\n\x1a\n") && text(12, "IHDR")) return { w: u32be(16), h: u32be(20) };
+  if (n >= 10 && (text(0, "GIF87a") || text(0, "GIF89a"))) return { w: u16le(6), h: u16le(8) };
+  if (n >= 26 && text(0, "BM")) {
+    const header = i32le(14);
+    if (header === 12) return { w: u16le(18), h: u16le(20) };
+    if (header >= 40) return { w: Math.abs(i32le(18)), h: Math.abs(i32le(22)) };
+    return null;
+  }
+  if (n >= 30 && text(0, "RIFF") && text(8, "WEBP")) {
+    if (text(12, "VP8 ") && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) return { w: u16le(26) & 0x3fff, h: u16le(28) & 0x3fff };
+    if (text(12, "VP8L") && b[20] === 0x2f) { const v = (b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24)) >>> 0; return { w: (v & 0x3fff) + 1, h: ((v >>> 14) & 0x3fff) + 1 }; }
+    if (text(12, "VP8X")) return { w: u24le(24) + 1, h: u24le(27) + 1 };
+    return null;
+  }
+  if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+    let i = 2;
+    while (i + 3 < n) {
+      if (b[i] !== 0xff) return null;
+      const m = b[i + 1];
+      if (m === 0xff) { i += 1; continue; }                       // fill byte
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      if (m === 0xd9 || m === 0xda) return null;                  // no frame header before the data
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return i + 8 < n ? { w: u16be(i + 7), h: u16be(i + 5) } : null;
+      i += 2 + u16be(i + 2);
+    }
+    return null;
+  }
+  return null;
+}
+const REFERENCE_SIDE = 4096;
+// The reference image, held in the page only: read from the disk by the browser, never sent
+// to the studio or anywhere else, and never written into a sprite. Placed in sprite pixels.
+const ref = { bitmap: null, name: "", x: 0, y: 0, scale: 1, opacity: 0.5, locked: true, above: false, shown: true };
+
 // The canvas's size in device pixels, from the browser when it says (it then matches the
 // screen exactly), otherwise from the CSS box and the ratio.
 const stageSize = { device: null };
@@ -625,7 +885,9 @@ function deviceAt(event, L) {
   const box = L.box, sx = +box.width > 0 ? L.cw / box.width : L.ratio, sy = +box.height > 0 ? L.ch / box.height : L.ratio;
   return { x: (event.clientX - box.left) * sx, y: (event.clientY - box.top) * sy };
 }
-const hover = { at: null };          // where the pointer is over the stage, for the zoom keys
+// Where the pointer is over the stage: `at` in device pixels, for the zoom keys and the
+// readout; `point` the sprite pixel, for the brush's outline and the rulers' marks.
+const hover = { at: null, point: null };
 // Drawing is asked for often (each pointer move, each change) and done at most once a
 // screen frame, just before the browser shows one.
 const painting = { asked: false };
@@ -663,7 +925,7 @@ function paint(ctx) {
   $("zoom").textContent = zoomWords(cam.zoom);
   showSelectionButtons();
   if (!doc.buf) return;
-  const { ox, oy, w, h, cell, ratio } = L, thick = Math.max(1, Math.floor(ratio));
+  const { ox, oy, w, h, cell } = L, thick = Math.max(1, Math.floor(L.ratio));
   ctx.imageSmoothingEnabled = false;
   ctx.save();
   ctx.translate(ox, oy);                       // the checker starts at the sprite's corner
@@ -677,69 +939,307 @@ function paint(ctx) {
     if (part) ctx.drawImage(picture, part.x, part.y, part.w, part.h, ox + part.x * cell, oy + part.y * cell, part.w * cell, part.h * cell);
     else ctx.drawImage(picture, ox, oy, w, h);
   };
-  if (doc.under) { ctx.globalAlpha = 0.28; blit(doc.under); ctx.globalAlpha = 1; }
-  blit(doc.buf);
-  // A shape on its way is shown with the same pixels it will put down; one over the most a
-  // stroke can hold is shown as its outline, in red, and is not put down.
-  if (drag.on && drag.preview) {
-    const over = drag.preview.over;
-    ctx.fillStyle = over ? "#ff6b6bcc" : pen.ink;
-    ctx.beginPath();
-    for (const [x, y] of over ? drag.preview.centres : drag.preview) ctx.rect(ox + x * cell, oy + y * cell, cell, cell);
-    ctx.fill();
-  }
-  let box2 = sel.rect, shift = null;
-  if (drag.on && pen.tool === "select" && !sel.moving && drag.from && drag.to) box2 = boxOf(drag.from, drag.to);
-  const outlining = drag.on && pen.tool === "lasso" && !sel.moving && drag.outline;
-  if (outlining) box2 = null;
-  if (sel.moving && sel.rect) {       // the area being carried, shown where it would land
-    const r = sel.rect, m = sel.moving, x = ox + (r.x + m.dx) * cell, y = oy + (r.y + m.dy) * cell;
-    ctx.globalAlpha = 0.85;
-    if (m.picture) ctx.drawImage(m.picture, x, y, r.w * cell, r.h * cell);
-    else ctx.drawImage(doc.buf, r.x, r.y, r.w, r.h, x, y, r.w * cell, r.h * cell);
+  // The tiled preview: the sprite again around itself, dimmed, from the same picture, so a
+  // stroke near an edge shows in the copies as it is drawn. Each copy only where it is on
+  // the canvas.
+  if (cell >= 1) {
+    ctx.globalAlpha = 0.55;
+    for (const [i, j] of tileCopies(cam.tiled)) {
+      const cx = ox + i * w, cy = oy + j * h, seen = visiblePart({ ox: cx, oy: cy, cell, cw: L.cw, ch: L.ch }, doc.w, doc.h);
+      if (seen) ctx.drawImage(doc.buf, seen.x, seen.y, seen.w, seen.h, cx + seen.x * cell, cy + seen.y * cell, seen.w * cell, seen.h * cell);
+    }
     ctx.globalAlpha = 1;
-    shift = m;
   }
-  // The grids: only the lines on the canvas, each one device pixel wide (two on a screen
-  // at 200%), all of a grid in one fill.
+  if (!ref.above) paintReference(ctx, L);
+  for (const skin of doc.onion) { ctx.globalAlpha = skin.alpha; blit(skin.picture); }
+  ctx.globalAlpha = 1;
+  blit(doc.buf);
+  if (ref.above) paintReference(ctx, L);
+  const view2 = { L, thick, part };
+  for (const overlay of OVERLAYS) overlay(ctx, view2);
+  paintMini();
+}
+function paintReference(ctx, L) {
+  if (!ref.bitmap || !ref.shown) return;
+  ctx.globalAlpha = ref.opacity;
+  ctx.drawImage(ref.bitmap, L.ox + ref.x * L.cell, L.oy + ref.y * L.cell, ref.bitmap.width * ref.scale * L.cell, ref.bitmap.height * ref.scale * L.cell);
+  ctx.globalAlpha = 1;
+}
+// The small preview: the frame on the stage, strokes under way included, at 1x or 2x; a
+// sprite too large for that is shown smaller, so it costs no more than a 512 pixel square.
+// While the preview plays the animation on its own it shows each frame as the file has it,
+// read as the stage reads frames: no layer is read and nothing is written.
+const mini = { timer: 0, at: -1, drawn: null, marks: 0, run: 0 };
+// Redrawn only when the picture it would show has changed: a new frame read, or a pixel put
+// down on the stage (`markMini`); a pointer move or a view change does not.
+function markMini() { mini.marks += 1; }
+function paintMini() {
+  if (!cam.mini || mini.timer || !doc.buf) return;
+  const key = [doc.buf, mini.marks, cam.miniScale, doc.w, doc.h];
+  if (mini.drawn && key.every((v, i) => v === mini.drawn[i])) return;
+  mini.drawn = key;
+  showMini(doc.buf);
+}
+function showMini(picture) {
+  const canvas = $("minicanvas"), fit = Math.min(cam.miniScale, 512 / Math.max(1, doc.w), 512 / Math.max(1, doc.h));
+  const w = Math.max(1, Math.round(doc.w * fit)), h = Math.max(1, Math.round(doc.h * fit));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const c = canvas.getContext("2d");
+  c.imageSmoothingEnabled = false;
+  c.clearRect(0, 0, w, h);
+  try { c.drawImage(picture, 0, 0, w, h); } catch (problem) { /* a frame let go meanwhile: the next one is drawn */ }
+}
+function playMini() {
+  if (mini.timer) { stopMini(); return; }
+  const order = playOrder(), file = doc.file;
+  if (order.length < 2 || !cam.mini) return;
+  mini.at = Math.max(0, order.indexOf(doc.frame));
+  const run = ++mini.run;          // a tick of an earlier Play, still reading, draws nothing
+  const tick = async () => {
+    if (!cam.mini || doc.file !== file || !mini.timer || run !== mini.run) { if (run === mini.run) stopMini(); return; }
+    mini.at = (mini.at + 1) % order.length;
+    const frame = order[mini.at];
+    let picture = null;
+    try { picture = await frameBitmap(frame); } catch (problem) { if (run === mini.run && mini.timer) stopMini(); return; }
+    // Paused while the frame was read: the preview has gone back to the stage's frame.
+    if (!mini.timer || run !== mini.run) return;
+    showMini(picture);
+    mini.drawn = null;             // what is shown is a played frame, not the stage's
+    if (mini.timer) mini.timer = setTimeout(tick, Math.max(20, (doc.frames[frame - 1] || { duration: 0.1 }).duration * 1000));
+  };
+  mini.timer = setTimeout(tick, 0);
+  $("miniplay").textContent = "Pause";
+  $("miniplay").setAttribute("aria-pressed", "true");
+}
+function stopMini() {
+  clearTimeout(mini.timer);
+  mini.timer = 0;
+  mini.run += 1;
+  mini.drawn = null;               // the canvas holds a played frame: the stage's is drawn again
+  $("miniplay").textContent = "Play";
+  $("miniplay").setAttribute("aria-pressed", "false");
+  draw();
+}
+// Everything drawn over the sprite, in this order, in the one paint a screen frame gets.
+// Each takes the canvas and { L, thick, part } and draws nothing when it has nothing to
+// show; what each draws depends on the canvas and what is under way, never on the size of
+// the sprite. The on-canvas transform handles go in this list.
+const OVERLAYS = [overlayPreview, overlayMoving, overlayGrids, overlayGuides, overlayAxes, overlaySelection,
+                  overlayCursor, overlayReadout, overlayRulers];
+// A shape on its way is shown with the same pixels it will put down; one over the most a
+// stroke can hold is shown as its outline, in red, and is not put down. A gradient is shown
+// as the picture of its own pixels.
+function overlayPreview(ctx, { L }) {
+  const { ox, oy, cell } = L;
+  if (drag.on && drag.gradient && drag.gradient.picture) {
+    const g = drag.gradient;
+    ctx.drawImage(g.picture, ox + g.box.x * cell, oy + g.box.y * cell, g.box.w * cell, g.box.h * cell);
+  }
+  if (!drag.on || !drag.preview) return;
+  const over = drag.preview.over;
+  ctx.fillStyle = over ? "#ff6b6b66" : drag.colour || pen.ink;
+  ctx.beginPath();
+  if (over) {                                // too large to put down: its box, in red, once
+    const b = drag.preview.box, x0 = clamp(b.x, -1, doc.w + 1), y0 = clamp(b.y, -1, doc.h + 1);
+    const x1 = clamp(b.x + b.w, -1, doc.w + 1), y1 = clamp(b.y + b.h, -1, doc.h + 1);
+    ctx.rect(ox + x0 * cell, oy + y0 * cell, (x1 - x0) * cell, (y1 - y0) * cell);
+  } else for (const [x, y] of drag.preview) ctx.rect(ox + x * cell, oy + y * cell, cell, cell);
+  ctx.fill();
+}
+function overlayMoving(ctx, { L }) {        // the area being carried, shown where it would land
+  if (!sel.moving || !sel.rect) return;
+  const r = sel.rect, m = sel.moving, x = L.ox + (r.x + m.dx) * L.cell, y = L.oy + (r.y + m.dy) * L.cell;
+  ctx.globalAlpha = 0.85;
+  if (m.picture) ctx.drawImage(m.picture, x, y, r.w * L.cell, r.h * L.cell);
+  else ctx.drawImage(doc.buf, r.x, r.y, r.w, r.h, x, y, r.w * L.cell, r.h * L.cell);
+  ctx.globalAlpha = 1;
+}
+// The grids: only the lines on the canvas, each one device pixel wide (two on a screen at
+// 200%), all of a grid in one fill. The tile grid of a tilemap layer, the custom grid with
+// its own colour, size and offset, and the pixel grid from its zoom up; then the border.
+function overlayGrids(ctx, { L, thick }) {
+  const { ox, oy, w, h, cell, ratio } = L, v = viewOf();
   const left = Math.max(0, ox), top = Math.max(0, oy), right = Math.min(L.cw, ox + w), bottom = Math.min(L.ch, oy + h);
-  const lines = (stepX, stepY, colour) => {
-    ctx.fillStyle = colour;
+  const lines = (xs, ys, colour, alpha) => {
+    ctx.fillStyle = colour; ctx.globalAlpha = alpha;
     ctx.beginPath();
-    for (const x of visibleLines(ox, cell, stepX, doc.w, L.cw)) ctx.rect(x, top, thick, bottom - top);
-    for (const y of visibleLines(oy, cell, stepY, doc.h, L.ch)) ctx.rect(left, y, right - left, thick);
+    for (const x of xs) ctx.rect(x, top, thick, bottom - top);
+    for (const y of ys) ctx.rect(left, y, right - left, thick);
     ctx.fill();
+    ctx.globalAlpha = 1;
   };
   if (right > left && bottom > top) {
     const tiled = tileLayer();
-    if (tiled && tiled.tileWidth * cell >= 4 * ratio && tiled.tileHeight * cell >= 4 * ratio) lines(tiled.tileWidth, tiled.tileHeight, "#ffb45499");
-    if (cam.grid && cam.zoom >= 6) lines(1, 1, "#0c0f2255");
+    if (tiled && tiled.tileWidth * cell >= 4 * ratio && tiled.tileHeight * cell >= 4 * ratio) {
+      lines(visibleLines(ox, cell, tiled.tileWidth, doc.w, L.cw), visibleLines(oy, cell, tiled.tileHeight, doc.h, L.ch), "#ffb454", 0.6);
+    }
+    const g = v.grid;
+    if (g.on && g.w * cell >= 4 * ratio && g.h * cell >= 4 * ratio) {
+      lines(gridLines(ox, cell, g.w, g.x, doc.w, L.cw), gridLines(oy, cell, g.h, g.y, doc.h, L.ch), g.colour, g.opacity);
+    }
+    if (cam.grid && cam.zoom >= v.pixelFrom) lines(visibleLines(ox, cell, 1, doc.w, L.cw), visibleLines(oy, cell, 1, doc.h, L.ch), "#0c0f22", 1 / 3);
   }
   ctx.strokeStyle = "#a595ff66"; ctx.lineWidth = thick;
   ctx.strokeRect(ox - thick / 2, oy - thick / 2, w + thick, h + thick);
-  if (box2 || outlining) {
-    // A box is outlined just inside its pixels; a free-form selection along the edges
-    // between selected and unselected pixels; an outline being drawn through the centres
-    // of the pixels the pointer passed, closed back to where it started.
-    const edge = new Path2D(), half = thick / 2;
-    if (outlining) {
-      drag.outline.forEach(([x, y], index) => edge[index ? "lineTo" : "moveTo"](ox + (x + 0.5) * cell, oy + (y + 0.5) * cell));
-      edge.closePath();
-    } else {
-      const bx = box2.x + (shift ? shift.dx : 0), by = box2.y + (shift ? shift.dy : 0);
-      if (box2.mask) {
-        for (const [x0, y0, x1, y1] of cachedSides(box2.mask)) {
-          edge.moveTo(ox + (bx + x0) * cell + half, oy + (by + y0) * cell + half);
-          edge.lineTo(ox + (bx + x1) * cell + half, oy + (by + y1) * cell + half);
-        }
-      } else edge.rect(ox + bx * cell + half, oy + by * cell + half, box2.w * cell - thick, box2.h * cell - thick);
-    }
-    ctx.lineWidth = thick;
-    ctx.setLineDash([4 * thick, 3 * thick]);
-    ctx.strokeStyle = "#0c0f22"; ctx.stroke(edge);
-    ctx.lineDashOffset = 3.5 * thick;
-    ctx.strokeStyle = "#ffb454"; ctx.stroke(edge);
-    ctx.setLineDash([]); ctx.lineDashOffset = 0;
+}
+// The guides, across the whole canvas, in one stroke.
+function overlayGuides(ctx, { L, thick }) {
+  const g = viewOf().guides;
+  if (!g.x.length && !g.y.length) return;
+  ctx.beginPath();
+  for (const x of g.x) { const at = L.ox + x * L.cell; ctx.moveTo(at, 0); ctx.lineTo(at, L.ch); }
+  for (const y of g.y) { const at = L.oy + y * L.cell; ctx.moveTo(0, at); ctx.lineTo(L.cw, at); }
+  ctx.strokeStyle = "#6fe0c2cc"; ctx.lineWidth = thick; ctx.stroke();
+}
+// The symmetry axes, dashed, across the sprite.
+function overlayAxes(ctx, { L, thick }) {
+  const axes = symmetryAxes();
+  if (!axes) return;
+  ctx.beginPath();
+  if (axes.x !== null) { const at = L.ox + axes.x / 2 * L.cell; ctx.moveTo(at, L.oy); ctx.lineTo(at, L.oy + L.h); }
+  if (axes.y !== null) { const at = L.oy + axes.y / 2 * L.cell; ctx.moveTo(L.ox, at); ctx.lineTo(L.ox + L.w, at); }
+  ctx.lineWidth = thick; ctx.setLineDash([6 * thick, 4 * thick]);
+  ctx.strokeStyle = "#ff7285"; ctx.stroke();
+  ctx.setLineDash([]);
+}
+function overlaySelection(ctx, { L, thick }) {
+  const { ox, oy, cell } = L;
+  let box2 = sel.rect;
+  if (drag.on && pen.tool === "select" && !sel.moving && drag.from && drag.to) box2 = boxOf(drag.from, drag.to);
+  const outlining = drag.on && pen.tool === "lasso" && !sel.moving && drag.outline;
+  if (outlining) box2 = null;
+  if (!box2 && !outlining) return;
+  const shift = sel.moving && sel.rect ? sel.moving : null;
+  // A box is outlined just inside its pixels; a free-form selection along the edges
+  // between selected and unselected pixels; an outline being drawn through the centres
+  // of the pixels the pointer passed, closed back to where it started.
+  const edge = new Path2D(), half = thick / 2;
+  if (outlining) {
+    drag.outline.forEach(([x, y], index) => edge[index ? "lineTo" : "moveTo"](ox + (x + 0.5) * cell, oy + (y + 0.5) * cell));
+    edge.closePath();
+  } else {
+    const bx = box2.x + (shift ? shift.dx : 0), by = box2.y + (shift ? shift.dy : 0);
+    if (box2.mask) {
+      for (const [x0, y0, x1, y1] of cachedSides(box2.mask)) {
+        edge.moveTo(ox + (bx + x0) * cell + half, oy + (by + y0) * cell + half);
+        edge.lineTo(ox + (bx + x1) * cell + half, oy + (by + y1) * cell + half);
+      }
+    } else edge.rect(ox + bx * cell + half, oy + by * cell + half, box2.w * cell - thick, box2.h * cell - thick);
+  }
+  ctx.lineWidth = thick;
+  ctx.setLineDash([4 * thick, 3 * thick]);
+  ctx.strokeStyle = "#0c0f22"; ctx.stroke(edge);
+  ctx.lineDashOffset = 3.5 * thick;
+  ctx.strokeStyle = "#ffb454"; ctx.stroke(edge);
+  ctx.setLineDash([]); ctx.lineDashOffset = 0;
+}
+// The sides of a set of pixels that face a pixel not in it, as [x0, y0, x1, y1] in sprite
+// pixels: the outline of exactly those pixels, worked out from them alone, so its cost is
+// the number of pixels and not the size of the box they are spread over.
+function pixelOutline(pixels) {
+  const on = new Set(pixels.map(([x, y]) => x + "," + y)), out = [];
+  for (const [x, y] of pixels) {
+    if (!on.has(x + "," + (y - 1))) out.push([x, y, x + 1, y]);
+    if (!on.has(x + "," + (y + 1))) out.push([x, y + 1, x + 1, y + 1]);
+    if (!on.has((x - 1) + "," + y)) out.push([x, y, x, y + 1]);
+    if (!on.has((x + 1) + "," + y)) out.push([x + 1, y, x + 1, y + 1]);
+  }
+  return out;
+}
+// The tools whose cursor is their brush: the pixels a dab at the pointer would write, from
+// `pixelSet`, outlined. Shown only, never written.
+const BRUSHED = ["pencil", "eraser", "shade", "line", "rect", "ellipse"];
+function cursorPixels(point) {
+  if (!point || drag.on || tileLayer() || keys.space) return null;
+  if (BRUSHED.includes(pen.tool)) return pixelSet([[point.x, point.y]], brushOptions(pen.tool));
+  if (["fill", "wand", "gradient", "picker"].includes(pen.tool) && point.x >= 0 && point.y >= 0 && point.x < doc.w && point.y < doc.h) return [[point.x, point.y]];
+  return null;
+}
+function overlayCursor(ctx, { L, thick }) {
+  const pixels = cursorPixels(hover.point);
+  if (!pixels) return;
+  const edge = new Path2D(), { ox, oy, cell } = L;
+  for (const [x0, y0, x1, y1] of pixelOutline(pixels)) { edge.moveTo(ox + x0 * cell, oy + y0 * cell); edge.lineTo(ox + x1 * cell, oy + y1 * cell); }
+  ctx.lineWidth = thick;
+  ctx.strokeStyle = "#0c0f22"; ctx.stroke(edge);
+  ctx.setLineDash([2 * thick, 2 * thick]);
+  ctx.strokeStyle = "#e9ecff"; ctx.stroke(edge);
+  ctx.setLineDash([]);
+}
+// What a drag measures, said beside the pointer: width by height for the box tools, length
+// and angle for the line, how many pixels for a fill or the wand, where a guide or the axis
+// is going.
+function dragWords() {
+  if (!drag.on || drag.pan) return "";
+  const h = drag.handle;
+  if (h && h.kind === "guide") return h.at === null ? "Let go on a ruler to remove" : (h.axis === "x" ? "x " : "y ") + h.at;
+  if (h && h.kind === "axis") return "Axis " + (h.axis === "x" ? "x " : "y ") + symmetryAxes()[h.axis] / 2;
+  if (h) return "";
+  if (drag.wand || pen.tool === "fill") return (drag.picked || 0).toLocaleString("en-US") + " px";
+  if (!drag.from || !drag.to) return "";
+  if (pen.tool === "line" || pen.tool === "gradient") return lineWords(drag.from, drag.to, pen.tool === "line" ? drag.mods : null);
+  if (["rect", "ellipse", "select"].includes(pen.tool) && !sel.moving) {
+    const [a, b] = pen.tool === "rect" || pen.tool === "ellipse" ? shapeCorners(drag.from, drag.to, drag.mods && drag.mods.shift, drag.mods && drag.mods.alt) : [drag.from, drag.to];
+    const r = boxOf(a, b);
+    return r.w + " x " + r.h;
+  }
+  return "";
+}
+// A line's length in pixels, both halves for one drawn from its centre, and its angle
+// counter-clockwise from the right, as the eye reads it, to a tenth of a degree.
+function lineWords(from, to, mods) {
+  const m = mods || {}, step = m.shift ? constrainedStep(from, to) : null;
+  const n = step ? step.n : Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) + 1, end = step ? step.at(n - 1) : [to.x, to.y];
+  const deg = Math.round(Math.atan2(from.y - end[1], end[0] - from.x) * 1800 / Math.PI) / 10;
+  return (m.alt ? 2 * n - 1 : n) + " px at " + (deg < 0 ? Math.round((deg + 360) * 10) / 10 : deg) + " deg";
+}
+function overlayReadout(ctx, { L }) {
+  const words = dragWords();
+  if (!words || !hover.at) return;
+  const size = Math.round(11 * L.ratio), x = Math.min(hover.at.x + 14 * L.ratio, L.cw - 8 * size), y = Math.max(hover.at.y - 10 * L.ratio, size + 4);
+  ctx.font = size + "px sans-serif";
+  const measured = ctx.measureText(words), wide = measured && measured.width > 0 ? measured.width : words.length * size * 0.6;
+  ctx.fillStyle = "#0c0f22dd"; ctx.fillRect(x - 4, y - size, wide + 8, size + 6);
+  ctx.fillStyle = "#e9ecff"; ctx.fillText(words, x, y);
+}
+// Rulers along the top and the left, numbered in sprite pixels, with the pointer's place
+// marked, the guides' places and the axes' places on them; guides are dragged out of them.
+function rulerBand(L) { return cam.rulers ? Math.round(16 * L.ratio) : 0; }
+function overlayRulers(ctx, { L }) {
+  const band = rulerBand(L);
+  if (!band) return;
+  const { ox, oy, cell } = L, step = rulerStep(cell, 48 * L.ratio);
+  ctx.fillStyle = "#14182f"; ctx.fillRect(0, 0, L.cw, band); ctx.fillRect(0, 0, band, L.ch);
+  const marks = new Path2D(), size = Math.round(9 * L.ratio);
+  ctx.font = size + "px sans-serif"; ctx.fillStyle = "#98a0cc";
+  for (let k = Math.floor(-ox / cell / step); ox + k * step * cell < L.cw; k++) {
+    const at = Math.round(ox + k * step * cell);
+    if (at < band) continue;
+    marks.moveTo(at + 0.5, band * 0.45); marks.lineTo(at + 0.5, band);
+    ctx.fillText(String(k * step), at + 2 * L.ratio, size);
+  }
+  for (let k = Math.floor(-oy / cell / step); oy + k * step * cell < L.ch; k++) {
+    const at = Math.round(oy + k * step * cell);
+    if (at < band) continue;
+    marks.moveTo(band * 0.45, at + 0.5); marks.lineTo(band, at + 0.5);
+    ctx.fillText(String(k * step), 1, at + size + 1);
+  }
+  ctx.strokeStyle = "#3a4274"; ctx.lineWidth = 1; ctx.stroke(marks);
+  const v = viewOf(), axes = symmetryAxes(), pins = new Path2D();
+  for (const x of v.guides.x) pins.rect(ox + x * cell - 2 * L.ratio, 0, 4 * L.ratio, band);
+  for (const y of v.guides.y) pins.rect(0, oy + y * cell - 2 * L.ratio, band, 4 * L.ratio);
+  ctx.fillStyle = "#6fe0c2"; ctx.fill(pins);
+  if (axes) {
+    const handles = new Path2D();
+    if (axes.x !== null) handles.rect(ox + axes.x / 2 * cell - 3 * L.ratio, 0, 6 * L.ratio, band);
+    if (axes.y !== null) handles.rect(0, oy + axes.y / 2 * cell - 3 * L.ratio, band, 6 * L.ratio);
+    ctx.fillStyle = "#ff7285"; ctx.fill(handles);
+  }
+  const p = hover.point;
+  if (p) {
+    ctx.fillStyle = "#ffb454";
+    ctx.fillRect(ox + p.x * cell, band - 3 * L.ratio, Math.max(1, cell), 3 * L.ratio);
+    ctx.fillRect(band - 3 * L.ratio, oy + p.y * cell, 3 * L.ratio, Math.max(1, cell));
   }
 }
 // Every change of the view goes through here, so the sprite always stays in sight.
@@ -784,48 +1284,246 @@ function spot(event) {
   const L = stageLayout(), at = deviceAt(event, L);
   return pixelUnder(L, at.x, at.y);
 }
-function line(a, b) {
+// A list that says it went past what was allowed, so nothing of it is used.
+function overList() { const out = []; out.over = true; return out; }
+// The pixels of a line from `a` to `b`. Past `limit` pixels (when given) none are listed:
+// the length is known before the first is.
+function line(a, b, limit) {
+  if (limit && Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y)) + 1 > limit) return overList();
   const points = [];
+  lineWalk(a, b, (x, y) => { points.push([x, y]); });
+  return points;
+}
+// Each pixel of the line from `a` to `b` in turn, given to `visit`, without listing them.
+function lineWalk(a, b, visit) {
   let x = a.x, y = a.y;
   const dx = Math.abs(b.x - a.x), dy = -Math.abs(b.y - a.y), sx = a.x < b.x ? 1 : -1, sy = a.y < b.y ? 1 : -1;
   let err = dx + dy;
   for (;;) {
-    points.push([x, y]);
+    visit(x, y);
     if (x === b.x && y === b.y) break;
     const twice = 2 * err;
     if (twice >= dy) { err += dy; x += sx; }
     if (twice <= dx) { err += dx; y += sy; }
   }
-  return points;
 }
 const SHAPES = ["line", "rect", "ellipse"];
 function boxOf(a, b) {
   const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
   return { x, y, w: Math.abs(a.x - b.x) + 1, h: Math.abs(a.y - b.y) + 1 };
 }
-// An ellipse fitted to the box: a pixel is in when its centre is inside the curve. An
-// ellipse meets its box only at the middle of each side, so with three or more pixels
-// each way the four corners are out, which the centre test alone lets in for a 3x3 box
-// (it drew a square). With two or fewer either way the box is all there is, as in
-// Aseprite. Up to 4 x 4 this is pixel for pixel what Aseprite's own ellipse tool draws.
-function ellipseInside(r) {
-  const cx = r.x + r.w / 2, cy = r.y + r.h / 2, rx = r.w / 2, ry = r.h / 2;
-  const x1 = r.x + r.w - 1, y1 = r.y + r.h - 1, round = r.w > 2 && r.h > 2;
-  return (x, y) => !(round && (x === r.x || x === x1) && (y === r.y || y === y1)) &&
-    ((x + 0.5 - cx) / rx) ** 2 + ((y + 0.5 - cy) / ry) ** 2 <= 1;
+// Row `j` (0 at the top) of a filled ellipse `w` by `h` pixels, as [first, last] column,
+// worked out in constant time. A pixel is in when its centre is inside the curve: column i
+// is in when |2i + 1 - w| <= w * sqrt(1 - v^2), v being the row's centre on the same -1 to
+// 1 scale, so each row is symmetric about the middle and row j matches row h - 1 - j. The
+// ellipse touches every side of its box: the middle row (or two) is the box's full width,
+// and a row the test leaves empty keeps its centre pixel (one, or two for an even width),
+// so a thin ellipse reaches its top and bottom. With three or more pixels each way the
+// four corners are out (the centre test alone drew a 3 x 3 square); with two or fewer
+// either way the box is all there is, as in Aseprite. Up to 4 x 4 this is pixel for pixel
+// what Aseprite's own ellipse tool draws.
+function ellipseSpan(w, h, j) {
+  if (w <= 2 || h <= 2 || Math.abs(2 * j + 1 - h) <= 1) return [0, w - 1];
+  const v = (2 * j + 1 - h) / h, t = w * Math.sqrt(Math.max(0, 1 - v * v));
+  let reach = Math.floor(t + 1e-9);
+  if ((reach - (w - 1)) % 2) reach -= 1;            // |2i + 1 - w| has the parity of w - 1
+  if (reach < 0) reach = (w - 1) % 2;               // empty: the centre pixel or pixels
+  if ((j === 0 || j === h - 1) && reach === w - 1) reach -= 2;    // no corners
+  return [(w - 1 - reach) / 2, (w - 1 + reach) / 2];
 }
-function shape(a, b) {
-  if (pen.tool === "line") return line(a, b);
-  const r = boxOf(a, b), x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
-  const inside = pen.tool === "ellipse" ? ellipseInside(r) : () => true;
+// As a test for one pixel, for the round brush.
+function ellipseInside(r) {
+  return (x, y) => {
+    if (y < r.y || y >= r.y + r.h) return false;
+    const [from, to] = ellipseSpan(r.w, r.h, y - r.y);
+    return x >= r.x + from && x <= r.x + to;
+  };
+}
+// Row y of the filled rectangle or ellipse in box `r`, as [first x, last x].
+function shapeSpan(r, y, round) {
+  if (!round) return [r.x, r.x + r.w - 1];
+  const [from, to] = ellipseSpan(r.w, r.h, y - r.y);
+  return [r.x + from, r.x + to];
+}
+// The pixels of a rectangle or ellipse from `a` to `b` (a line, for the line tool), filled
+// with `solid` (left out, the pen's own setting). Worked out a row at a time from its
+// spans, so an outline costs its perimeter and not its area. With `clip` (from `clipFor`)
+// only the centres inside its rectangles are listed, the ones whose stamp can still put a
+// pixel down, and past `clip.limit` of them the list stops and is marked `over`: a filled
+// rectangle with more than that inside the rectangles is refused before any is listed. No
+// call does more than the rows of its rectangles and `limit` pixels of work, whatever the box.
+function shape(a, b, solid, clipped) {
+  // Left out, the canvas in use bounds it (null asks for the whole box, for the tests).
+  const clip = clipped !== undefined ? clipped : typeof doc !== "undefined" && doc.w ? shapeClip() : null;
+  if (pen.tool === "line") return clip ? clippedLine(a, b, {}, clip) : line(a, b);
+  const r = boxOf(a, b), y1 = r.y + r.h - 1, filled = solid === undefined ? pen.solid : solid, round = pen.tool === "ellipse";
+  const limit = clip ? clip.limit : Infinity, rects = clip ? clip.rects : [{ x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }];
+  const top = Math.max(r.y, Math.min(...rects.map((c) => c.y0))), bottom = Math.min(y1, Math.max(...rects.map((c) => c.y1)));
+  if (filled && !round && clip && clippedArea({ x0: r.x, y0: r.y, x1: r.x + r.w - 1, y1 }, rects) > limit) return overList();
   const points = [];
-  for (let y = r.y; y <= y1; y++) for (let x = r.x; x <= x1; x++) {
-    if (!inside(x, y)) continue;
-    const edge = x === r.x || x === x1 || y === r.y || y === y1 ||
-                 !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y - 1) || !inside(x, y + 1);
-    if (pen.solid || edge) points.push([x, y]);
+  for (let y = top; y <= bottom; y++) {
+    const cols = clipRuns(rects, y);
+    if (!cols.length) continue;
+    const s = shapeSpan(r, y, round);
+    let runs = [s];
+    if (!filled && y !== r.y && y !== y1) {
+      // inside: its neighbours left and right, above and below, are all in the shape
+      const up = shapeSpan(r, y - 1, round), down = shapeSpan(r, y + 1, round);
+      const lo = Math.max(s[0] + 1, up[0], down[0]), hi = Math.min(s[1] - 1, up[1], down[1]);
+      if (lo <= hi) runs = [[s[0], lo - 1], [hi + 1, s[1]]];
+    }
+    for (const [from, to] of runs) {
+      for (const [left, right] of cols) {
+        for (let x = Math.max(from, left), end = Math.min(to, right); x <= end; x++) {
+          points.push([x, y]);
+          if (points.length > limit) { points.over = true; return points; }
+        }
+      }
+    }
   }
   return points;
+}
+// The columns of row `y` inside any of the rectangles `rects` ({ x0, y0, x1, y1 }, inclusive),
+// as [first, last] runs, left to right, none overlapping.
+function clipRuns(rects, y) {
+  const spans = rects.filter((c) => y >= c.y0 && y <= c.y1).map((c) => [c.x0, c.x1]).sort((p, q) => p[0] - q[0]);
+  const out = [];
+  for (const [from, to] of spans) {
+    const last = out[out.length - 1];
+    if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to);
+    else out.push([from, to]);
+  }
+  return out;
+}
+// How many cells of box `b` lie inside any of `rects`, counted once each, from the few bands
+// of rows the rectangles' edges make (four rectangles at most, so a handful of bands).
+function clippedArea(b, rects) {
+  const edges = [...new Set(rects.flatMap((c) => [c.y0, c.y1 + 1]).concat([b.y0, b.y1 + 1]))].sort((p, q) => p - q);
+  let total = 0;
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const y = edges[i], rows = edges[i + 1] - y;
+    if (y < b.y0 || y > b.y1) continue;
+    for (const [from, to] of clipRuns(rects, y)) total += rows * Math.max(0, Math.min(to, b.x1) - Math.max(from, b.x0) + 1);
+  }
+  return total;
+}
+// Where a shape's centres can still put a pixel down, as the later stages will see it. A
+// pixel lands only on the canvas (`w` by `h`) inside the selection's box (`s`), so those are
+// the target; under symmetry (`axes`, as `pixelSet` takes them) a centre also lands through
+// each of its mirror images, so the target's mirror images join it; and a brush `size`
+// across reaches from its centre, so each rectangle grows by that reach. At most `limit`
+// centres are listed. No rectangle is ever narrower than what `pixelSet` could keep, so the
+// clipped shape puts down exactly what the whole one would.
+function clipFor(w, h, s, axes, size, limit) {
+  const x0 = s ? Math.max(0, s.x) : 0, y0 = s ? Math.max(0, s.y) : 0;
+  const x1 = s ? Math.min(w, s.x + s.w) - 1 : w - 1, y1 = s ? Math.min(h, s.y + s.h) - 1 : h - 1;
+  if (x0 > x1 || y0 > y1) return { rects: [], limit };
+  const n = Math.max(1, Math.floor(size) || 1), half = Math.floor((n - 1) / 2), after = n - 1 - half;
+  // a centre c stamps c - half to c + after, so it reaches a target from x0 - after to x1 + half
+  const xs = [[x0, x1]], ys = [[y0, y1]];
+  if (axes && Number.isFinite(axes.x)) xs.push([axes.x - 1 - x1, axes.x - 1 - x0]);
+  if (axes && Number.isFinite(axes.y)) ys.push([axes.y - 1 - y1, axes.y - 1 - y0]);
+  const rects = [];
+  for (const [a, b] of xs) for (const [c, d] of ys) rects.push({ x0: a - after, x1: b + half, y0: c - after, y1: d + half });
+  return { rects, limit };
+}
+// The clip for the canvas, selection, symmetry and brush in use: at most four strokes'
+// worth of centres (a dither pattern can leave out three in four of the pixels), or, inside
+// a selection, eight selections' worth: a selection's box (at most SELECTION_CAP cells)
+// grown by the largest brush's reach, and its three mirror images, all fit (4 x 271 x 271
+// for a 256 x 256 box), so a selection drawn into is never refused for the canvas around it.
+function shapeClip() {
+  return clipFor(doc.w, doc.h, sel.rect, symmetryAxes(), pen.size, sel.rect ? 8 * SELECTION_CAP : 4 * EDIT_CAP);
+}
+// The corners of a rectangle or ellipse dragged from `a` to `b`. With `square` both sides
+// take the longer one, toward the pointer, for a square or a circle. With `centre` the drag
+// began at the middle, so the box reaches as far the other way and is always an odd number
+// of pixels across, centred on `a`.
+function shapeCorners(a, b, square, centre) {
+  let dx = b.x - a.x, dy = b.y - a.y;
+  if (square) {
+    const n = Math.max(Math.abs(dx), Math.abs(dy));
+    dx = (dx < 0 ? -1 : 1) * n; dy = (dy < 0 ? -1 : 1) * n;
+  }
+  return centre ? [{ x: a.x - dx, y: a.y - dy }, { x: a.x + dx, y: a.y + dy }] : [a, { x: a.x + dx, y: a.y + dy }];
+}
+// Shift on the line tool: the line from `a` toward `b` at whichever of 0, 45 and 90 degrees
+// and the pixel-art slopes 2:1 and 1:2 is nearest in angle. Laid out here rather than by
+// Bresenham, so a 2:1 line steps one pixel across for exactly every two along, in even
+// runs from its first pixel. As long as the pointer is along its longer side.
+const SLOPES = [[1, 0], [2, 1], [1, 1], [1, 2], [0, 1]];
+// The slope chosen and the pixel count, and pixel i of that line, in constant time.
+function constrainedStep(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+  const ax = Math.abs(dx), ay = Math.abs(dy), angle = Math.atan2(ay, ax);
+  let best = SLOPES[0], gap = Infinity;
+  for (const s of SLOPES) {
+    const g = Math.abs(Math.atan2(s[1], s[0]) - angle);
+    if (g < gap - 1e-12) { gap = g; best = s; }
+  }
+  const [run, rise] = best, n = (run > rise ? ax : run < rise ? ay : Math.max(ax, ay)) + 1;
+  const at = (i) => {
+    const along = run >= rise ? [i, Math.floor(i * rise / run)] : [Math.floor(i * run / rise), i];
+    return [a.x + sx * along[0], a.y + sy * along[1]];
+  };
+  return { n, at };
+}
+function constrainedLine(a, b, limit) {
+  const step = constrainedStep(a, b), points = [];
+  if (limit && step.n > limit) return overList();
+  for (let i = 0; i < step.n; i++) points.push(step.at(i));
+  return points;
+}
+// The centres of a shape being dragged, with the modifiers held: Shift constrains (a line's
+// angle, a square, a circle), Alt draws from the centre, Ctrl fills.
+// With `clip` (see `shape`) the work is bounded however far the pointer is dragged.
+function shapeCentres(from, to, mods, clip) {
+  const m = mods || {};
+  if (pen.tool === "line") {
+    if (!clip) {
+      const points = m.shift ? constrainedLine(from, to) : line(from, to);
+      return m.alt ? points.concat(points.slice(1).map(([x, y]) => [2 * from.x - x, 2 * from.y - y])) : points;
+    }
+    return clippedLine(from, to, m, clip);
+  }
+  const [a, b] = shapeCorners(from, to, m.shift, m.alt);
+  return shape(a, b, pen.solid || Boolean(m.ctrl), clip);
+}
+// The most pixels a line is walked for. Its length is known before it is walked, and no
+// pointer reaches this far from where it was pressed (a quarter of a million sprite pixels).
+const LINE_MAX = 262144;
+// A line being dragged (`mods` as for `shapeCentres`), with only the centres inside `clip`
+// listed, the line itself first and then, with Alt, its other half, as unclipped. Walked
+// without being listed, so a line far longer than the canvas costs its length and no more.
+function clippedLine(from, to, mods, clip) {
+  const step = mods.shift ? constrainedStep(from, to) : null;
+  const n = step ? step.n : Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) + 1;
+  if (n > LINE_MAX) return overList();
+  const inside = (x, y) => clip.rects.some((c) => x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1);
+  const ahead = [], behind = [];
+  let first = true;
+  const visit = (x, y) => {
+    if (ahead.length + behind.length > clip.limit) return;    // over already: nothing more is kept
+    if (inside(x, y)) ahead.push([x, y]);
+    if (mods.alt && !first && inside(2 * from.x - x, 2 * from.y - y)) behind.push([2 * from.x - x, 2 * from.y - y]);
+    first = false;
+  };
+  if (step) for (let i = 0; i < n; i++) visit(...step.at(i));
+  else lineWalk(from, to, visit);
+  if (ahead.length + behind.length > clip.limit) return overList();
+  return ahead.concat(behind);
+}
+// The box a shape being dragged covers, for showing one that is too large without
+// listing its pixels.
+function shapeBox(from, to, mods) {
+  const m = mods || {};
+  if (pen.tool === "line") {
+    const end = m.shift ? (() => { const s = constrainedStep(from, to); return s.at(s.n - 1); })() : [to.x, to.y];
+    const start = m.alt ? { x: 2 * from.x - end[0], y: 2 * from.y - end[1] } : from;
+    return boxOf(start, { x: end[0], y: end[1] });
+  }
+  const [a, b] = shapeCorners(from, to, m.shift, m.alt);
+  return boxOf(a, b);
 }
 // Whether a pixel is selected in the selection `r`, or true with none: a selection is a mask.
 function selectedIn(r, x, y) {
@@ -834,25 +1532,151 @@ function selectedIn(r, x, y) {
   return !r.mask || Boolean(r.mask[y - r.y][x - r.x]);
 }
 function inSelection(x, y) { return selectedIn(sel.rect, x, y); }
+// The pixels of a brush `size` across, as offsets from the pixel it is centred on (the one
+// left of and above the middle, for an even size). Square, or a disc: a pixel is in when
+// its centre is inside the circle, and a disc three or more across leaves out its box's
+// four corners (as the ellipse does), so it never has a stray pixel at a corner. The same
+// rule both ways, so every disc is symmetric left to right and top to bottom.
+const BRUSH_MAX = 16;
+function brushOffsets(size, round) {
+  const n = Math.max(1, Math.floor(size) || 1), half = Math.floor((n - 1) / 2), out = [];
+  const inside = round ? ellipseInside({ x: 0, y: 0, w: n, h: n }) : null;
+  for (let dy = 0; dy < n; dy++) for (let dx = 0; dx < n; dx++) if (!inside || inside(dx, dy)) out.push([dx - half, dy - half]);
+  return out;
+}
+// A pixel and its copies under symmetry. `axes.x` is twice the x of a vertical axis, so an
+// even number is an edge between two pixels and an odd one runs through a pixel's centre
+// (which is then its own copy); it mirrors left to right. `axes.y` is the same for a
+// horizontal axis, mirroring top to bottom. Pixel x has its centre at x + 0.5, and its
+// mirror image's centre is at axis * 2 - x - 0.5, which is pixel axes.x - 1 - x.
+// `pixelSet` works the same copies out in place, for speed; a test holds the two together.
+function mirrorCopies(x, y, axes) {
+  const out = [[x, y]];
+  if (!axes) return out;
+  if (Number.isFinite(axes.x) && axes.x - 1 - x !== x) out.push([axes.x - 1 - x, y]);
+  if (Number.isFinite(axes.y) && axes.y - 1 - y !== y) for (const [cx] of out.slice()) out.push([cx, axes.y - 1 - y]);
+  return out;
+}
+// Whether a dither pattern draws at a pixel. Worked out from the sprite's own x and y, so
+// the pattern lines up across strokes wherever each one starts: "checker" every other
+// pixel, "25" one in each 2 x 2 block, "75" three in each.
+function ditherKeeps(pattern, x, y) {
+  if (pattern === "checker") return (x + y) % 2 === 0;
+  if (pattern === "25") return x % 2 === 0 && y % 2 === 0;
+  if (pattern === "75") return !(x % 2 === 1 && y % 2 === 1);
+  return true;
+}
 // The one place the pixels a tool puts down are worked out, for a dab, a line, a shape and
-// a fill alike. Each point is stamped with the brush (`size` pixels square, centred on it),
-// and again mirrored left to right when `mirror` is on; a pixel is kept only on the canvas
-// (`w` by `h`), inside the selection `sel`, and, with `dither` on, on the checker's even
-// squares. Each pixel comes once, in the order first reached. A shape shown while it is
-// dragged and the shape put down when it is let go come from the same call, so they are
-// the same pixels. Past `cap` pixels it stops early and marks the result `over`.
+// a fill alike. Each point is stamped with the brush (`size` across, `shape` "square" or
+// "round", centred on it), with its copies under symmetry (`axes`; `mirror: true` is left
+// to right about the middle); a pixel is kept only on the canvas (`w` by `h`), inside the
+// selection `sel`, and where the `dither` pattern draws (true is the checker). Each pixel
+// comes once, in the order first reached. A shape shown while it is dragged and the shape
+// put down when it is let go come from the same call, so they are the same pixels, and so
+// does the outline of the brush under the pointer. Past `cap` pixels it stops early and
+// marks the result `over`.
 function pixelSet(points, o) {
-  const size = Math.max(1, o.size || 1), half = Math.floor((size - 1) / 2), seen = new Set(), out = [];
+  if (points.over) return overList();
+  const offsets = brushOffsets(o.size || 1, o.shape === "round"), seen = new Set(), out = [];
+  const axes = o.mirror === true ? { x: o.w, y: null } : o.axes || null, pattern = o.dither === true ? "checker" : o.dither || "";
+  const reach = Math.floor(((o.size || 1) - 1) / 2) + 1;
+  // One pixel, decided once: kept when it is on the canvas, in the selection and where the
+  // pattern draws. Keyed by number (it is on the canvas by then), and the copies worked out
+  // in place rather than listed, which is what keeps a wide mirrored brush quick.
+  const take = (x, y) => {
+    if (x < 0 || y < 0 || x >= o.w || y >= o.h) return false;
+    const key = y * o.w + x;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (!ditherKeeps(pattern, x, y) || !selectedIn(o.sel, x, y)) return false;
+    out.push([x, y]);
+    return Boolean(o.cap && out.length > o.cap);
+  };
+  const ax = axes && Number.isFinite(axes.x) ? axes.x - 1 : null, ay = axes && Number.isFinite(axes.y) ? axes.y - 1 : null;
+  // Past STAMP_WORK stamp pixels the stamps are not visited one by one: they are joined into
+  // runs a row at a time first (`pixelRuns`), which costs no more than the pixels it keeps.
+  const copies = (ax !== null ? 2 : 1) * (ay !== null ? 2 : 1);
+  if (points.length * offsets.length * copies > STAMP_WORK) return pixelRuns(points, offsets, o, ax, ay, pattern);
+  // Whether a stamp's columns (or rows), or their mirror images, can meet the canvas. Its
+  // copies are every pairing of its own or mirrored columns with its own or mirrored rows,
+  // so it puts nothing down only when its columns and theirs miss, or its rows and theirs.
+  const meets = (c, size, axis) => (c + reach >= 0 && c - reach < size) ||
+                                   (axis !== null && axis - c + reach >= 0 && axis - c - reach < size);
   for (const [cx, cy] of points) {
-    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) {
-      const px = cx - half + dx, y = cy - half + dy;
-      for (const x of o.mirror ? [px, o.w - 1 - px] : [px]) {
-        if (x < 0 || y < 0 || x >= o.w || y >= o.h || (o.dither && (x + y) % 2) || !selectedIn(o.sel, x, y)) continue;
-        const key = x + "," + y;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push([x, y]);
-        if (o.cap && out.length > o.cap) { out.over = true; return out; }
+    if (!meets(cx, o.w, ax) || !meets(cy, o.h, ay)) continue;
+    for (const [dx, dy] of offsets) {
+      const x = cx + dx, y = cy + dy;
+      // the same copies, in the same order, as `mirrorCopies`
+      if (take(x, y) || (ax !== null && ax - x !== x && take(ax - x, y)) ||
+          (ay !== null && ay - y !== y && (take(x, ay - y) || (ax !== null && ax - x !== x && take(ax - x, ay - y))))) {
+        out.over = true;
+        return out;
+      }
+    }
+  }
+  return out;
+}
+// The most stamp pixels `pixelSet` visits one at a time (a stamp's pixel and each of its
+// copies is one): a few tens of milliseconds. Past it the same pixels come from `pixelRuns`.
+const STAMP_WORK = 2000000;
+// `pixelSet` for many stamps: the same pixels, kept by the same tests, listed row by row
+// rather than in the order the stamps reach them. Each row of the brush is one run of
+// columns (a square or a disc), so the stamps on a row of centres make runs, and those
+// runs, moved down by each brush row and widened by its columns, cover each pixel row as a
+// few merged runs. Each run and each of its mirror images is then cut to the canvas and the
+// selection's box before a pixel of it is looked at, so the work is the runs (the centres'
+// rows times the brush's) plus at most each pixel of the canvas inside the selection's box
+// once for each copy, and it stops one past `cap` kept, as `pixelSet` does.
+function pixelRuns(points, offsets, o, ax, ay, pattern) {
+  const brush = new Map();
+  for (const [dx, dy] of offsets) {
+    const run = brush.get(dy);
+    if (run) { run[0] = Math.min(run[0], dx); run[1] = Math.max(run[1], dx); } else brush.set(dy, [dx, dx]);
+  }
+  const merge = (spans) => {
+    spans.sort((p, q) => p[0] - q[0]);
+    const out = [];
+    for (const [from, to] of spans) {
+      const last = out[out.length - 1];
+      if (last && from <= last[1] + 1) last[1] = Math.max(last[1], to); else out.push([from, to]);
+    }
+    return out;
+  };
+  const centres = new Map();
+  for (const [x, y] of points) {
+    const row = centres.get(y);
+    if (row) row.push([x, x]); else centres.set(y, [[x, x]]);
+  }
+  const covered = new Map();
+  for (const [cy, row] of centres) {
+    const runs = merge(row);
+    for (const [dy, [lo, hi]] of brush) {
+      let list = covered.get(cy + dy);
+      if (!list) covered.set(cy + dy, list = []);
+      for (const [from, to] of runs) list.push([from + lo, to + hi]);
+    }
+  }
+  const s = o.sel;
+  const x0 = s ? Math.max(0, s.x) : 0, y0 = s ? Math.max(0, s.y) : 0;
+  const x1 = s ? Math.min(o.w, s.x + s.w) - 1 : o.w - 1, y1 = s ? Math.min(o.h, s.y + s.h) - 1 : o.h - 1;
+  const xCopies = ax !== null ? [(a, b) => [a, b], (a, b) => [ax - b, ax - a]] : [(a, b) => [a, b]];
+  const yCopies = ay !== null ? [(y) => y, (y) => ay - y] : [(y) => y];
+  const seen = new Set(), out = [];
+  for (const [y, list] of covered) {
+    const runs = merge(list);
+    for (const toY of yCopies) {
+      const ty = toY(y);
+      if (ty < y0 || ty > y1) continue;
+      for (const run of runs) for (const toX of xCopies) {
+        const [a, b] = toX(run[0], run[1]);
+        for (let x = Math.max(a, x0), end = Math.min(b, x1); x <= end; x++) {
+          const key = ty * o.w + x;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!ditherKeeps(pattern, x, ty) || !selectedIn(s, x, ty)) continue;
+          out.push([x, ty]);
+          if (o.cap && out.length > o.cap) { out.over = true; return out; }
+        }
       }
     }
   }
@@ -873,31 +1697,171 @@ function perfectPath(points) {
   }
   return path;
 }
-// The pixels a fill covers: those joined to `start` side by side that have its colour in
-// `data` (RGBA, `w` by `h`) and are selected. The selection is a wall: the fill does not run
-// out through it and back in. Null past `cap` pixels, so nothing is filled: half a fill,
-// saved, is worse than none.
-function floodArea(start, data, w, h, sel, cap) {
+// The pixels a fill covers: those joined to `start` that match its colour in `data` (RGBA,
+// `w` by `h`) and are selected. The selection is a wall: the fill does not run out through
+// it and back in. Null past `cap` pixels, so nothing is filled: half a fill, saved, is worse
+// than none. `o` holds the options, all off when left out: `tolerance` (0 to 255) lets a
+// pixel match when none of its red, green, blue and alpha differs from the start's by more;
+// `eight` joins pixels corner to corner as well as side by side; `contiguous: false` takes
+// every matching selected pixel on the canvas, joined or not.
+function floodArea(start, data, w, h, sel, cap, o) {
   if (start.x < 0 || start.y < 0 || start.x >= w || start.y >= h) return [];
+  const tol = o && o.tolerance > 0 ? Math.min(255, Math.floor(o.tolerance)) : 0, eight = Boolean(o && o.eight);
   const first = (start.y * w + start.x) * 4;
   const want = [data[first], data[first + 1], data[first + 2], data[first + 3]];
-  const same = (i) => data[i] === want[0] && data[i + 1] === want[1] && data[i + 2] === want[2] && data[i + 3] === want[3];
-  const seen = new Uint8Array(w * h), stack = [[start.x, start.y]], area = [];
+  const same = (i) => Math.abs(data[i] - want[0]) <= tol && Math.abs(data[i + 1] - want[1]) <= tol &&
+                      Math.abs(data[i + 2] - want[2]) <= tol && Math.abs(data[i + 3] - want[3]) <= tol;
+  const area = [];
+  if (o && o.contiguous === false) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (!same((y * w + x) * 4) || !selectedIn(sel, x, y)) continue;
+      area.push([x, y]);
+      if (area.length > cap) return null;
+    }
+    return area;
+  }
+  // The walk keeps pixel numbers on its stack, each looked at once, in the same order as
+  // before: right, left, down, up, then the four corners.
+  const seen = new Uint8Array(w * h), stack = [start.y * w + start.x];
   while (stack.length) {
-    const [x, y] = stack.pop();
-    if (x < 0 || y < 0 || x >= w || y >= h || seen[y * w + x] || !selectedIn(sel, x, y) || !same((y * w + x) * 4)) continue;
-    seen[y * w + x] = 1;
+    const i = stack.pop();
+    if (seen[i]) continue;
+    seen[i] = 1;
+    const x = i % w, y = (i - x) / w;
+    if (!selectedIn(sel, x, y) || !same(i * 4)) continue;
     area.push([x, y]);
     if (area.length > cap) return null;
-    stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    const right = x + 1 < w, left = x > 0, down = y + 1 < h, up = y > 0;
+    if (right) stack.push(i + 1);
+    if (left) stack.push(i - 1);
+    if (down) stack.push(i + w);
+    if (up) stack.push(i - w);
+    if (eight) {
+      if (right && down) stack.push(i + w + 1);
+      if (left && up) stack.push(i - w - 1);
+      if (left && down) stack.push(i + w - 1);
+      if (right && up) stack.push(i - w + 1);
+    }
   }
   return area;
+}
+// The fill's and the wand's options as the pen stands now, for `floodArea`.
+function fillOptions() { return { tolerance: pen.tolerance, eight: pen.eight, contiguous: pen.contiguous }; }
+// A list of pixels as a selection: their box, with a mask unless they fill it. Null for none,
+// and { over: true } when the box would hold more than `cap` cells (when given), found
+// before any mask is built. Every wand mode comes through here, so none can make a larger one.
+function areaSelection(area, cap) {
+  if (!area || !area.length) return null;
+  if (cap === undefined && typeof SELECTION_CAP === "number") cap = SELECTION_CAP;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of area) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  if (cap && (x1 - x0 + 1) * (y1 - y0 + 1) > cap) return { over: true };
+  const mask = Array.from({ length: y1 - y0 + 1 }, () => new Array(x1 - x0 + 1).fill(false));
+  for (const [x, y] of area) mask[y - y0][x - x0] = true;
+  return trimmed(x0, y0, mask);
+}
+// The magic wand's selection `b` put together with the selection `a` there was: "add" keeps
+// what either selects, "subtract" what `a` selects and `b` does not, "intersect" what both
+// select, and anything else is `b` alone. With nothing selected before, add gives `b` and
+// subtract and intersect give nothing. The result is a selection like any other (a box, with
+// a mask unless it is whole), null when nothing is left, or { over: true } when its box would
+// hold more than `cap` pixels, which is more than a selection can be read back with.
+function combineSelections(a, b, op, cap) {
+  if (b && b.over) return b;
+  if (op !== "add" && op !== "subtract" && op !== "intersect") return b;
+  if (!a) return op === "add" ? b : null;
+  if (!b) return op === "intersect" ? null : a;
+  let box;
+  if (op === "add") {
+    const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+    box = { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+  } else if (op === "subtract") box = { x: a.x, y: a.y, w: a.w, h: a.h };
+  else {
+    const x = Math.max(a.x, b.x), y = Math.max(a.y, b.y);
+    box = { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
+    if (box.w < 1 || box.h < 1) return null;
+  }
+  if (box.w * box.h > cap) return { over: true };
+  const keep = op === "add" ? (x, y) => selectedIn(a, x, y) || selectedIn(b, x, y)
+    : op === "subtract" ? (x, y) => selectedIn(a, x, y) && !selectedIn(b, x, y)
+    : (x, y) => selectedIn(a, x, y) && selectedIn(b, x, y);
+  const mask = Array.from({ length: box.h }, (_, j) => Array.from({ length: box.w }, (_, i) => keep(box.x + i, box.y + j)));
+  return trimmed(box.x, box.y, mask);
+}
+// Which way the wand combines, from the keys held as it is clicked, as in Aseprite: Shift
+// adds, Alt subtracts, both intersect; with neither, the mode chosen in the tool's options.
+function wandOperation(shift, alt, chosen) { return shift && alt ? "intersect" : shift ? "add" : alt ? "subtract" : chosen; }
+// Bayer's ordered-dither matrix, `n` by `n` (1, 2, 4 or 8): each of 0 to n*n - 1 once, laid
+// out so that every run of thresholds is spread evenly. Built by doubling, from the one
+// cell [[0]]: M(2k) = [[4M, 4M + 2], [4M + 3, 4M + 1]].
+function bayer(n) {
+  let m = [[0]];
+  while (m.length < n) {
+    const k = m.length, next = Array.from({ length: 2 * k }, () => new Array(2 * k));
+    for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) {
+      const v = 4 * m[y][x];
+      next[y][x] = v; next[y][x + k] = v + 2; next[y + k][x] = v + 3; next[y + k][x + k] = v + 1;
+    }
+    m = next;
+  }
+  return m;
+}
+function rgbOf(colour) { const n = parseInt(colour.slice(1, 7), 16); return [n >> 16, (n >> 8) & 255, n & 255]; }
+// The colours of a gradient's bands: `steps` whole colours evenly from `a` to `b`. With a
+// `palette` (an indexed sprite's), each is the nearest of its opaque colours instead, so
+// every band is a colour the sprite has; two bands that come out the same are one.
+const STEPS_MAX = 16;
+function gradientColours(a, b, steps, palette) {
+  const n = clamp(Math.floor(steps) || 2, 2, STEPS_MAX), from = rgbOf(a), to = rgbOf(b), out = [];
+  const choices = (palette || []).filter((c) => /^#[0-9a-fA-F]{6}([fF]{2})?$/.test(c)).map((c) => c.slice(0, 7).toLowerCase());
+  for (let i = 0; i < n; i++) {
+    const t = i / (n - 1), rgb = from.map((v, k) => Math.round(v + (to[k] - v) * t));
+    let colour = hex(rgb[0], rgb[1], rgb[2], 255);
+    if (choices.length) {
+      let gap = Infinity;
+      for (const c of choices) {
+        const d = rgbOf(c).reduce((sum, v, k) => sum + (v - rgb[k]) ** 2, 0);
+        if (d < gap) { gap = d; colour = c; }
+      }
+    }
+    if (out[out.length - 1] !== colour) out.push(colour);
+  }
+  return out;
+}
+// A linear gradient from pixel `a` to pixel `b` over `points`, as a Map of "x,y" to colour.
+// A pixel's place along the drag runs from 0 at `a` to 1 at `b`, held there past either
+// end, and falls between two neighbouring bands; the Bayer threshold at the pixel decides
+// which of the two it takes. The threshold comes from the pixel's own x and y, so the
+// pattern lines up with the sprite's grid and not with the drag. Every pixel is one band's
+// colour: nothing is blended. `n` 1 is no dither: the nearest band, in flat stripes.
+function gradientPixels(points, a, b, colours, n) {
+  const m = bayer(n > 1 ? n : 1), size = m.length, out = new Map(), last = colours.length - 1;
+  const vx = b.x - a.x, vy = b.y - a.y, len2 = vx * vx + vy * vy;
+  for (const [x, y] of points) {
+    const t = len2 ? clamp(((x - a.x) * vx + (y - a.y) * vy) / len2, 0, 1) : 0;
+    const v = t * last, lo = Math.floor(v), frac = v - lo;
+    const threshold = size > 1 ? (m[y % size][x % size] + 0.5) / (size * size) : 0.5;
+    out.set(x + "," + y, colours[Math.min(last, frac > threshold ? lo + 1 : lo)]);
+  }
+  return out;
+}
+// The pixels a gradient covers: the selected ones, or the whole canvas with none, and no
+// more than `cap`: past it the list stops and is marked `over`, before the rest is looked at.
+function gradientRegion(w, h, s, cap) {
+  const box = s ? { x: Math.max(0, s.x), y: Math.max(0, s.y), x1: Math.min(w, s.x + s.w), y1: Math.min(h, s.y + s.h) } : { x: 0, y: 0, x1: w, y1: h };
+  const out = [];
+  for (let y = box.y; y < box.y1; y++) for (let x = box.x; x < box.x1; x++) {
+    if (!selectedIn(s, x, y)) continue;
+    out.push([x, y]);
+    if (out.length > cap) { out.over = true; return out; }
+  }
+  return out;
 }
 // The brush as the pen stands now, for `pixelSet`. Dither leaves gaps in what is drawn, not
 // in what is erased or shaded.
 function brushOptions(tool) {
-  return { size: pen.size, mirror: pen.mirror, w: doc.w, h: doc.h, sel: sel.rect, cap: EDIT_CAP,
-           dither: pen.dither && tool !== "eraser" && tool !== "shade" };
+  return { size: pen.size, shape: pen.shape, axes: symmetryAxes(), w: doc.w, h: doc.h, sel: sel.rect, cap: EDIT_CAP,
+           dither: tool !== "eraser" && tool !== "shade" ? pen.dither : false };
 }
 // The next colour darker or lighter than `colour` among the colours the sprite already
 // uses and that sit near it in hue. It never invents a colour, so shading by hand keeps
@@ -1123,6 +2087,7 @@ function plot(x, y, colour) {
   if (!drag.before.has(key)) drag.before.set(key, shownAt(x, y));
   setPixel(doc.buf.getContext("2d"), x, y, colour);
   drag.stroke.set(key, colour);
+  markMini();
 }
 function unplot(key) {          // put one pixel of the stroke in progress back as it was
   const was = drag.before.get(key);
@@ -1131,6 +2096,7 @@ function unplot(key) {          // put one pixel of the stroke in progress back 
   setPixel(doc.buf.getContext("2d"), x, y, was);
   drag.stroke.delete(key);
   drag.before.delete(key);
+  markMini();
 }
 // The colour a freehand tool gives a pixel, or null to leave it. The eraser leaves what the
 // layer has nothing at (another layer's pixel shown there is not this layer's to erase), and
@@ -1144,7 +2110,7 @@ function strokeColour(tool, x, y) {
     const now = L ? colourIn(L.data, L.w, x, y) : oneLayer() ? shownAt(x, y) : null;
     return now === ERASE ? null : ERASE;
   }
-  if (tool !== "shade") return pen.ink;
+  if (tool !== "shade") return drag.colour || pen.ink;
   const now = L ? colourIn(L.data, L.w, x, y) : shownAt(x, y);
   return now === ERASE || now.length !== 7 ? null : stepShade(now, drag.lighter);
 }
@@ -1153,12 +2119,16 @@ function strokeColour(tool, x, y) {
 // (it is one pixel wide); any other brush only adds pixels. A stroke stops growing at the
 // most one write can carry, and says so.
 function extendStroke(points) {
-  const tool = pen.tool, single = pen.perfect && tool === "pencil" && pen.size === 1 && !pen.mirror && !pen.dither;
+  const tool = pen.tool, single = pen.perfect && tool === "pencil" && pen.size === 1 && !symmetryAxes() && !pen.dither;
   for (const p of points) {
     const last = drag.path[drag.path.length - 1];
     if (!last || last[0] !== p[0] || last[1] !== p[1]) drag.path.push(p);
   }
-  const want = pixelSet(single ? perfectPath(drag.path) : points, Object.assign(brushOptions(tool), { cap: 0 }));
+  // A stroke stops at EDIT_CAP pixels (below), so a move lists no more than it could still
+  // draw: the pixels it already has, which it may meet again, and EDIT_CAP more. The pixel-
+  // perfect pencil lists its whole one-pixel path, which costs only the path.
+  const want = pixelSet(single ? perfectPath(drag.path) : points,
+                        Object.assign(brushOptions(tool), { cap: single ? 0 : drag.stroke.size + EDIT_CAP }));
   if (single) {
     const keep = new Set(want.map(([x, y]) => x + "," + y));
     for (const key of [...drag.stroke.keys()]) if (!keep.has(key)) unplot(key);
@@ -1174,30 +2144,65 @@ function extendStroke(points) {
     if (colour) plot(x, y, colour);
   }
 }
-// A shape being dragged: its pixels, worked out as they will be put down.
+// A shape being dragged: its pixels, worked out as they will be put down, with the keys held.
 function shapePreview() {
-  const centres = shape(drag.from, drag.to), set = pixelSet(centres, brushOptions(pen.tool));
-  if (set.over) set.centres = centres;
+  const set = pixelSet(shapeCentres(drag.from, drag.to, drag.mods, shapeClip()), brushOptions(pen.tool));
+  if (set.over) set.box = shapeBox(drag.from, drag.to, drag.mods);
   drag.preview = set;
 }
+// The fill works from this layer's pixels, or from the picture of every layer shown when
+// it samples all layers; either way it puts down only on this layer.
 function fillAt(point) {
-  const L = strokeLayer();
+  const L = pen.sampleAll ? null : strokeLayer();
   const data = L ? L.data : snapshot().data;
-  const area = floodArea(point, data, doc.w, doc.h, sel.rect, EDIT_CAP);
+  const area = floodArea(point, data, doc.w, doc.h, sel.rect, EDIT_CAP, fillOptions());
   if (area === null) { toast("That area is over 20,000 pixels, which is the most one fill can cover. Select part of it and fill that.", true); return; }
-  for (const [x, y] of pixelSet(area, { size: 1, mirror: false, w: doc.w, h: doc.h, sel: null, dither: pen.dither })) plot(x, y, pen.ink);
+  for (const [x, y] of pixelSet(area, { size: 1, w: doc.w, h: doc.h, sel: null, dither: pen.dither })) plot(x, y, drag.colour || pen.ink);
+  drag.picked = drag.stroke.size;
+}
+// The gradient tool: what it covers (the selection, or the canvas) and its bands are fixed
+// when the drag begins; each move works out its pixels again, with the function that puts
+// them down, and shows them as one picture. Over the most one write can carry, it does not
+// start at all.
+function startGradient(second) {
+  const region = gradientRegion(doc.w, doc.h, sel.rect, EDIT_CAP);
+  if (region.over) {
+    toast("A gradient can cover up to 20,000 pixels at once, and this one would cover more. Select the part to fill first.", true);
+    return false;
+  }
+  if (!region.length) return false;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of region) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  const a = second ? pen.second : pen.ink, b = second ? pen.ink : pen.second;
+  drag.region = region;
+  drag.bands = gradientColours(a, b, pen.steps, doc.mode === "indexed" ? doc.palette : null);
+  const picture = document.createElement("canvas");
+  picture.width = x1 - x0 + 1; picture.height = y1 - y0 + 1;
+  drag.gradient = { pixels: new Map(), box: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, picture };
+  updateGradient();
+  return true;
+}
+function updateGradient() {
+  const g = drag.gradient, c = g.picture.getContext("2d"), image = c.createImageData(g.box.w, g.box.h);
+  g.pixels = gradientPixels(drag.region, drag.from, drag.to, drag.bands, pen.bayer);
+  for (const [key, colour] of g.pixels) {
+    const [x, y] = key.split(",").map(Number);
+    putColour(image.data, g.box.w, x - g.box.x, y - g.box.y, colour);
+  }
+  c.putImageData(image, 0, 0);
 }
 // How many pixels the stroke or shape under way changes, in the status bar.
 function showCount() {
   const note = $("count");
-  const set = drag.on && !drag.pan && !drag.tiles ? (drag.preview || drag.stroke) : null;
+  const set = drag.on && !drag.pan && !drag.tiles ? (drag.preview || (drag.gradient && drag.gradient.pixels) || drag.stroke) : null;
   const over = Boolean(set && (set.over || drag.full));
   const size = set ? (set.over ? EDIT_CAP + 1 : set.length !== undefined ? set.length : set.size) : 0;
   note.hidden = !set || (!size && !over);
   note.textContent = over ? "Over 20,000 px, too many for one stroke" : size.toLocaleString("en-US") + " px";
   note.classList.toggle("bad", over);
 }
-function pick(point) {
+// `second`: the right button picks into the second colour.
+function pick(point, second) {
   if (point.x < 0 || point.y < 0 || point.x >= doc.w || point.y >= doc.h) return;
   let colour;
   if (pen.pickLayer) {
@@ -1216,7 +2221,28 @@ function pick(point) {
     if (p[3] === 0) { toast("That pixel is empty."); return; }
     colour = hex(p[0], p[1], p[2], 255);
   }
-  setInk(colour.slice(0, 7));
+  if (second) setSecond(colour.slice(0, 7)); else setInk(colour.slice(0, 7));
+}
+// The magic wand: one click selects what the fill would cover from there (the same
+// `floodArea`, with the same options, from this layer or the picture of every layer), and
+// puts it together with what was selected (see `combineSelections`). The result is the
+// page's usual selection, so every selection action works on it. It writes nothing. Like
+// the fill and the gradient it ignores symmetry on purpose: what it covers is a region of
+// the picture, and a mirrored copy of a region is not the same region.
+function wandAt(point, event) {
+  if (point.x < 0 || point.y < 0 || point.x >= doc.w || point.y >= doc.h || !canEdit()) return;
+  if (pen.sampleAll ? !pictureExact(true) : !layerOrWait()) return;
+  const L = pen.sampleAll ? null : layerFor(targetNow());
+  const data = L ? L.data : doc.buf.getContext("2d").getImageData(0, 0, doc.w, doc.h).data;
+  const area = floodArea(point, data, doc.w, doc.h, null, SELECTION_CAP, fillOptions());
+  if (area === null) { toast("That area is over 65,536 pixels, which is the most a selection can hold.", true); return; }
+  const next = combineSelections(sel.rect, areaSelection(area, SELECTION_CAP), wandOperation(event.shiftKey, event.altKey, pen.wandMode), SELECTION_CAP);
+  if (next && next.over) { toast("Put together, that selection would span more than 65,536 pixels, which is the most a selection can. Make a smaller one.", true); return; }
+  clearDrag();
+  Object.assign(drag, { on: true, pan: false, wand: true, picked: area.length, selWas: sel.rect, from: point, to: point });
+  sel.moving = null;
+  sel.rect = next;
+  draw();
 }
 const EDIT_CAP = 20000;
 const SELECTION_CAP = 65536;      // the most /api/pixels reads back; a selection is never larger
@@ -1286,10 +2312,10 @@ async function store(stroke, where, saved, job) {
   else { $("undo").disabled = false; $("redo").disabled = true; if (saved) saved(); }
   showSaving();
   if (where.file !== doc.file) return;
-  for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
+  thumbAfterWrite(where);
   // The stage shows every layer together, and the stroke went onto one of them, so
   // once nothing else is on its way the frame is read back from the file.
-  if (waiting === 0 && where.frame === doc.frame) await showFrame(doc.frame);
+  if (waiting === 0 && where.frame === doc.frame) { doc.thumbFor = thumbKey(doc.file, doc.frame, doc.version); await showFrame(doc.frame); }
 }
 function canEdit() {
   if (!doc.buf || app.busy) return false;
@@ -1306,8 +2332,53 @@ function canEdit() {
 }
 function clearDrag() {
   Object.assign(drag, { stroke: null, before: null, path: null, outline: null, from: null, to: null,
-                        preview: null, snap: null, full: false, selWas: null, where: null, layer: null });
+                        preview: null, snap: null, full: false, selWas: null, where: null, layer: null,
+                        colour: null, mods: null, handle: null, gradient: null, region: null, bands: null, picked: 0,
+                        wand: false, second: false });
 }
+function modsOf(event) { return { shift: Boolean(event.shiftKey), alt: Boolean(event.altKey), ctrl: Boolean(event.ctrlKey) }; }
+// With these tools Alt means something of their own (draw from the centre, subtract from the
+// selection); with every other tool, holding it picks a colour.
+const ALT_KEEPS = ["line", "rect", "ellipse", "wand"];
+// Where a point on the canvas (device pixels) is in sprite pixels, not rounded.
+function spriteAt(L, at) { return { x: (at.x - L.ox) / L.cell, y: (at.y - L.oy) / L.cell }; }
+function inRuler(L, at) {
+  const band = rulerBand(L);
+  return band > 0 && at.x >= 0 && at.y >= 0 && at.x < L.cw && at.y < L.ch && (at.x < band || at.y < band);
+}
+// What a press on the rulers takes hold of: on the top ruler, the vertical symmetry axis or a
+// vertical guide where they are marked, or else a new horizontal guide; on the left ruler the
+// same the other way round. The corner where they meet takes nothing.
+function handleAt(L, at) {
+  if (!inRuler(L, at)) return null;
+  const band = rulerBand(L), v = viewOf(), axes = symmetryAxes(), near = 4 * L.ratio;
+  if (at.x < band && at.y < band) return { kind: "none" };
+  const top = at.y < band, axis = top ? "x" : "y", other = top ? "y" : "x", along = top ? at.x : at.y, origin = top ? L.ox : L.oy;
+  const was = { x: v.guides.x.slice(), y: v.guides.y.slice(), axisX: v.axisX, axisY: v.axisY };
+  if (axes && axes[axis] !== null && Math.abs(origin + axes[axis] / 2 * L.cell - along) <= near) return { kind: "axis", axis, was };
+  const index = v.guides[axis].findIndex((g) => Math.abs(origin + g * L.cell - along) <= near);
+  if (index >= 0) return { kind: "guide", axis, index, at: v.guides[axis][index], was };
+  return { kind: "guide", axis: other, index: -1, at: null, was };
+}
+// A guide or an axis follows the pointer, snapped as it goes; a guide taken back onto a
+// ruler is removed. The reference image moves by whole sprite pixels.
+function moveHandle(L, at) {
+  const h = drag.handle, v = viewOf(), s = spriteAt(L, at);
+  if (h.kind === "axis") {
+    if (h.axis === "x") v.axisX = axisAt(s.x, doc.w); else v.axisY = axisAt(s.y, doc.h);
+    showSymmetry();
+  } else if (h.kind === "guide") {
+    const list = v.guides[h.axis];
+    h.at = inRuler(L, at) ? null : guideAt(h.axis === "x" ? s.x : s.y, h.axis === "x" ? doc.w : doc.h);
+    if (h.at === null && h.index >= 0) { list.splice(h.index, 1); h.index = -1; }
+    else if (h.at !== null && h.index < 0) { list.push(h.at); h.index = list.length - 1; }
+    else if (h.at !== null) list[h.index] = h.at;
+  } else if (h.kind === "reference") {
+    ref.x = h.x + Math.round(s.x - h.from.x); ref.y = h.y + Math.round(s.y - h.from.y);
+    showReference();
+  }
+}
+function referenceMovable() { return Boolean(ref.bitmap) && ref.shown && !ref.locked; }
 view.addEventListener("pointerdown", (event) => {
   if (!doc.buf) return;
   // One gesture at a time: a second finger, a pen while the mouse is down or another
@@ -1316,20 +2387,40 @@ view.addEventListener("pointerdown", (event) => {
   view.setPointerCapture(event.pointerId);
   drag.id = event.pointerId;
   drag.px = event.clientX; drag.py = event.clientY;
-  const panning = event.button === 1 || pen.tool === "hand" || keys.space;
+  const L = stageLayout(), at = deviceAt(event, L);
+  hover.at = at;
+  const panning = event.button === 1 || keys.space || (pen.tool === "hand" && !referenceMovable());
   if (panning) { drag.on = true; drag.pan = true; view.style.cursor = "grabbing"; return; }
+  // The rulers' guides, the symmetry axes and an unlocked reference image are dragged with
+  // the left button; they belong to the view, so dragging them writes nothing.
+  const handle = event.button === 0 ? handleAt(L, at) : null;
+  if (handle || (pen.tool === "hand" && event.button === 0)) {
+    clearDrag();
+    drag.on = true; drag.pan = false;
+    drag.handle = handle || { kind: "reference", from: spriteAt(L, at), x: ref.x, y: ref.y };
+    draw();
+    return;
+  }
+  if (pen.tool === "hand") return;
   const tiled = tileLayer();
   if (tiled) { tileDown(event, tiled); return; }
-  if (event.button !== 0) return;
-  const point = spot(event);
-  if (pen.tool === "picker" || event.altKey) { pick(point); return; }
+  // The right button draws with the second colour; the selecting tools take the left only.
+  if (event.button !== 0 && !(event.button === 2 && !SELECTING.includes(pen.tool) && pen.tool !== "wand")) return;
+  const point = pixelUnder(L, at.x, at.y), second = event.button === 2;
+  if (pen.tool === "picker" || (event.altKey && !ALT_KEEPS.includes(pen.tool))) { pick(point, second); return; }
+  if (pen.tool === "wand") { wandAt(point, event); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
   if (pen.tool === "shade" && shadeOff()) { toast(SHADE_REASON, true); return; }
-  if ((pen.tool === "shade" || pen.tool === "fill" || pen.tool === "eraser") && !layerOrWait()) return;
+  const fromLayer = pen.tool === "shade" || pen.tool === "eraser" || (pen.tool === "fill" && !pen.sampleAll);
+  if (fromLayer && !layerOrWait()) return;
+  if (pen.tool === "fill" && pen.sampleAll && !pictureExact(true)) return;
   if (pen.tool === "shade" && doc.usedFor !== doc.file + "|" + doc.frame + "|" + doc.version) showSwatches();
   clearDrag();
   drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.before = new Map(); drag.path = [];
-  drag.where = targetNow(); drag.from = point; drag.to = point; drag.lighter = event.shiftKey;
+  drag.where = targetNow(); drag.from = point; drag.to = point;
+  drag.second = second; drag.colour = second ? pen.second : pen.ink; drag.mods = modsOf(event);
+  drag.lighter = event.shiftKey || second;          // the right button shades lighter, as Shift does
+  if (pen.tool === "gradient" && !startGradient(second)) { clearDrag(); drag.on = false; drag.id = null; return; }
   if (SELECTING.includes(pen.tool)) {
     const r = sel.rect;
     drag.selWas = r;
@@ -1345,11 +2436,13 @@ view.addEventListener("pointerdown", (event) => {
   showCount();
   draw();
 });
-// What is under the pointer, in the status bar.
+// What is under the pointer, in the status bar; over a copy in the tiled preview, the pixel
+// of the sprite that copy shows there.
 function readout(point) {
-  if (doc.buf && point.x >= 0 && point.y >= 0 && point.x < doc.w && point.y < doc.h) {
-    $("where").textContent = "x " + point.x + ", y " + point.y;
-    const p = doc.buf.getContext("2d").getImageData(point.x, point.y, 1, 1).data;
+  const p0 = doc.buf ? wrapPixel(point, doc.w, doc.h, cam.tiled) : null;
+  if (p0) {
+    $("where").textContent = "x " + p0.x + ", y " + p0.y + (p0.copy ? " (tiled copy)" : "");
+    const p = doc.buf.getContext("2d").getImageData(p0.x, p0.y, 1, 1).data;
     $("under").textContent = p[3] ? hex(p[0], p[1], p[2], p[3]) : "empty";
     $("chip").style.backgroundColor = p[3] ? hex(p[0], p[1], p[2], 255) : "transparent";
   } else $("where").textContent = "x -, y -";
@@ -1357,9 +2450,9 @@ function readout(point) {
 view.addEventListener("pointermove", (event) => {
   if (drag.on && event.pointerId !== drag.id) return;      // only the pointer that began it
   const L = stageLayout(), at = deviceAt(event, L), point = pixelUnder(L, at.x, at.y);
-  hover.at = at;
+  hover.at = at; hover.point = point;
   readout(point);
-  if (!drag.on) return;
+  if (!drag.on) { draw(); return; }                        // the brush's outline follows the pointer
   if (drag.pan) {
     cam.x += event.clientX - drag.px; cam.y += event.clientY - drag.py;
     drag.px = event.clientX; drag.py = event.clientY;
@@ -1367,7 +2460,10 @@ view.addEventListener("pointermove", (event) => {
     draw();
     return;
   }
-  drag.lighter = event.shiftKey;
+  if (drag.handle) { moveHandle(L, at); draw(); return; }
+  if (drag.wand) { draw(); return; }
+  drag.lighter = event.shiftKey || drag.second;
+  drag.mods = modsOf(event);
   if (drag.tiles) {
     for (const [x, y] of line(drag.to, point).slice(1)) addTileCell({ x, y });
     drag.to = point;
@@ -1381,10 +2477,11 @@ view.addEventListener("pointermove", (event) => {
   } else if (FREEHAND.includes(pen.tool)) extendStroke(line(drag.to, point).slice(1));
   drag.to = point;
   if (SHAPES.includes(pen.tool)) shapePreview();
+  if (drag.gradient) updateGradient();
   showCount();
   draw();
 });
-view.addEventListener("pointerleave", () => { hover.at = null; });
+view.addEventListener("pointerleave", () => { hover.at = null; hover.point = null; draw(); });
 function endStroke(event) {
   if (!drag.on) return;
   if (event && event.pointerId !== undefined && drag.id !== null && event.pointerId !== drag.id) return;
@@ -1392,6 +2489,7 @@ function endStroke(event) {
   view.style.cursor = "";
   showCount();
   if (drag.pan) { drag.pan = false; return; }
+  if (drag.handle || drag.wand) { clearDrag(); draw(); return; }   // the view or the selection: nothing to write
   if (drag.tiles) {
     const stamp = drag.tiles;
     drag.tiles = null; drag.from = null; drag.to = null;
@@ -1410,13 +2508,18 @@ function endStroke(event) {
     draw();
     return;
   }
-  // A shape is put down as it was shown, or not at all.
-  const shown = SHAPES.includes(pen.tool) ? drag.preview : null;
+  // A shape or a gradient is put down as it was shown, or not at all.
+  const shown = SHAPES.includes(pen.tool) ? drag.preview : null, colour = drag.colour || pen.ink;
   if (shown && shown.over) toast("That shape would change more than 20,000 pixels, the most one stroke can. Draw it smaller, or in parts.", true);
-  else if (shown) for (const [x, y] of shown) plot(x, y, pen.ink);
+  else if (shown) for (const [x, y] of shown) plot(x, y, colour);
+  if (drag.gradient) {
+    for (const [key, c] of drag.gradient.pixels) { const [x, y] = key.split(",").map(Number); plot(x, y, c); }
+  }
   const stroke = drag.stroke, where = drag.where, blind = pen.tool === "eraser" && !drag.layer && !oneLayer();
+  const inked = stroke && stroke.size && ["pencil", "fill", "line", "rect", "ellipse"].includes(pen.tool);
   clearDrag();
   draw();
+  if (inked) addRecent(colour);
   if (blind) eraseUnseen(stroke, where);
   else commit(stroke, where);
 }
@@ -1458,6 +2561,11 @@ function cancelStroke() {
   drag.on = false; drag.id = null;
   view.style.cursor = "";
   if (drag.pan) drag.pan = false;
+  else if (drag.handle) {                       // a guide, an axis or the reference goes back
+    const h = drag.handle, v = viewOf();
+    if (h.was) { v.guides.x = h.was.x; v.guides.y = h.was.y; v.axisX = h.was.axisX; v.axisY = h.was.axisY; showSymmetry(); }
+    if (h.kind === "reference") { ref.x = h.x; ref.y = h.y; showReference(); }
+  } else if (drag.wand) sel.rect = drag.selWas;
   else if (drag.tiles) { drag.tiles = null; showFrame(doc.frame); }    // the cells shown are read back
   else if (SELECTING.includes(pen.tool)) { sel.moving = null; sel.rect = drag.selWas; }
   else if (drag.before) for (const key of [...drag.before.keys()]) unplot(key);
@@ -1538,6 +2646,7 @@ function lineWrite(target, plan) {
         const [x, y] = key.split(",").map(Number);
         setPixel(ctx, x, y, colour);
       }
+      markMini();
     }
     draw();
     await store(pixels, target, todo.saved, job);
@@ -2043,13 +3152,17 @@ function addTileCell(point) {
   if (!cell || t.cells.has(cell.column + "," + cell.row)) return;
   t.cells.set(cell.column + "," + cell.row, cell);
   paintTile(doc.buf.getContext("2d"), layer, cell, t.index, t.flips);
+  markMini();
 }
 function tileDown(event, layer) {
   if (event.button !== 0 && event.button !== 2) return;
   const point = spot(event);
-  if (event.button === 0 && (pen.tool === "picker" || event.altKey)) { pickTile(point, layer); return; }
+  // On a tile layer the stamp (the pencil) puts down the chosen tile and the eraser the
+  // empty one; the right button stamps the empty one, as it draws with the second colour
+  // on pixels. The picker picks with either button; every other tool does nothing here.
+  if (pen.tool === "picker" || (event.button === 0 && event.altKey)) { pickTile(point, layer); return; }
+  if (!["pencil", "eraser"].includes(pen.tool)) { toast(TILE_REASON); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
-  if (event.button === 0 && !["pencil", "eraser"].includes(pen.tool)) { toast(TILE_REASON); return; }
   const erase = event.button === 2 || pen.tool === "eraser";
   if (!erase && (tiles.pick < 1 || tiles.pick >= layer.tileCount)) { toast("Choose a tile under Tiles in Inspect first.", true); return; }
   drag.on = true; drag.pan = false; drag.from = point; drag.to = point;
@@ -2082,8 +3195,8 @@ function sendTiles(t) {
     }
     showSaving();
     if (where.file !== doc.file) return;
-    for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
-    if (waiting === 0 && where.frame === doc.frame) await showFrame(doc.frame);
+    thumbAfterWrite(where);
+    if (waiting === 0 && where.frame === doc.frame) { doc.thumbFor = thumbKey(doc.file, doc.frame, doc.version); await showFrame(doc.frame); }
   }, job);
 }
 async function pickTile(point, layer) {
@@ -2129,9 +3242,10 @@ async function makeTile() {
 }
 
 const FREEHAND = ["pencil", "eraser", "shade"];
-const SELECTING = ["select", "lasso"];
-const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Line", rect: "Rectangle", ellipse: "Ellipse",
-                     shade: "Shade (Shift for lighter)", select: "Select", lasso: "Lasso select", picker: "Colour picker", hand: "Move the view" };
+const SELECTING = ["select", "lasso"];        // the wand selects too, with a click and not a drag
+const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", gradient: "Gradient", line: "Line", rect: "Rectangle", ellipse: "Ellipse",
+                     shade: "Shade (Shift for lighter)", select: "Select", lasso: "Lasso select", wand: "Magic wand",
+                     picker: "Colour picker", hand: "Move the view" };
 function setTool(tool) {
   if (tileLayer() && !TILE_TOOLS.includes(tool)) { toast(TILE_REASON); return; }
   if (tool === "shade" && shadeOff()) { toast(SHADE_REASON); return; }
@@ -2140,17 +3254,57 @@ function setTool(tool) {
     button.classList.toggle("on", button.dataset.tool === tool);
     button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
   }
-  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect], ["picklayer", pen.pickLayer]]) {
-    $(id).classList.toggle("on", on);
-    $(id).setAttribute("aria-pressed", String(on));
-  }
-  const extras = [pen.mirror && "mirrored", pen.solid && "filled", pen.dither && "dithered"].filter(Boolean);
+  showOptions();
+  const extras = [pen.symmetry !== "off" && "mirrored", pen.solid && SHAPES.includes(tool) && tool !== "line" && "filled",
+                  pen.dither && "dithered"].filter(Boolean);
   $("toolname").textContent = TOOL_NAMES[tool] + (extras.length ? ", " + extras.join(", ") : "");
   const tiled = tileLayer();
   if (tiled) $("toolname").textContent = { pencil: "Place tiles", eraser: "Clear tiles", picker: "Pick a cell's tile", hand: TOOL_NAMES.hand }[tool] + " on " + tiled.name;
   view.style.cursor = tool === "hand" ? "grab" : "crosshair";
   paintIcons();
+  draw();                       // the brush's outline is the new tool's
 }
+// The tool-options bar shows only what the active tool uses, each control as the pen has it.
+const SYMMETRIES = ["off", "lr", "tb", "both"];
+const DITHERS = [false, "checker", "25", "75"];
+const BAYERS = [1, 2, 4, 8];
+function showOptions() {
+  for (const group of document.querySelectorAll("#options [data-tools]")) group.hidden = !group.dataset.tools.split(" ").includes(pen.tool);
+  const toggles = [["solid", pen.solid], ["perfect", pen.perfect], ["picklayer", pen.pickLayer],
+                   ["contiguous", pen.contiguous], ["eight", pen.eight], ["sampleall", pen.sampleAll]];
+  for (const [id, on] of toggles) {
+    $(id).classList.toggle("on", on);
+    $(id).setAttribute("aria-pressed", String(on));
+  }
+  $("optname").textContent = TOOL_NAMES[pen.tool] || "";
+  $("size").value = pen.size; $("brushshape").value = pen.shape; $("symmetry").value = pen.symmetry;
+  $("dither").value = pen.dither || ""; $("tolerance").value = pen.tolerance; $("wandmode").value = pen.wandMode;
+  $("bayer").value = String(pen.bayer); $("steps").value = pen.steps;
+  showSymmetry();
+}
+// The axis boxes say where the axes are, in sprite pixels (a half for a pixel's centre).
+function showSymmetry() {
+  const axes = symmetryAxes();
+  for (const [id, key] of [["axisx", "x"], ["axisy", "y"]]) {
+    const on = Boolean(axes) && axes[key] !== null;
+    $(id).disabled = !on;
+    $(id).value = on ? String(axes[key] / 2) : "";
+  }
+  draw();
+}
+function setSymmetry(mode) {
+  pen.symmetry = SYMMETRIES.includes(mode) ? mode : "off";
+  setTool(pen.tool);
+  toast({ off: "Symmetry off", lr: "Mirrored left and right", tb: "Mirrored top and bottom", both: "Mirrored both ways" }[pen.symmetry]);
+}
+function centreAxes() {
+  if (!doc.file) return;
+  const v = viewOf();
+  v.axisX = doc.w; v.axisY = doc.h;
+  showSymmetry();
+}
+// The next of `list` after `now`, round to the first again.
+function nextOf(list, now) { return list[(list.indexOf(now) + 1) % list.length]; }
 
 // ---- animation -------------------------------------------------------------------------
 function stopPlaying() {
@@ -2732,10 +3886,156 @@ $("chats").onclick = async () => {
   show($("chatsdlg"));
 };
 for (const button of document.querySelectorAll(".tool[data-tool]")) button.onclick = () => setTool(button.dataset.tool);
-$("mirror").onclick = () => { pen.mirror = !pen.mirror; setTool(pen.tool); };
 $("solid").onclick = () => { pen.solid = !pen.solid; setTool(pen.tool); };
-$("dither").onclick = () => { pen.dither = !pen.dither; setTool(pen.tool); };
 $("perfect").onclick = () => { pen.perfect = !pen.perfect; setTool(pen.tool); };
+// The tool options. Every value is checked here, whatever the control let through.
+const wholeIn = (value, low, high, fallback) => { const n = Math.round(Number(value)); return Number.isFinite(n) ? clamp(n, low, high) : fallback; };
+$("brushshape").onchange = (event) => { pen.shape = event.target.value === "round" ? "round" : "square"; setTool(pen.tool); };
+$("symmetry").onchange = (event) => setSymmetry(event.target.value);
+for (const [id, key, size] of [["axisx", "axisX", "w"], ["axisy", "axisY", "h"]]) {
+  $(id).onchange = (event) => {
+    const v = Number(event.target.value);
+    if (doc.file && event.target.value !== "" && Number.isFinite(v)) viewOf()[key] = axisAt(v, doc[size]);
+    showSymmetry();
+  };
+}
+$("axiscentre").onclick = centreAxes;
+$("dither").onchange = (event) => { pen.dither = DITHERS.includes(event.target.value) ? event.target.value : false; setTool(pen.tool); };
+$("contiguous").onclick = () => { pen.contiguous = !pen.contiguous; showOptions(); };
+$("eight").onclick = () => { pen.eight = !pen.eight; showOptions(); };
+$("sampleall").onclick = () => { pen.sampleAll = !pen.sampleAll; showOptions(); };
+$("tolerance").onchange = (event) => { pen.tolerance = wholeIn(event.target.value, 0, 255, 0); showOptions(); };
+$("wandmode").onchange = (event) => { pen.wandMode = ["add", "subtract", "intersect"].includes(event.target.value) ? event.target.value : "replace"; showOptions(); };
+$("bayer").onchange = (event) => { pen.bayer = BAYERS.includes(Number(event.target.value)) ? Number(event.target.value) : 4; showOptions(); };
+$("steps").max = String(STEPS_MAX);
+$("steps").onchange = (event) => { pen.steps = wholeIn(event.target.value, 2, STEPS_MAX, 2); showOptions(); };
+$("secondpick").oninput = (event) => setSecond(event.target.value);
+$("swapcolours").onclick = swapColours;
+// ---- the View panel ------------------------------------------------------------------------
+// Every view aid's settings in one place, each control kept in step with what the view
+// does (`showViewPanel`), whichever way it was changed: a key, a button or the panel.
+function pressed(id, on) { $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", String(on)); }
+function showViewPanel() {
+  const v = viewOf(), g = v.grid;
+  pressed("grid", cam.grid); pressed("onion", cam.onion);
+  $("gridon").checked = g.on; $("gridw").value = g.w; $("gridh").value = g.h; $("gridx").value = g.x; $("gridy").value = g.y;
+  $("gridcolour").value = g.colour; $("gridalpha").value = String(Math.round(g.opacity * 100)); $("pixelfrom").value = String(v.pixelFrom);
+  $("tiled").value = cam.tiled; $("rulers").checked = cam.rulers;
+  $("onionon").checked = cam.onion; $("onionbefore").value = String(cam.before); $("onionafter").value = String(cam.after);
+  $("onionalpha").value = String(Math.round(cam.onionAlpha * 100)); $("oniontint").checked = cam.tint; $("oniontag").checked = cam.onionTag;
+  $("minion").checked = cam.mini; $("mini2x").checked = cam.miniScale === 2; $("mini").hidden = !cam.mini;
+  showReference();
+  showSymmetry();
+}
+function showReference() {
+  const has = Boolean(ref.bitmap);
+  $("refname").textContent = has ? ref.name : "None loaded";
+  $("refshown").checked = ref.shown; $("reflock").checked = ref.locked; $("refabove").checked = ref.above;
+  $("refx").value = ref.x; $("refy").value = ref.y; $("refscale").value = ref.scale; $("refalpha").value = String(Math.round(ref.opacity * 100));
+  for (const id of ["refshown", "reflock", "refabove", "refx", "refy", "refscale", "refalpha", "refdrop"]) $(id).disabled = !has;
+  draw();
+}
+function openViewPanel(want) {
+  const panel = $("viewpanel"), now = want === undefined ? panel.hidden : want;
+  panel.hidden = !now;
+  $("viewbtn").setAttribute("aria-expanded", String(now));
+  pressed("viewbtn", now);
+  if (now) { showViewPanel(); $("viewclose").focus(); } else $("viewbtn").focus();
+}
+$("viewbtn").onclick = () => openViewPanel();
+$("viewclose").onclick = () => openViewPanel(false);
+$("viewpanel").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); openViewPanel(false); } });
+// Changing a sprite's own settings needs a sprite on the stage; without one they wait.
+function gridSetting(change) { if (doc.file) change(viewOf().grid); showViewPanel(); }
+$("gridon").onchange = (event) => gridSetting((g) => { g.on = event.target.checked; });
+for (const [id, key, low] of [["gridw", "w", 1], ["gridh", "h", 1], ["gridx", "x", -1024], ["gridy", "y", -1024]]) {
+  $(id).onchange = (event) => gridSetting((g) => { g[key] = wholeIn(event.target.value, low, 1024, g[key]); });
+}
+$("gridcolour").oninput = (event) => gridSetting((g) => { if (/^#[0-9a-fA-F]{6}$/.test(event.target.value)) g.colour = event.target.value; });
+$("gridalpha").oninput = (event) => gridSetting((g) => { g.opacity = wholeIn(event.target.value, 5, 100, 45) / 100; });
+$("pixelfrom").onchange = (event) => { if (doc.file) viewOf().pixelFrom = ZOOMS.includes(Number(event.target.value)) ? Number(event.target.value) : 6; showViewPanel(); };
+function setTiled(mode) {
+  cam.tiled = ["both", "x", "y"].includes(mode) ? mode : "off";
+  showViewPanel();
+}
+$("tiled").onchange = (event) => setTiled(event.target.value);
+function setRulers(on) { cam.rulers = on; showViewPanel(); }
+$("rulers").onchange = (event) => setRulers(event.target.checked);
+function addGuide(axis, value) {
+  if (!doc.file || value === "" || !Number.isFinite(Number(value))) return;
+  const list = viewOf().guides[axis], at = guideAt(Number(value), axis === "x" ? doc.w : doc.h);
+  if (!list.includes(at)) list.push(at);
+  draw();
+}
+$("addguidex").onclick = () => addGuide("x", $("guidex").value);
+$("addguidey").onclick = () => addGuide("y", $("guidey").value);
+$("clearguides").onclick = () => { if (doc.file) viewOf().guides = { x: [], y: [] }; draw(); };
+// Onion skin: every change reads the frames around this one again, as the file has them.
+function onionSetting(change) { change(); showViewPanel(); if (doc.file) showFrame(doc.frame); }
+$("onionon").onchange = (event) => onionSetting(() => { cam.onion = event.target.checked; });
+$("onionbefore").onchange = (event) => onionSetting(() => { cam.before = wholeIn(event.target.value, 0, 3, 1); });
+$("onionafter").onchange = (event) => onionSetting(() => { cam.after = wholeIn(event.target.value, 0, 3, 0); });
+$("onionalpha").onchange = (event) => onionSetting(() => { cam.onionAlpha = wholeIn(event.target.value, 5, 100, 30) / 100; });
+$("oniontint").onchange = (event) => onionSetting(() => { cam.tint = event.target.checked; });
+$("oniontag").onchange = (event) => onionSetting(() => { cam.onionTag = event.target.checked; });
+function setMini(on) {
+  cam.mini = on;
+  if (!on && mini.timer) stopMini();
+  showViewPanel();
+}
+$("minion").onchange = (event) => setMini(event.target.checked);
+$("mini2x").onchange = (event) => { cam.miniScale = event.target.checked ? 2 : 1; showViewPanel(); };
+$("miniplay").onclick = playMini;
+// The reference image is read from the disk by the browser and kept in this page. It is
+// checked here before it is decoded: a picture of a common kind, at most 8 MB, and at most
+// 4096 pixels a side as its own header says, so a small file claiming a huge picture is
+// never decoded. The decoded picture is checked again, and let go if it is larger.
+async function loadReference(file) {
+  const why = referenceProblem(file);
+  if (why) { toast(why, true); return; }
+  let size = null;
+  try { size = imageSize(new Uint8Array(await file.arrayBuffer())); } catch (problem) { size = null; }
+  if (!size) { toast("That picture could not be read.", true); return; }
+  if (!(size.w > 0 && size.h > 0 && size.w <= REFERENCE_SIDE && size.h <= REFERENCE_SIDE)) {
+    toast("A reference picture can be up to 4096 pixels a side.", true);
+    return;
+  }
+  let bitmap = null;
+  try { bitmap = await createImageBitmap(file); } catch (problem) { toast("That picture could not be read.", true); return; }
+  if (!(bitmap.width > 0 && bitmap.height > 0 && bitmap.width <= REFERENCE_SIDE && bitmap.height <= REFERENCE_SIDE)) {
+    if (typeof bitmap.close === "function") bitmap.close();
+    toast("A reference picture can be up to 4096 pixels a side.", true);
+    return;
+  }
+  if (ref.bitmap && typeof ref.bitmap.close === "function") ref.bitmap.close();
+  // Fitted to the sprite to begin with, at its top left corner.
+  const fitTo = doc.file ? Math.min(doc.w / bitmap.width, doc.h / bitmap.height) : 1;
+  Object.assign(ref, { bitmap, name: String(file.name || "picture").slice(0, 200), x: 0, y: 0, shown: true,
+                       scale: Math.max(0.05, Math.round(fitTo * 100) / 100) });
+  showViewPanel();
+}
+$("refload").onclick = () => $("reffile").click();
+$("reffile").onchange = (event) => {
+  const input = event.target, file = input.files && input.files[0];
+  input.value = "";                    // the same file can be chosen again
+  if (file) loadReference(file);
+};
+function referenceSetting(change) { if (ref.bitmap) change(); showReference(); }
+$("refshown").onchange = (event) => referenceSetting(() => { ref.shown = event.target.checked; });
+$("reflock").onchange = (event) => referenceSetting(() => { ref.locked = event.target.checked; });
+$("refabove").onchange = (event) => referenceSetting(() => { ref.above = event.target.checked; });
+$("refx").onchange = (event) => referenceSetting(() => { ref.x = wholeIn(event.target.value, -16384, 16384, ref.x); });
+$("refy").onchange = (event) => referenceSetting(() => { ref.y = wholeIn(event.target.value, -16384, 16384, ref.y); });
+$("refscale").onchange = (event) => referenceSetting(() => {
+  const s = Number(event.target.value);
+  if (Number.isFinite(s)) ref.scale = clamp(s, 0.05, 64);
+});
+$("refalpha").oninput = (event) => referenceSetting(() => { ref.opacity = wholeIn(event.target.value, 5, 100, 50) / 100; });
+$("refdrop").onclick = () => {
+  if (ref.bitmap && typeof ref.bitmap.close === "function") ref.bitmap.close();
+  Object.assign(ref, { bitmap: null, name: "" });
+  showReference();
+};
 $("picklayer").onclick = () => {
   pen.pickLayer = !pen.pickLayer;
   setTool(pen.tool);
@@ -2797,7 +4097,7 @@ const pending = { swap: null, entry: null, tag: null, canvas: null, scale: null 
 $("swap").onclick = () => {
   if (!doc.file) return;
   pending.swap = targetNow();
-  $("swapfrom").value = pen.ink; $("swapto").value = pen.last;
+  $("swapfrom").value = pen.ink; $("swapto").value = pen.second;
   show($("swapdlg"));
 };
 $("swapdlg").onclose = async () => {
@@ -3127,9 +4427,9 @@ $("scaledlg").onclose = () => {
   if (sameSelection(was)) turnSelection({ w, h });
 };
 $("inkpick").oninput = (event) => setInk(event.target.value);
-$("size").onchange = (event) => { pen.size = clamp(Number(event.target.value) || 1, 1, 8); event.target.value = pen.size; };
-$("grid").onclick = () => { cam.grid = !cam.grid; $("grid").classList.toggle("on", cam.grid); $("grid").setAttribute("aria-pressed", String(cam.grid)); draw(); };
-$("onion").onclick = () => { cam.onion = !cam.onion; $("onion").classList.toggle("on", cam.onion); $("onion").setAttribute("aria-pressed", String(cam.onion)); showFrame(doc.frame); };
+$("size").onchange = (event) => { pen.size = wholeIn(event.target.value, 1, BRUSH_MAX, 1); event.target.value = pen.size; draw(); };
+$("grid").onclick = () => { cam.grid = !cam.grid; showViewPanel(); };
+$("onion").onclick = () => { cam.onion = !cam.onion; showViewPanel(); showFrame(doc.frame); };
 $("check").onclick = () => { cam.sheet = !cam.sheet; showSheet(); };
 $("zoomin").onclick = () => stepZoom(1);
 $("zoomout").onclick = () => stepZoom(-1);
@@ -3247,12 +4547,12 @@ $("forget").onclick = async () => {
   await refresh();
 };
 window.addEventListener("keydown", (event) => {
-  if (typing(event)) return;
+  if (typing(event) || event.defaultPrevented) return;      // already answered where it was pressed
   // A focused button answers Space and Enter itself; taking them here as well would
   // press it and run a shortcut on top.
   const onButton = event.target.tagName === "BUTTON";
-  if (event.key === " ") { if (onButton) return; keys.space = true; view.style.cursor = "grab"; event.preventDefault(); return; }
-  if (event.key === "Shift") return;
+  if (event.key === " ") { if (onButton) return; keys.space = true; view.style.cursor = "grab"; event.preventDefault(); draw(); return; }
+  if (event.key === "Shift" || event.key === "Alt" || event.key === "Control") { modifierChanged(event); return; }
   if (event.key === "Escape" && drag.on) { event.preventDefault(); cancelStroke(); return; }
   if (drag.on && !drag.pan) return;        // a stroke is under way: it keeps its tool until it ends
   const command = event.ctrlKey || event.metaKey, letter = event.key.toLowerCase();
@@ -3270,19 +4570,32 @@ window.addEventListener("keydown", (event) => {
   if (command && letter === "v" && sel.clip && !textPicked) { event.preventDefault(); pasteSelection(); return; }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === "Delete" || event.key === "Backspace") { eraseSelection(); return; }
+  if (event.key === "Escape" && !$("viewpanel").hidden) { openViewPanel(false); return; }
   if (event.key === "Escape") { sel.rect = null; draw(); return; }
-  const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", c: "ellipse", d: "shade", s: "select", q: "lasso", i: "picker", h: "hand" };
+  const tools = { b: "pencil", e: "eraser", g: "fill", l: "line", r: "rect", c: "ellipse", d: "shade", s: "select", q: "lasso",
+                  w: "wand", i: "picker", h: "hand" };
   const key = event.key.toLowerCase();
   // Shift+H and Shift+V flip what is selected, as in Aseprite.
   if (event.shiftKey && sel.rect && (key === "h" || key === "v")) { turnSelection(key); return; }
+  // Shift with a letter: the gradient tool, and the view aids' switches.
+  if (event.shiftKey && SHIFTED[key]) { event.preventDefault(); SHIFTED[key](); return; }
+  // A key answered here is kept from the browser too (Firefox opens Quick Find on ').
+  let answered = true;
   if (tools[key]) setTool(tools[key]);
-  else if (key === "[") { pen.size = clamp(pen.size - 1, 1, 8); $("size").value = pen.size; }
-  else if (key === "]") { pen.size = clamp(pen.size + 1, 1, 8); $("size").value = pen.size; }
-  else if (key === "x") setInk(pen.last);
-  else if (key === "m") $("mirror").click();
+  else if (key === "[" || key === "]") { pen.size = clamp(pen.size + (key === "]" ? 1 : -1), 1, BRUSH_MAX); showOptions(); }
+  else if (key === "{" || key === "}") { pen.tolerance = clamp(pen.tolerance + (key === "}" ? 8 : -8), 0, 255); showOptions(); }
+  else if (key === "x") swapColours();
+  else if (key === "m") setSymmetry(nextOf(SYMMETRIES, pen.symmetry));
+  else if (key === "u") { pen.shape = pen.shape === "round" ? "square" : "round"; setTool(pen.tool); }
   else if (key === "f") $("solid").click();
-  else if (key === "t") $("dither").click();
+  else if (key === "t") { pen.dither = nextOf(DITHERS, pen.dither); setTool(pen.tool); }
   else if (key === "p") $("perfect").click();
+  else if (key === "a") $("contiguous").click();
+  else if (key === "8") $("eight").click();
+  else if (key === "y") $("sampleall").click();
+  else if (key === "n") { pen.bayer = nextOf(BAYERS, pen.bayer); showOptions(); }
+  else if (key === "'") { gridSetting((g) => { g.on = !g.on; }); }
+  else if (key === "`") openViewPanel();
   else if (key === "+" || key === "=") stepZoom(1);
   else if (key === "-") stepZoom(-1);
   else if (key === "0") fit();
@@ -3295,10 +4608,36 @@ window.addEventListener("keydown", (event) => {
   else if (key === "o") $("onion").click();
   else if (key === "v") $("check").click();
   else if (key === "?") $("help").click();
+  else answered = false;
+  if (answered) event.preventDefault();
 });
 window.addEventListener("keyup", (event) => {
   if (event.key === " ") { keys.space = false; setTool(pen.tool); }
+  if (event.key === "Shift" || event.key === "Alt" || event.key === "Control") modifierChanged(event);
 });
+// Shift with a letter. Each also has a control, in the tool strip or the View panel.
+const SHIFTED = {
+  g: () => setTool("gradient"),
+  m: centreAxes,
+  t: () => setTiled(nextOf(["off", "both", "x", "y"], cam.tiled)),
+  r: () => setRulers(!cam.rulers),
+  o: () => onionSetting(() => { cam.onionTag = !cam.onionTag; }),
+  p: () => setMini(!cam.mini),
+  i: () => referenceSetting(() => { ref.shown = !ref.shown; }),
+  k: () => referenceSetting(() => { ref.locked = !ref.locked; }),
+  j: () => referenceSetting(() => { ref.above = !ref.above; }),
+};
+// Shift, Alt or Ctrl pressed or let go while a shape is dragged changes it at once (square,
+// from the centre, filled), without waiting for the pointer to move. Alt is kept from the
+// browser, which would otherwise take it to its menu.
+function modifierChanged(event) {
+  if (event.key === "Alt") event.preventDefault();
+  if (!drag.on || drag.pan || !drag.mods || !SHAPES.includes(pen.tool)) return;
+  drag.mods = modsOf(event);
+  shapePreview();
+  showCount();
+  draw();
+}
 // A key let go while another window had the focus is never heard of again, and nor is a
 // button: a stroke under way ends there as if it had been let go.
 window.addEventListener("blur", () => {
@@ -3323,6 +4662,8 @@ async function signIn() {
   paintIcons();
   setTool("pencil");
   setInk("#f4f0e0");
+  setSecond("#1a1c2c");
+  showViewPanel();
   const state = await refresh();
   if (!state) { document.body.replaceChildren(el("p", "empty", "The studio is not answering. Start it again from the terminal.")); return; }
   await replay();
