@@ -351,7 +351,10 @@ def _test_frames(lines: list[str]) -> list[str]:
     for line in lines:
         m = _TEST_FRAME.search(line)
         if m:
-            where = f"{Path(m.group(1)).name}:{m.group(2)} in {m.group(3)}"
+            # A dump can come from either system, so both separators split the path,
+            # whatever the host's own path rules are.
+            name = re.split(r"[\\/]", m.group(1))[-1]
+            where = f"{name}:{m.group(2)} in {m.group(3)}"
             if where in seen:
                 seen.remove(where)
             seen.append(where)

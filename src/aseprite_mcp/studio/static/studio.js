@@ -915,10 +915,12 @@ const hover = { at: null, point: null };
 // Drawing is asked for often (each pointer move, each change) and done at most once a
 // screen frame, just before the browser shows one.
 const painting = { asked: false };
+// Whether the page has been replaced by a sentence saying why it cannot be used.
+function pageGone() { return view.isConnected === false; }
 function draw() {
-  if (painting.asked) return;
+  if (painting.asked || pageGone()) return;
   painting.asked = true;
-  requestAnimationFrame(() => { painting.asked = false; paint(vctx); });
+  requestAnimationFrame(() => { painting.asked = false; if (!pageGone()) paint(vctx); });
 }
 // The paper under the sprite, a quiet checker so that transparency reads as transparency:
 // one pattern, so it is one fill however many squares it has.
@@ -964,7 +966,7 @@ function paint(ctx) {
   }
   ctx.save();
   ctx.translate(ox, oy);                       // the checker starts at the sprite's corner
-  ctx.fillStyle = checker(ctx, cam.zoom >= 8 ? cell : Math.max(1, Math.round(8 * ratio)));
+  ctx.fillStyle = checker(ctx, cam.zoom >= 8 ? cell : Math.max(1, Math.round(8 * L.ratio)));
   ctx.fillRect(0, 0, w, h);
   ctx.restore();
   // Only the part of the sprite on the canvas is drawn, pixel for pixel. A picture of
@@ -3493,7 +3495,7 @@ function beginCarry() {
     c.rows = rows;
     c.erased = rows.reduce((n, row, y) => n + row.filter((colour, x) => (!r.mask || r.mask[y][x]) && solidCell(colour)).length, 0);
     c.gone = gonePicture(rows, c.r);
-    c.lifted = liftedPicture(rows, c.r);
+    c.lifted = floatPicture(rows, c.r);
     const dragging = drag.on && Boolean(drag.xform);
     buildCarry(c, dragging ? c.fine : true, !dragging);
     showTransform();
@@ -3521,7 +3523,7 @@ function gonePicture(rows, r) {
 }
 // The lifted pixels as they were, drawn scaled and turned by the canvas while a handle is
 // dragged (see `sketchCarry`).
-function liftedPicture(rows, r) {
+function floatPicture(rows, r) {
   const canvas = document.createElement("canvas");
   canvas.width = r.w; canvas.height = r.h;
   const ctx = canvas.getContext("2d"), image = ctx.createImageData(r.w, r.h), cache = new Map();
@@ -4101,6 +4103,7 @@ for (const id of Object.keys(FLYOUTS)) {
 // The options bar keeps one row at one height: the groups that do not fit, from the end,
 // go into the More popover, in the same order, and come back when there is room.
 function fitOptions() {
+  if (pageGone()) return;                    // the page says why it cannot be used; no bar to fit
   const row = $("optrow"), pop = $("optpop");
   for (const group of [...pop.children]) row.append(group);
   for (let guard = 0; row.scrollWidth > row.clientWidth + 1 && guard < 32; guard++) {
@@ -5581,15 +5584,19 @@ async function signIn() {
   return Boolean(TOKEN);
 }
 
+// The page replaced by one sentence saying why it cannot be used. From then on nothing is
+// painted or fitted (`pageGone`): the observers and frames already asked for would find
+// nothing to draw on.
+function closePage(text) { document.body.replaceChildren(el("p", "empty", text)); }
 (async function start() {
-  if (!await signIn()) { document.body.replaceChildren(el("p", "empty", "This window is not signed in to the studio. Start the studio again to get a fresh one.")); return; }
+  if (!await signIn()) { closePage("This window is not signed in to the studio. Start the studio again to get a fresh one."); return; }
   paintIcons();
   setTool("pencil");
   setInk("#f4f0e0");
   setSecond("#1a1c2c");
   showViewPanel();
   const state = await refresh();
-  if (!state) { document.body.replaceChildren(el("p", "empty", "The studio is not answering. Start it again from the terminal.")); return; }
+  if (!state) { closePage("The studio is not answering. Start it again from the terminal."); return; }
   await replay();
   // The first thing a new person has to do, so it is where the focus starts.
   if (!state.key.source && state.key.can_store) $("key").focus();

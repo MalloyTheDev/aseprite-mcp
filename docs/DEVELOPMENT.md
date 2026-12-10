@@ -357,7 +357,27 @@ see which handles are drawn; a test types into an options field by setting
 `document.activeElement` to it first, as a browser's focus does (`typeInto`). Page
 toasts are collected in `said`, so a test can require that a refusal says so. An element's
 `hidden` and class list are real (`hidden` starts as the page's own markup has it), so a
-popover that is open reads as open. It is in the pure tier but needs `node` on the PATH, and skips
+popover that is open reads as open.
+
+The fake draws as a browser does. `requestAnimationFrame` queues its callback, and the
+queue runs each time a scenario settles (and once more when it ends), so every scenario
+that asks for a draw also paints; `cancelAnimationFrame` removes one. A callback that
+throws is kept and fails the scenario at that settle, so a painting error is never
+swallowed. A scenario can run the queue itself with `T.frame()` and count what waits with
+`T.frames()`. The page's global object is strict where it can be: `window.name`,
+`globalThis.name` and `document.name` throw unless the page declares the name, the
+harness gives it, or it is a browser name the page really uses (the lists
+`BROWSER_WINDOW` and `BROWSER_DOCUMENT` in the harness; add a name there when the page
+starts using a new one), and only the browser classes a vm context lacks (`Path2D`,
+`ResizeObserver`, `FileReader`, `TextDecoder`) are stubbed. The vm context itself cannot
+be a Proxy, because its builtins (`Math`, `Array`) are looked up through it and would come
+back undefined; a bare unknown name is a ReferenceError as it is. A function declared
+twice at the top level of `studio.js` is also refused when the page loads, since a script
+accepts it and the second silently replaces the first. One test paints the stage at
+every zoom step and device pixel ratio of 1, 1.25, 1.5 and 2, with each view aid on,
+for a selection, a lasso, a float and a float mid-drag, on a stage of a real size.
+
+The tests are in the pure tier but need `node` on the PATH, and skip
 without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
 the same tests against it, which is how to show a test fails when the behaviour it guards
 is broken: break a copy, never the real file.

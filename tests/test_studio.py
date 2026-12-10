@@ -7711,3 +7711,126 @@ def test_the_page_fits_1024_wide_and_small_targets_are_24_pixels():
     assert "width: 34px" in more and "height: 24px" in more
     page = web.page().decode()
     assert 'document.addEventListener("pointerdown"' in page, "an outside press closes a flyout or More"
+
+
+_PAGE_HOLDS_UP = r"""
+// s43: the stage paints at every zoom, a free-form selection moves by a plain drag, and a
+// page that cannot be used stays quiet.
+const pic = sprite(16, 16);
+const out = {};
+const errors = [];
+const tryIt = (name, fn) => { try { fn(); } catch (problem) { errors.push(name + ": " + problem); } };
+// 1. Every zoom paints, below 800% too (the checker is sized by the screen's ratio there).
+const frames = [];
+window.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+painting.asked = false;
+out.zooms = {};
+for (const z of [0.5, 1, 2, 4, 6, 8, 12, 32]) {
+  cam.zoom = z;
+  try { paint(view.getContext("2d")); out.zooms[z] = "painted"; }
+  catch (problem) { out.zooms[z] = String(problem); }
+}
+cam.zoom = ZOOM; cam.x = 0; cam.y = 0;
+
+// 2. A plain drag inside a lasso selection that is not floating moves it: one write.
+pic.ctx.fillStyle = "#ff0000"; pic.ctx.fillRect(4, 4, 4, 4);
+setTool("lasso");
+sel.rect = { x: 4, y: 4, w: 4, h: 4, mask: [[true, true, true, true], [true, true, true, true],
+  [true, true, true, true], [true, true, true, false]] };
+const e2 = edits().length;
+tryIt("lasso drag", () => {
+  fire("pointerdown", over(5, 5)); fire("pointermove", over(7, 6)); fire("pointerup", over(7, 6));
+});
+await T.settle(); await T.settle();
+out.lassoMove = { picture: Boolean(sel.moving === null), writes: edits().length - e2,
+  selection: sel.rect && [sel.rect.x, sel.rect.y, sel.rect.w, sel.rect.h, Boolean(sel.rect.mask)] };
+
+// 3. Not signed in: the page becomes one sentence, and a frame already asked for, a draw, a
+// resize of the options bar and of the stage after that touch nothing that has gone.
+painting.asked = false;
+draw();                                           // a frame asked for before the page closed
+const asked = frames.length;
+let sentence = null;
+const realReplace = document.body.replaceChildren;
+document.body.replaceChildren = (node) => { sentence = node; };
+closePage("This window is not signed in to the studio. Start the studio again to get a fresh one.");
+view.isConnected = false;                         // as the browser has it once the body is replaced
+const realGet = document.getElementById;
+document.getElementById = () => null;             // the page's elements are gone
+tryIt("pending frame", () => frames.splice(0).forEach((fn) => fn()));
+tryIt("draw", () => draw());
+tryIt("fitOptions", () => fitOptions());
+out.closed = { asked, framesAfter: frames.length, said: Boolean(sentence) };
+document.getElementById = realGet;
+out.errors = errors;
+return out;
+"""
+
+
+def test_the_stage_paints_at_every_zoom_a_lasso_moves_and_a_closed_page_is_quiet(tmp_path):
+    """Below 800% the checker is sized by the screen's ratio (`L.ratio`): a name read there
+    that is not in scope blanked the stage at every zoom under 8, and no test painted there.
+    A plain drag inside a free-form selection that is not floating moves it (its picture is
+    `liftedPicture(r)`, which a second declaration of the same name once replaced). A page
+    replaced by "not signed in" paints and fits nothing afterwards."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_PAGE_HOLDS_UP), tmp_path)
+
+    assert got["errors"] == []
+    assert set(got["zooms"].values()) == {"painted"}, got["zooms"]
+    assert got["lassoMove"] == {"picture": True, "writes": 1, "selection": [6, 5, 4, 4, True]}
+    assert got["closed"]["asked"] >= 1 and got["closed"]["framesAfter"] == 0 and got["closed"]["said"]
+
+
+def test_no_top_level_function_is_declared_twice():
+    """A second top-level `function` declaration of a name silently replaces the first in a
+    classic script (`let` and `const` would fail to load, so only functions can do this), and
+    every caller of the first then gets the second."""
+    import collections
+    import re
+
+    script = (pathlib.Path(web.__file__).parent / "static" / "studio.js").read_text(encoding="utf-8")
+    names = collections.Counter(re.findall(r"^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)", script, re.M))
+    assert [name for name, n in names.items() if n > 1] == []
+    assert "liftedPicture" in names and "floatPicture" in names
+
+
+
+@pytest.mark.parametrize("spelling", [".studio", ".STUDIO", ".Studio", ".studio.", ".studio ", ".studio. .",
+                                      ".STUDIO.."])
+def test_the_studio_folder_is_recognised_in_any_spelling_by_rule_on_every_system(tmp_path, spelling):
+    """Case-insensitive volumes (Windows, macOS) and Windows dropping trailing dots and spaces
+    make all these the studio's folder. The rule decides, not the file system, so a POSIX
+    host refuses them as a Windows one does; both path flavours are taken apart here."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from aseprite_mcp.studio.project import names_studio_folder, workspace_file
+
+    for flavour in (PurePosixPath, PureWindowsPath):
+        assert names_studio_folder(flavour(f"{spelling}/undo/index.json").parts[0])
+    assert workspace_file(f"{spelling}/conversations/c-0123456789ab.json", tmp_path) is None
+    assert workspace_file(f"{spelling}/x", tmp_path) is None
+
+
+@pytest.mark.parametrize("name", [".studios", "studio", "a/.studio/x", "..studio2", "x.studio"])
+def test_names_near_the_studio_folder_are_still_files(name):
+    from pathlib import PurePosixPath
+
+    from aseprite_mcp.studio.project import names_studio_folder
+
+    assert not names_studio_folder(PurePosixPath(name).parts[0])
+
+
+def test_a_key_is_marked_by_a_secret_of_this_run_not_by_a_plain_digest():
+    """The mark that tells keys apart is an HMAC with a secret made per `_KeyChecks`: the
+    same key marks the same within one, differently in another, and never as its SHA-256."""
+    import hashlib
+
+    first, second = web._KeyChecks(lambda key: None), web._KeyChecks(lambda key: None)
+    key = "sk-ant-api03-" + "x" * 40
+    assert first._mark(key) == first._mark(key)
+    assert first._mark(key) != second._mark(key)
+    assert first._mark(key) != hashlib.sha256(key.encode("utf-8")).hexdigest()
+    first.record(key, "ok")
+    assert key not in repr(first._found) and list(first._found.values()) == ["ok"]

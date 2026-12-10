@@ -867,18 +867,19 @@ class _KeyChecks:
     run) is checked the first time the page asks for the state, on a thread of its own,
     so start-up and the request that asked do not wait on the network; until the answer
     comes the state says "checking", and offline it says the check could not be made,
-    which leaves the studio as usable as before. Keys are told apart by a digest held in
-    memory only; the key itself is not kept here, and nothing about it is logged.
+    which leaves the studio as usable as before. Keys are told apart by an HMAC-SHA256 mark
+    held in memory only, keyed with a secret made for this object, so a mark means nothing
+    outside this process; the key itself is not kept here, and nothing about it is logged.
     """
 
     def __init__(self, check: Any) -> None:
         self._check = check
+        self._secret = secrets.token_bytes(32)
         self._found: dict[str, str] = {}
         self._lock = threading.Lock()
 
-    @staticmethod
-    def _mark(key: str) -> str:
-        return hashlib.sha256(key.encode("utf-8")).hexdigest()
+    def _mark(self, key: str) -> str:
+        return hmac.new(self._secret, key.encode("utf-8"), "sha256").hexdigest()
 
     def record(self, key: str, found: str) -> None:
         with self._lock:

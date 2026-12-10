@@ -100,6 +100,23 @@ function stub(listeners = {}) {
   return self;
 }
 
+// The screen's frames. A callback asked for with requestAnimationFrame is queued, and runs
+// when the scenario settles (a browser would run it before showing the next frame), so
+// every scenario that draws also paints. A frame that throws is kept, and fails the
+// scenario at the next settle or at its end: a painting error is never swallowed.
+const frames = new Map();
+let nextFrame = 1;
+const frameErrors = [];
+function runFrames() {
+  const batch = [...frames.values()];
+  frames.clear();                   // asked for during a frame, a frame runs on the next round
+  for (const fn of batch) {
+    try { fn(0); } catch (problem) { frameErrors.push(problem); }
+  }
+}
+function checkFrames() {
+  if (frameErrors.length) { const first = frameErrors[0]; frameErrors.length = 0; throw first; }
+}
 const requests = [];     // every fetch: { path, method, body }
 const timers = new Map(); // pending fake timers: id -> { fn, ms }
 let nextTimer = 1;
@@ -131,11 +148,15 @@ const sandbox = {
   document: new Proxy({
     body: stub(), createElement: () => stub(), getElementById: element, querySelectorAll: () => [],
   }, {
-    get: (target, key) => (key in target ? target[key] : stub()),
+    get: (target, key) => {
+      if (key in target) return target[key];
+      if (typeof key === "symbol" || BROWSER_DOCUMENT.has(key)) return stub();
+      throw new ReferenceError("document." + String(key) + " is not something the page has");
+    },
   }),
   Image: function () { return stub(); },
-  requestAnimationFrame: () => 0,
-  cancelAnimationFrame() {},
+  requestAnimationFrame(fn) { const id = nextFrame++; frames.set(id, fn); return id; },
+  cancelAnimationFrame(id) { frames.delete(id); },
   setTimeout(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
   clearTimeout(id) { timers.delete(id); },
   setInterval(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms, every: true }); return id; },
@@ -172,7 +193,12 @@ const sandbox = {
     timers.delete(entry[0]);
     await entry[1].fn();
   },
-  settle: async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); },
+  settle: async () => {
+    for (let i = 0; i < 20; i++) { await new Promise((resolve) => setImmediate(resolve)); runFrames(); }
+    checkFrames();
+  },
+  frames: () => frames.size,
+  frame: () => { runFrames(); checkFrames(); },
   deferred: () => {
     let go;
     const promise = new Promise((resolve) => { go = resolve; });
@@ -180,15 +206,42 @@ const sandbox = {
   },
   },
 };
-sandbox.window = sandbox;
-sandbox.globalThis = sandbox;
+// The page's global object refuses a read of anything the page does not really have: a name
+// that is not declared by the page, not given by the harness and not one of the browser's
+// own that the page uses throws, instead of reaching a stub or undefined. (The vm context
+// itself cannot be a Proxy: its builtins, Math and Array, are looked up through it and
+// would come back undefined. A bare unknown name is a ReferenceError already; this closes
+// `window.name`, `globalThis.name` and `document.name`.)
+const BROWSER_WINDOW = new Set(["confirm", "addEventListener", "removeEventListener", "devicePixelRatio",
+  "history", "getSelection", "innerWidth", "innerHeight", "scrollTo"]);
+const BROWSER_DOCUMENT = new Set(["querySelectorAll", "querySelector", "createElement", "createTextNode",
+  "activeElement", "getElementById", "body", "addEventListener"]);
+function strict(target, allowed, label) {
+  return new Proxy(target, {
+    get(t, key, receiver) {
+      if (typeof key === "symbol" || key in t || allowed.has(key)) return Reflect.get(t, key, receiver);
+      throw new ReferenceError(label + "." + key + " is not something the page has");
+    },
+  });
+}
+sandbox.window = strict(sandbox, BROWSER_WINDOW, "window");
+sandbox.globalThis = sandbox.window;
 
 const source = fs.readFileSync(scriptPath, "utf8");
+// A second `function name` at the top level is legal in a script and silently replaces the
+// first, so the page would run with the wrong one. Declarations at the left margin are the
+// page's top level; none may be declared twice.
+const declared = new Map();
+for (const [, name] of source.matchAll(/^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/gm)) {
+  declared.set(name, (declared.get(name) || 0) + 1);
+}
+const twice = [...declared].filter(([, count]) => count > 1).map(([name]) => name);
+if (twice.length) throw new Error("top-level function declared more than once: " + twice.join(", "));
 const context = vm.createContext(sandbox);
-// A browser class the page starts using later (Path2D, ResizeObserver...) gets a stub
-// instead of a ReferenceError: every `new Name(` the page spells out and the context
-// does not already have is defined here.
-for (const [, name] of source.matchAll(/\bnew\s+([A-Z]\w*)\s*\(/g)) {
+// The browser classes the page uses that a vm context lacks get a stub. Only these: any
+// other `new Name(` that is not a builtin is a ReferenceError, as in a browser.
+const BROWSER_CLASSES = ["Path2D", "ResizeObserver", "FileReader", "TextDecoder"];
+for (const name of BROWSER_CLASSES) {
   if (vm.runInContext(`typeof ${name}`, context) === "undefined") {
     sandbox[name] = function () { return stub(); };
   }
@@ -201,6 +254,7 @@ new vm.Script(source, { filename: "studio.js" }).runInContext(context);
   sandbox.T.requests.length = 0;
   const run = new vm.Script("(async () => {" + scenario + "\n})()", { filename: "scenario.js" });
   const out = await run.runInContext(context);
+  await sandbox.T.settle();                // the frames the last step asked for are painted too
   process.stdout.write(JSON.stringify(out === undefined ? null : out));
 })().catch((problem) => {
   process.stderr.write(String((problem && problem.stack) || problem));
@@ -4697,3 +4751,74 @@ return out;
                 for x in range(8, 16) for y in range(8, 16)]
     assert seen["cells"] == sorted(expected)
     assert seen["duringTurn"] == 0 and seen["turnOnRelease"] == 1
+
+
+def test_the_stage_paints_at_every_zoom_and_pixel_ratio_with_every_view_aid_and_state(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(32, 24); block(pic); await settle();
+const sizes = ZOOMS.slice(), ratios = [1, 1.25, 1.5, 2];
+// A stage of a real size for the painting: the stub's box is empty, and nothing would be
+// laid out in it. The states are made with the stub's box, as the other tests make theirs.
+const emptyBox = view.getBoundingClientRect;
+const realBox = () => ({ width: 640, height: 480, left: 0, top: 0, right: 640, bottom: 480 });
+const aids = {
+  grid: () => { cam.grid = true; viewOf().grid.on = true; },
+  tiled: () => { cam.tiled = "both"; },
+  onion: () => { cam.onion = true; doc.onion = [{ alpha: 0.3, picture: doc.buf }]; },
+  rulers: () => { cam.rulers = true; viewOf().guides.x = [5]; viewOf().guides.y = [7]; },
+  mini: () => { cam.mini = true; },
+  reference: () => { Object.assign(ref, { bitmap: { width: 8, height: 8 }, shown: true, above: true }); },
+  symmetry: () => { pen.symmetry = "both"; viewOf().axisX = 32; viewOf().axisY = 24; },
+};
+const reset = () => {
+  cam.grid = false; cam.tiled = "off"; cam.onion = false; doc.onion = []; cam.rulers = false;
+  viewOf().guides.x = []; viewOf().guides.y = []; viewOf().grid.on = false; cam.mini = false;
+  ref.bitmap = null; pen.symmetry = "off"; viewOf().axisX = null; viewOf().axisY = null;
+};
+const configs = [["none", []], ["all", Object.keys(aids)], ...Object.keys(aids).map((k) => [k, [k]])];
+const states = {
+  selection: () => { select(8, 8, 11, 11); },
+  lasso: () => {
+    setTool("lasso"); key("Escape"); key("Escape");
+    const ring = [[true, true, true], [true, false, true], [true, true, true]];
+    sel.rect = { x: 8, y: 8, w: 3, h: 3, mask: ring };
+  },
+  float: async () => { select(8, 8, 11, 11); press("ArrowRight"); await settle(); },
+  "float mid-drag": async () => {
+    select(8, 8, 11, 11);
+    fire("pointerdown", at(12, 12)); await settle();
+    fire("pointermove", at(15, 15));
+  },
+};
+const out = { paints: 0, states: {} };
+for (const [state, make] of Object.entries(states)) {
+  reset(); cam.zoom = 8; window.devicePixelRatio = 1; view.getBoundingClientRect = emptyBox;
+  await make();
+  view.getBoundingClientRect = realBox;
+  out.states[state] = { carrying: Boolean(carry), dragging: Boolean(drag.xform),
+    selected: Boolean(sel.rect) };
+  for (const [name, on] of configs) {
+    reset(); for (const k of on) aids[k]();
+    for (const zoom of sizes) for (const ratio of ratios) {
+      cam.zoom = zoom; window.devicePixelRatio = ratio;
+      paint(spy({}));
+      out.paints += 1;
+    }
+  }
+  // The same through the page's own frame queue: asked for, then run when the page settles.
+  draw(); await settle();
+  view.getBoundingClientRect = emptyBox; cam.zoom = 8; window.devicePixelRatio = 1;
+  if (drag.on) fire("pointerup", at(15, 15));
+  key("Escape"); key("Escape");
+}
+out.zoomSteps = sizes.length;
+return out;
+"""), tmp_path)
+
+    assert seen["zoomSteps"] == 15 and seen["paints"] == 4 * 9 * 15 * 4
+    assert seen["states"] == {
+        "selection": {"carrying": False, "dragging": False, "selected": True},
+        "lasso": {"carrying": False, "dragging": False, "selected": True},
+        "float": {"carrying": True, "dragging": False, "selected": True},
+        "float mid-drag": {"carrying": True, "dragging": True, "selected": True},
+    }

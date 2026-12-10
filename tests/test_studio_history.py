@@ -605,9 +605,9 @@ def test_the_studio_folder_by_its_short_name_is_refused_too(desktop):
 
 
 def test_the_studio_folder_spelled_in_capitals_is_refused_before_it_exists(desktop):
-    """With no .studio folder on disk, nothing resolves the name to its real spelling,
-    so only the case folding in `inside` stops `.STUDIO/x.json`. A file system that
-    tells the two names apart keeps them apart, and then `.STUDIO` is an ordinary folder."""
+    """With no .studio folder on disk, nothing resolves the name to its real spelling. The
+    studio refuses the spelling by rule on every platform (`names_studio_folder`); whether
+    the file system also folds the two names is only what `inside` reports."""
     import shutil
 
     from aseprite_mcp.studio.project import FOLDER, inside, relative_name, workspace_file
@@ -617,10 +617,71 @@ def test_the_studio_folder_spelled_in_capitals_is_refused_before_it_exists(deskt
     folds = os.path.normcase("A") == os.path.normcase("a")
 
     assert not (desktop.workspace / ".studio").exists()
+    # What the file system says depends on it; what the studio decides by rule does not.
     assert inside(capitals, desktop.workspace / FOLDER) is folds
-    assert (workspace_file(".STUDIO/x.json", desktop.workspace) is None) is folds
-    assert (relative_name(capitals, desktop.workspace) is None) is folds
+    assert workspace_file(".STUDIO/x.json", desktop.workspace) is None
+    assert relative_name(capitals, desktop.workspace) is None
     assert workspace_file(".studio/x.json", desktop.workspace) is None
+
+
+# The three places that apply the spelling rule, each tested with the file system's own
+# checks made to say "not inside the studio folder", as they do on a case-sensitive volume.
+# Then only the rule is left to refuse, whatever platform the test runs on, and removing the
+# rule from the one place under test makes that test fail.
+_SPELLINGS = [".STUDIO", ".Studio", ".studio.", ".studio ", ".STUDIO. ."]
+
+
+def _fs_says_outside_studio(monkeypatch, module, workspace):
+    """`module.inside` as a case-sensitive file system would answer it: inside the
+    workspace, never inside a differently spelled folder under it."""
+    real = module.inside
+
+    def inside(path, folder):
+        return real(path, folder) if os.path.normpath(str(folder)) == str(workspace) else False
+
+    monkeypatch.setattr(module, "inside", inside)
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_workspace_file_refuses_the_studio_folders_spellings_by_rule_alone(desktop, monkeypatch, spelling):
+    from aseprite_mcp.studio import project
+
+    # relative_name is the other place the rule lives: say it finds nothing wrong, so that
+    # only the rule in workspace_file stands between the name and the path.
+    monkeypatch.setattr(project, "relative_name", lambda path, workspace: "x/y.json")
+
+    assert project.workspace_file(f"{spelling}/x.json", desktop.workspace) is None
+    assert project.workspace_file(f"{spelling}/undo/index.json", desktop.workspace) is None
+    assert project.workspace_file("art/x.json", desktop.workspace) is not None
+    assert project.workspace_file("a.studio/x.json", desktop.workspace) is not None
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_relative_name_refuses_the_studio_folders_spellings_by_rule_alone(desktop, monkeypatch, spelling):
+    from aseprite_mcp.studio import project
+
+    _fs_says_outside_studio(monkeypatch, project, desktop.workspace)
+    ws = desktop.workspace
+
+    assert project.relative_name(ws / spelling / "x.json", ws) is None
+    assert project.relative_name(ws / spelling / "undo" / "index.json", ws) is None
+    assert project.relative_name(ws / "art" / "x.json", ws) == "art/x.json"
+    assert project.relative_name(ws / "art" / ".studio" / "x.json", ws) == "art/.studio/x.json"
+
+
+@pytest.mark.parametrize("spelling", _SPELLINGS)
+def test_a_write_target_named_like_the_studio_folder_is_refused_by_rule_alone(
+    desktop, monkeypatch, spelling,
+):
+    ws = desktop.workspace
+    first = DurableCheckpoints.open(ws)
+    # The file system's checks say the path is fine; the rule for a file at the top of the
+    # workspace is the only thing that can refuse it.
+    monkeypatch.setattr(history, "inside", lambda path, folder: os.path.normpath(str(folder)) == str(ws))
+
+    with pytest.raises(OSError):
+        first._safe_parent(ws / spelling, make=False)
+    first._safe_parent(ws / "a.aseprite", make=False)
 
 
 def test_a_folder_swapped_for_a_link_after_loading_is_not_written_through(desktop):

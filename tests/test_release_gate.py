@@ -424,3 +424,13 @@ def test_a_hung_step_fails_the_gate_and_the_summary_shows_where(gate, monkeypatc
     assert "stopped after 4 seconds" in summary and "tests/test_hangs.py .." in summary
     assert "1 step(s) not reached" in summary
     assert "no" not in [ln.strip() for ln in out.splitlines()]
+
+
+def test_a_stack_dump_path_is_split_the_same_on_every_host(gate):
+    """Windows and POSIX paths in one dump both give the bare file name, by a rule that
+    does not depend on the host's own path flavour."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    windows, posix = PureWindowsPath(r"D:\w\tests\test_a.py"), PurePosixPath("/srv/w/tests/test_b.py")
+    dump = [f'  File "{windows}", line 3 in test_a', f'  File "{posix}", line 4 in test_b']
+    assert gate._test_frames(dump) == ["test_a.py:3 in test_a", "test_b.py:4 in test_b"]

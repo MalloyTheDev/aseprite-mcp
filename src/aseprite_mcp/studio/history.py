@@ -53,6 +53,7 @@ from .project import (
     _replace_with,
     file_hash,
     inside,
+    names_studio_folder,
     plain_file,
     plain_folder,
     read_json,
@@ -487,9 +488,14 @@ class DurableCheckpoints:
                 raise OSError(f"{folder} is a link or not a folder now, so nothing was "
                               "written through it")
         # The parent, not the file: a link at the file itself is replaced, not followed.
+        # The studio's folder in any spelling is refused by rule too (`names_studio_folder`),
+        # from the parent's name, or the file's own when it sits at the top.
         studio = self._workspace / FOLDER
+        at_top = path.parent.resolve() == self._workspace.resolve()
+        spelled = names_studio_folder(path.name) if at_top \
+            else relative_name(path.parent, self._workspace) is None
         if not inside(path.parent, self._workspace) or inside(path.parent, studio) \
-                or inside(path.parent / path.name.rstrip(". "), studio):
+                or inside(path.parent / path.name.rstrip(". "), studio) or spelled:
             raise OSError(f"{path} is no longer a file the studio may change")
 
     def _named(self, paths: list[Path]) -> list[str]:

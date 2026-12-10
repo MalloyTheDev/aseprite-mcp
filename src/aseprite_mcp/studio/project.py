@@ -210,7 +210,7 @@ def workspace_file(rel: Any, workspace: Path) -> Path | None:
             or PureWindowsPath(rel).drive or rel.startswith("/"):
         return None
     parts = PurePosixPath(rel).parts
-    if ".." in parts or "." in parts or not parts:
+    if ".." in parts or "." in parts or not parts or names_studio_folder(parts[0]):
         return None
     try:
         path = resolve_path(rel)
@@ -231,9 +231,19 @@ def inside(path: Path, folder: Path) -> bool:
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
+def names_studio_folder(part: str) -> bool:
+    """Whether a workspace-relative name's first part is the studio's own folder in any
+    spelling a file system might take for it: case is ignored (Windows and macOS volumes
+    usually ignore it, and a workspace on either can be reached from any system), and
+    trailing dots and spaces are dropped (Windows drops them). Decided by rule, never by
+    asking the file system, so it is the same on every platform."""
+    return part.rstrip(". ").casefold() == FOLDER.casefold()
+
+
 def relative_name(path: Path, workspace: Path) -> str | None:
     """`path` as a workspace-relative name with forward slashes, or None when it is
-    outside the workspace or inside the studio's own folder."""
+    outside the workspace or inside the studio's own folder (in any spelling of it, see
+    `names_studio_folder`)."""
     workspace = Path(workspace).resolve()
     if not inside(path, workspace) or inside(path, workspace / FOLDER):
         return None
@@ -244,6 +254,8 @@ def relative_name(path: Path, workspace: Path) -> str | None:
         # Inside by the file system's comparison, but spelled with another case.
         resolved_text = str(Path(path).resolve())
         rel = PureWindowsPath(resolved_text[len(str(workspace)):].lstrip(os.sep)).as_posix()
+    if rel and names_studio_folder(rel.split("/")[0]):
+        return None
     return rel or None
 
 
