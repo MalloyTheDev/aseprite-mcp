@@ -137,6 +137,16 @@ All notable changes to this project are documented here. The format is based on
   success and changed nothing. Three quarter turns are now sent as one quarter turn
   back, which is what the command takes.
 
+- **Tile flips survive reading and writing a tilemap** (#260). A tilemap cell can draw its
+  tile mirrored or turned, but `get_tilemap` read only the tile index and `set_tile` /
+  `set_tiles` wrote only the index, so writing back what was read un-flipped every
+  flipped tile and changed the art while both calls reported success. `get_tilemap` now
+  adds a `flips` list of the flipped cells, and `set_tile` and each `set_tiles` entry take
+  `flip_x`, `flip_y` and `flip_d`. `tiles` is still a grid of plain indices, a tilemap
+  with no flipped cell reads exactly as before, and a write without flips still leaves
+  the tile unflipped. A `set_tiles` entry whose flip is neither a boolean nor null is
+  refused before Aseprite is launched.
+
 ### Docs
 
 - **Every release gate step has a time limit.** A test once waited on a server that never

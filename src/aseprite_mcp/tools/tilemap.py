@@ -5,7 +5,7 @@ always the empty tile. Workflow:
   1. `create_tilemap_layer` (sets the tile size and an empty map sized to the canvas)
   2. `add_tile` / `fill_tile` / `paint_tile_pixels` to define the tileset artwork
   3. `set_tile` / `set_tiles` / `fill_tilemap` to place tiles on the grid
-  4. `get_tilemap` to read back the grid of indices
+  4. `get_tilemap` to read back the grid of indices, and any flipped cells
 
 Every `frame` argument here must name a frame that already exists: an out-of-range
 number is rejected with the sprite's valid range rather than clamped into it.
@@ -18,6 +18,7 @@ from ..core.errors import ValidationFailed
 from ..core.limits import MAX_PIXEL_LIST_LENGTH, MAX_TILE_LIST_LENGTH, check_list_length
 from ..core.models import FRAME_GUARD_LUA, FrameRef
 from ..core.runner import run_lua
+from ..core.tileflags import decode_flips, encode_flips
 from .common import lua_path, parse_color, resolve_path
 
 # Common preamble: open sprite, resolve a tilemap layer, grab tileset + frame.
@@ -198,13 +199,30 @@ def paint_tile_pixels(
 
 @mcp.tool()
 def set_tile(
-    filename: str, layer: str, column: int, row: int, tile_index: int, frame: int = 1
+    filename: str,
+    layer: str,
+    column: int,
+    row: int,
+    tile_index: int,
+    frame: int = 1,
+    flip_x: bool = False,
+    flip_y: bool = False,
+    flip_d: bool = False,
 ) -> dict:
-    """Place a tile (by tileset index, 0 = empty) at grid cell (column, row)."""
+    """Place a tile (by tileset index, 0 = empty) at grid cell (column, row).
+
+    Args:
+        flip_x, flip_y: Draw the tile mirrored left-right / top-bottom.
+        flip_d: Draw it with its x and y axes swapped. With flip_x that is a quarter
+            turn clockwise, with flip_y a quarter turn anticlockwise.
+
+    The flips replace the cell's old ones, so a tile placed with none is unflipped.
+    """
     args = {
         "src": lua_path(resolve_path(filename)),
         "layer": layer, "frame": FrameRef.arg("frame", frame),
         "col": int(column), "row": int(row), "index": int(tile_index),
+        "flags": encode_flips({"flip_x": flip_x, "flip_y": flip_y, "flip_d": flip_d}),
     }
     body = _TM + _TM_CEL + """
     if ARG.index < 0 or ARG.index >= #ts then error("No tile at index " .. ARG.index, 0) end
@@ -212,7 +230,7 @@ def set_tile(
       error("Cell (" .. ARG.col .. "," .. ARG.row .. ") is outside the " ..
             tm.width .. "x" .. tm.height .. " tilemap.", 0)
     end
-    tm:drawPixel(ARG.col, ARG.row, ARG.index)
+    tm:drawPixel(ARG.col, ARG.row, app.pixelColor.tile(ARG.index, ARG.flags))
     """ + _TM_COMMIT + """
     RESULT = { ok = true, column = ARG.col, row = ARG.row, index = ARG.index }
     """
@@ -221,12 +239,18 @@ def set_tile(
 
 @mcp.tool()
 def set_tiles(filename: str, layer: str, tiles: list[dict], frame: int = 1) -> dict:
-    """Place many tiles at once. tiles: list of {"column", "row", "index"}."""
+    """Place many tiles at once. tiles: list of {"column", "row", "index"}.
+
+    An entry may also carry "flip_x", "flip_y" and "flip_d" (booleans, as for `set_tile`);
+    a flip left out is off. To write back what `get_tilemap` read, give each cell its
+    index from `tiles` and, for a flipped cell, the flips from its `flips` entry.
+    """
     if not tiles:
         raise ValidationFailed("tiles must be non-empty.")
     check_list_length("tiles", tiles, MAX_TILE_LIST_LENGTH)
     lua_tiles = [
-        {"col": int(t["column"]), "row": int(t["row"]), "index": int(t["index"])}
+        {"col": int(t["column"]), "row": int(t["row"]), "index": int(t["index"]),
+         "flags": encode_flips(t)}
         for t in tiles
     ]
     args = {
@@ -237,7 +261,7 @@ def set_tiles(filename: str, layer: str, tiles: list[dict], frame: int = 1) -> d
     for _, t in ipairs(ARG.tiles) do
       if t.index >= 0 and t.index < #ts
          and t.col >= 0 and t.row >= 0 and t.col < tm.width and t.row < tm.height then
-        tm:drawPixel(t.col, t.row, t.index)
+        tm:drawPixel(t.col, t.row, app.pixelColor.tile(t.index, t.flags))
       end
     end
     """ + _TM_COMMIT + """
@@ -266,7 +290,12 @@ def fill_tilemap(filename: str, layer: str, tile_index: int, frame: int = 1) -> 
 
 @mcp.tool()
 def get_tilemap(filename: str, layer: str, frame: int = 1) -> dict:
-    """Read the tilemap as a 2D grid of tile indices, plus tile size and count."""
+    """Read the tilemap as a 2D grid of tile indices, plus tile size and count.
+
+    `tiles` holds plain indices. When any cell is flipped, `flips` lists those cells as
+    {"column", "row", "flip_x", "flip_y", "flip_d"}, the keys `set_tile` and `set_tiles`
+    take; with no flipped cell there is no `flips` key.
+    """
     args = {"src": lua_path(resolve_path(filename)), "layer": layer, "frame": FrameRef.arg("frame", frame)}
     body = _TM + """
     local cel = layer:cel(framenum)
@@ -275,10 +304,15 @@ def get_tilemap(filename: str, layer: str, frame: int = 1) -> dict:
       return
     end
     local tm = cel.image
-    local grid = {}
+    local grid, flips = {}, {}
     for r = 0, tm.height - 1 do
       local rowt = {}
-      for c = 0, tm.width - 1 do rowt[c + 1] = app.pixelColor.tileI(tm:getPixel(c, r)) end
+      for c = 0, tm.width - 1 do
+        local cell = tm:getPixel(c, r)
+        rowt[c + 1] = app.pixelColor.tileI(cell)
+        local flags = app.pixelColor.tileF(cell)
+        if flags ~= 0 then flips[#flips + 1] = { column = c, row = r, flags = flags } end
+      end
       grid[r + 1] = rowt
     end
     RESULT = {
@@ -286,5 +320,13 @@ def get_tilemap(filename: str, layer: str, frame: int = 1) -> dict:
       tileWidth = ts.grid.tileSize.width, tileHeight = ts.grid.tileSize.height,
       tiles = grid,
     }
+    -- Only when a cell is flipped, so a tilemap without flips reads exactly as before.
+    if #flips > 0 then RESULT.flips = flips end
     """
-    return run_lua(body, args)
+    result = run_lua(body, args)
+    if "flips" in result:
+        result["flips"] = [
+            {"column": f["column"], "row": f["row"], **decode_flips(f["flags"])}
+            for f in result["flips"]
+        ]
+    return result
