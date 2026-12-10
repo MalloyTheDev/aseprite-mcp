@@ -6,6 +6,7 @@ import contextlib
 import io
 import math
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -230,6 +231,7 @@ def get_pixels(
     frame: int = 1,
     layer: str | None = None,
     format: str = "rows",
+    legend: dict[str, str] | None = None,
 ) -> dict:
     """Read the pixel colours of a region.
 
@@ -243,13 +245,22 @@ def get_pixels(
             `legend` of symbol to colour plus one string per row, which is around a
             tenth the size: a 16x16 icon of three colours costs roughly 3,400
             characters as rows and 350 as a map, and defects like a one-pixel offset
-            are visible in it at a glance.
+            are visible in it at a glance. More than 62 colours cannot be mapped, so
+            the result comes back as rows, with a `note` saying so.
+        legend: With format "map", the symbols to keep, as symbol to "#RRGGBB" or
+            "#RRGGBBAA": pass the legend an earlier read returned and each colour in it
+            keeps its symbol, so two reads can be compared character for character.
+            Colours not in it get unused symbols. The result's legend is this one plus
+            those.
 
     The region is capped at 64x64 (4096 pixels) per call to keep responses small, so
     read in tiles for bigger areas.
     """
     if format not in ("rows", "map"):
         raise ValidationFailed('format must be "rows" or "map".')
+    if legend is not None and format != "map":
+        raise ValidationFailed('legend is used only with format="map".')
+    kept = _given_legend(legend) if legend is not None else {}
     # Bounded here as well as in the body, and the two are not redundant. Measured at
     # v0.10.0 with `assemble_script` intercepted: every over-cap region reached Lua, so a
     # request that cannot succeed paid a process launch and came back as an untyped Lua
@@ -348,17 +359,53 @@ def get_pixels(
     """
     result = run_lua(body, args)
     if format == "map":
-        result = _as_map(result)
+        result = _as_map(result, kept)
     return result
 
 
 # Transparent reads as a dot because it is the absence of a pixel, and a dot is the
 # conventional way to draw that. The rest are assigned in first-seen order so the same
-# sprite always produces the same legend.
+# sprite always produces the same legend. First-seen order alone gives the same colour a
+# different symbol in two reads of different regions, which is what `legend` is for.
 _MAP_SYMBOLS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+_HEX_COLOUR = re.compile(r"#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?")
 
 
-def _as_map(result: dict) -> dict:
+def _given_legend(legend: object) -> dict[str, str]:
+    """A caller's legend as colour to symbol, in the lowercase #rrggbbaa a read returns.
+
+    Refused rather than repaired: two symbols for one colour, or a symbol for nothing at
+    all, would make the map ambiguous in exactly the way it exists to prevent.
+    """
+    if not isinstance(legend, dict):
+        raise ValidationFailed("legend must be an object of symbol to colour.")
+    kept: dict[str, str] = {}
+    for symbol, colour in legend.items():
+        if symbol == "." and colour == "transparent":
+            continue  # what every map's legend carries; transparent is always "."
+        if not isinstance(symbol, str) or len(symbol) != 1 or symbol not in _MAP_SYMBOLS:
+            raise ValidationFailed(
+                f"legend symbol {symbol!r} is not one of the map's symbols: a single "
+                "letter or digit (\".\" is transparent and is not set)."
+            )
+        if not isinstance(colour, str) or not _HEX_COLOUR.fullmatch(colour):
+            raise ValidationFailed(
+                f"legend colour for {symbol!r} is {colour!r}; give \"#RRGGBB\" or \"#RRGGBBAA\"."
+            )
+        colour = colour.lower() + ("ff" if len(colour) == 7 else "")
+        if colour.endswith("00"):
+            raise ValidationFailed(
+                f"legend colour for {symbol!r} is transparent, which a map always shows as \".\"."
+            )
+        if colour in kept:
+            raise ValidationFailed(
+                f"legend gives {colour} two symbols, {kept[colour]!r} and {symbol!r}."
+            )
+        kept[colour] = symbol
+    return kept
+
+
+def _as_map(result: dict, kept: dict[str, str] | None = None) -> dict:
     """Rewrite a rows result as a legend plus one string per row.
 
     Rows of hex strings are an honest but unreadable shape: a 16x16 of three colours is
@@ -367,7 +414,9 @@ def _as_map(result: dict) -> dict:
     reading pixels back at all.
     """
     rows = result.get("pixels") or []
-    legend: dict[str, str] = {}
+    legend: dict[str, str] = dict(kept or {})
+    # Without a given legend this is _MAP_SYMBOLS in order, so the output is what it was.
+    free = iter([s for s in _MAP_SYMBOLS if s not in set(legend.values())])
     mapped: list[str] = []
     for row in rows:
         chars = []
@@ -377,11 +426,15 @@ def _as_map(result: dict) -> dict:
                 continue
             symbol = legend.get(px)
             if symbol is None:
-                if len(legend) >= len(_MAP_SYMBOLS):
+                symbol = next(free, None)
+                if symbol is None:
                     # More distinct colours than symbols. Fall back rather than lie:
                     # a truncated legend would silently merge different colours.
-                    return result
-                symbol = _MAP_SYMBOLS[len(legend)]
+                    return result | {"note": (
+                        "Returned as rows, not a map: the region and the legend hold "
+                        f"more distinct colours than the {len(_MAP_SYMBOLS)} symbols a map "
+                        "has. Read a smaller region, or one with fewer colours."
+                    )}
                 legend[px] = symbol
             chars.append(symbol)
         mapped.append("".join(chars))

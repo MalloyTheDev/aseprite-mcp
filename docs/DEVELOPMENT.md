@@ -181,6 +181,13 @@ stops with an error instead of skipping the editor tests, so a green run means t
 tests ran. GitHub CI runs the pure tier on Python 3.10 through 3.14 and prints its summary
 line.
 
+A second CI job, `windows pure tests (3.12)` (job id `test-windows`), runs the same pure
+tier on `windows-latest`, because the studio's workspace lock uses `msvcrt.locking` on
+Windows and `flock` elsewhere and the Linux job never takes the Windows path. It has been
+written but has not yet run on GitHub, so treat its first result as unverified. Its check
+name is not one of the `test (3.x)` names, so it is not a required check unless branch
+protection is changed to require it.
+
 With `--run-aseprite` and no editor, the run stops with exit code 4 and prints:
 
 ```text
@@ -298,6 +305,17 @@ uv run --locked pytest tests/test_studio.py tests/test_studio_demo.py -q
 Both files are in the pure tier: Claude is scripted, the keychain is a dict and there is
 no display, so they need no Aseprite, key or network. Add the file for a new studio test
 module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py).
+
+[`test_studio_js.py`](../tests/test_studio_js.py) runs the page's own JavaScript, so a test
+can call a real function from `studio.js` and watch what it does. It loads the whole script
+fresh in a node `vm` context with a small fake of the browser (document, `fetch`, timers,
+`sessionStorage`), scripts the server's replies, and records every request and pending
+timer; an element or class the page starts using that the fake lacks is stubbed, not an
+error. Use it for behaviour that source-text checks cannot pin, such as which requests a
+sequence of events makes. It is in the pure tier but needs `node` on the PATH, and skips
+without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
+the same tests against it, which is how to show a test fails when the behaviour it guards
+is broken: break a copy, never the real file.
 
 The page's whole path through a real Aseprite is covered separately, in the editor tier:
 

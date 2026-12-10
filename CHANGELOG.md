@@ -8,6 +8,50 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Aseprite Studio: tilemap editing.** When the layer chosen in Inspect is a tilemap,
+  the stage draws its tile grid and switches the pixel tools off, each with a reason in
+  its tooltip. A tileset strip in Inspect shows the tiles with their numbers (tile 0,
+  the empty tile, as a crossed box) and a click or the arrow keys choose one. The pencil
+  stamps the chosen tile by click or drag, and a whole drag is one request and one undo
+  step; the eraser or the right button places the empty tile; Alt-click picks a cell's
+  tile and flips; the brush can be mirrored with Flip X and Flip Y and turned a quarter
+  clockwise with Turn (not for a tile that is not square). **Make a tile** turns a
+  selected box the size of a tilemap layer's tiles into a new tile. The grid is assumed
+  to start at the canvas's top left corner, and editing a tile's pixels in place or
+  resizing the grid still needs Aseprite.
+
+- **`get_tileset(filename, layer)` shows the tiles of a tilemap layer.** It returns one
+  PNG strip in index order at 1x, tile 0 (the empty tile) first, with `tileWidth`,
+  `tileHeight` and `tileCount`. It is read-only and writes no file; a strip wider than
+  16384 px or larger than 262144 px is refused. That makes 166 tools.
+
+- **`get_pixels` takes a `legend` with `format="map"`.** Pass the legend an earlier read
+  returned and each colour in it keeps its symbol, so two reads of different regions can
+  be compared character for character; first-seen order alone gave the same colour
+  different symbols. A legend that gives one colour two symbols, uses a symbol the map
+  does not, or names a transparent colour is refused. When more than 62 colours force
+  the rows shape, the result now carries a `note` saying why.
+
+- **Layer info says which layers are tilemaps.** A tilemap layer's entry has
+  `isTilemap`, `tileWidth`, `tileHeight` and `tileCount`; other layers read exactly as
+  before. A pixel tool aimed at a tilemap layer fails, and nothing in the info said which
+  layers those were.
+
+- **Aseprite Studio: free-form selection, scaling and turning by any angle.** A lasso
+  tool (Q) selects the pixels inside an outline you draw: a pixel counts when the outline
+  passes through it or its centre is inside by the even-odd rule, and a click selects
+  nothing. Move, flip, quarter turn, delete, copy, paste, fill and the limit the other
+  tools draw within all follow the lasso's pixels, not the box round them, and Crop to
+  selection crops to that box. **Scale** in Inspect opens a dialog for a new width and
+  height (nearest neighbour, from the top left corner), and **Rotate by an angle** turns
+  the selected pixels by any angle about their centre, by RotSprite: the pixels are
+  enlarged eight times with Scale2x, turned at that size, and each new pixel takes the
+  colour at the centre of its 8 by 8 block, so no colour appears that the selection did
+  not hold and a quarter turn stays an exact rearrangement. Each is one write and one undo
+  step, and is refused with a message when the result would leave the canvas. A change
+  over 65,536 pixels, the most one read of the layer returns, is refused in the page
+  instead of failing at the server.
+
 - **Aseprite Studio (beta): the tools as a desktop app.** `aseprite-studio` opens a
   window where you draw with Claude and by hand on the same sprite. It talks to Claude
   with the caller's own Anthropic API key, so no MCP client is needed. The MCP server is
@@ -131,6 +175,30 @@ All notable changes to this project are documented here. The format is based on
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
 ### Fixed
+
+- **`set_tiles` reported cells it had not placed.** `placed` was the length of the list
+  it was given, so an entry off the grid or naming a tile that does not exist was skipped
+  and still counted. `placed` is now the cells actually written and `skipped` the entries
+  left out, so a caller can tell a partial write from a whole one.
+
+- **Studio: a request whose numbers were not whole numbers in range** answered with
+  Python's own message; it now names the number and the range. `/api/tilemap` takes
+  `column` and `row` and returns the one cell, so picking a tile no longer reads the
+  whole map. A tile whose pixels failed after the tile was added now refreshes the page
+  state, as a success does, and a brush swapped on a square-tiled layer loses the swap on
+  a layer whose tiles are not square.
+
+- **Studio: changes to a selection could act on pixels a change before them had not yet
+  written, and the selection moved even when its write was refused.** A move, flip, turn,
+  scale, Delete, paste or copy read the layer first and queued its write afterwards, so a
+  second one begun in between (a held key repeating, or Delete or Ctrl+V pressed while a
+  turn was still reading) worked from stale pixels, and an earlier change could overwrite
+  a later one. Each now reads and writes as one job in the page's single write line, so
+  they are applied in order and nothing can come between the read and the write. A copy
+  or a drag begun during a turn is no longer refused; it takes its turn. The selection,
+  and the pixels of a pasted area, follow the write only once the server has accepted it,
+  so a write the server refuses (a 409 while Claude is drawing, say) or one over 20,000
+  pixels leaves the selection and the picture as they were.
 
 - **`rotate_sprite` with 270 now rotates.** The angle was passed to Aseprite's Rotate
   command as given, and the command ignores 270 without an error, so the call reported

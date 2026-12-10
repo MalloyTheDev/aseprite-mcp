@@ -41,6 +41,7 @@ import sys
 import threading
 import traceback
 from collections import OrderedDict
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
@@ -50,7 +51,7 @@ from urllib.parse import parse_qs, urlsplit
 from .. import __version__, config
 from ..core import asefile
 from ..core.errors import AsepriteMCPError
-from ..core.limits import MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS
+from ..core.limits import MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS, MAX_TILE_LIST_LENGTH
 from ..tools.common import resolve_path
 from . import keys as key_checks
 from . import launch
@@ -171,18 +172,35 @@ def _sprite(filename: str) -> dict[str, Any]:
     return info
 
 
+_QUERY_WHOLE = re.compile(r"-?[0-9]{1,9}")
+
+
+def _query_whole(query: dict[str, list[str]], name: str, default: str, low: int,
+                 high: int) -> int:
+    """A whole number from the query string, or a refusal that names it.
+
+    Checked before `int()` because what `int()` says about "abc" or "1e9" is Python's
+    message, not one a person can act on, and a nine-digit bound keeps a thousand-digit
+    string from being converted at all.
+    """
+    raw = query.get(name, [default])[0]
+    if not _QUERY_WHOLE.fullmatch(raw) or not low <= int(raw) <= high:
+        raise Refused(f"{name} has to be a whole number from {low} to {high}.")
+    return int(raw)
+
+
 def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
     """One layer's own pixels inside a box, as rows of #RRGGBBAA, for the selection."""
     from ..tools import inspect as inspect_tools
 
-    def number(name: str) -> int:
-        return int(query.get(name, ["0"])[0])
-
-    x, y, width, height = number("x"), number("y"), number("w"), number("h")
-    if width < 1 or height < 1 or width * height > MAX_SELECTION_PIXELS:
-        raise ValueError(f"A selection can cover up to {MAX_SELECTION_PIXELS} pixels.")
+    reach = MAX_CANVAS_DIMENSION
+    x, y = _query_whole(query, "x", "0", -reach, reach), _query_whole(query, "y", "0", -reach, reach)
+    width = _query_whole(query, "w", "0", 1, MAX_SELECTION_PIXELS)
+    height = _query_whole(query, "h", "0", 1, MAX_SELECTION_PIXELS)
+    if width * height > MAX_SELECTION_PIXELS:
+        raise Refused(f"A selection can cover up to {MAX_SELECTION_PIXELS} pixels.")
     filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0] or None
-    frame = int(query.get("frame", ["1"])[0])
+    frame = _query_whole(query, "frame", "1", 1, 100_000)
     rows: list[list[str]] = []
     band = max(1, _READ_AT_ONCE // width)
     for top in range(y, y + height, band):
@@ -193,44 +211,78 @@ def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
 
 
 class _Previews:
-    """Rendered frames, kept until the file changes.
+    """Rendered frames and tileset strips, kept until the file changes.
 
     A frame is one Aseprite launch, and the page asks for the same ones again and again
-    (a thumbnail per file, a cell per frame). The file's size and modification time are
-    part of the key, so an edit by anyone is seen on the next request.
+    (a thumbnail per file, a cell per frame, the tileset after every stamp). The file's
+    size and modification time are part of the key, so an edit by anyone is seen on the
+    next request.
     """
 
     def __init__(self) -> None:
         self._kept: OrderedDict[tuple, bytes] = OrderedDict()
         self._lock = threading.Lock()       # requests arrive on several threads
 
-    def get(self, query: dict[str, list[str]]) -> bytes:
-        from ..tools import inspect as inspect_tools
-
-        filename = query.get("file", [""])[0]
-        frame = int(query.get("frame", ["1"])[0])
-        scale = int(query.get("scale", ["8"])[0])
-        views = [v for v in query.get("views", [""])[0].split(",") if v]
-        unknown = [v for v in views if v not in _VIEWS]
-        if unknown:
-            raise ValueError(f"views has {unknown[0]!r}; choose from {', '.join(_VIEWS)}.")
+    def _kept_or(self, filename: str, detail: tuple, make: Callable[[], bytes]) -> bytes:
         path = resolve_path(filename)
         try:
             stat = path.stat()
-            key = (str(path), stat.st_mtime_ns, stat.st_size, frame, scale, tuple(views))
+            key = (str(path), stat.st_mtime_ns, stat.st_size, *detail)
         except OSError:
             key = None
         with self._lock:
             if key is not None and key in self._kept:
                 self._kept.move_to_end(key)
                 return self._kept[key]
-        data = inspect_tools.render_preview(filename, frame=frame, scale=scale, views=views or None).data
+        data = make()
         with self._lock:
             if key is not None:
                 self._kept[key] = data
                 while len(self._kept) > _PREVIEWS_KEPT:
                     self._kept.popitem(last=False)
         return data
+
+    def get(self, query: dict[str, list[str]]) -> bytes:
+        from ..tools import inspect as inspect_tools
+
+        filename = query.get("file", [""])[0]
+        frame = _query_whole(query, "frame", "1", 1, 100_000)
+        scale = _query_whole(query, "scale", "8", 1, 32)
+        views = [v for v in query.get("views", [""])[0].split(",") if v]
+        unknown = [v for v in views if v not in _VIEWS]
+        if unknown:
+            raise ValueError(f"views has {unknown[0]!r}; choose from {', '.join(_VIEWS)}.")
+        return self._kept_or(filename, ("frame", frame, scale, tuple(views)), lambda: (
+            inspect_tools.render_preview(filename, frame=frame, scale=scale,
+                                         views=views or None).data))
+
+    def tileset(self, query: dict[str, list[str]]) -> bytes:
+        """A tilemap layer's tiles as one strip at 1x, tile 0 first."""
+        from ..tools import tilemap as tilemap_tools
+
+        filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0]
+        if not filename or not layer:
+            raise Refused("Say which file and which tilemap layer.")
+        return self._kept_or(filename, ("tileset", layer), lambda: (
+            tilemap_tools.get_tileset(filename, layer)[1].data))
+
+    def tilemap(self, query: dict[str, list[str]]) -> bytes:
+        """One cell of a tilemap layer, as JSON, for picking.
+
+        One cell and not the map: with 1 px tiles a large canvas is millions of cells, and
+        the picker wants one. A grid has at most one cell per canvas pixel, so the bound
+        on `column` and `row` is the canvas's.
+        """
+        from ..tools import tilemap as tilemap_tools
+
+        filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0]
+        if not filename or not layer:
+            raise Refused("Say which file and which tilemap layer.")
+        frame = _query_whole(query, "frame", "1", 1, 100_000)
+        column = _query_whole(query, "column", "", 0, MAX_CANVAS_DIMENSION - 1)
+        row = _query_whole(query, "row", "", 0, MAX_CANVAS_DIMENSION - 1)
+        return self._kept_or(filename, ("tilecell", layer, frame, column, row), lambda: json.dumps(
+            tilemap_tools.read_tilemap_cell(filename, layer, column, row, frame=frame)).encode())
 
 
 def _reference(payload: dict[str, Any]) -> dict[str, Any]:
@@ -327,7 +379,10 @@ def _on_screen(view: Any) -> str:
     if (isinstance(box, list) and len(box) == 4
             and all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 16_384 for n in box)
             and box[2] > 0 and box[3] > 0):
-        said.append(f"a selected box {box[2]} wide and {box[3]} tall with its top left at "
+        # A free-form selection is described by its box: the mask itself is not sent.
+        shape = ("a free-form selection inside a box" if view.get("freeform") is True
+                 else "a selected box")
+        said.append(f"{shape} {box[2]} wide and {box[3]} tall with its top left at "
                     f"x={box[0]}, y={box[1]}")
     return ", ".join(said) + "."
 
@@ -367,6 +422,84 @@ def _edit_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     if isinstance(layer, str) and layer:
         arguments["layer"] = layer
     return "draw_pixels", arguments, f"I drew on {filename} by hand (frame {frame})."
+
+
+# The largest index a tilemap cell can hold: the low 29 bits, the top three being flips.
+_MAX_TILE_INDEX = (1 << 29) - 1
+
+
+def _flag(cell: dict[str, Any], name: str) -> bool:
+    value = cell.get(name, False)
+    if not isinstance(value, bool):
+        raise Refused(f"A cell's {name} has to be true or false.")
+    return value
+
+
+def _tiles_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """A stamp, a drag of stamps or an erase on a tilemap layer, as one `set_tiles`."""
+    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    frame = _whole(payload, "frame", 1, 100_000)
+    cells = payload.get("cells")
+    if not isinstance(cells, list) or not cells:
+        raise Refused("There are no cells to place.")
+    if len(cells) > MAX_TILE_LIST_LENGTH:
+        raise Refused(f"That is {len(cells)} cells at once; the limit is {MAX_TILE_LIST_LENGTH}.")
+    tiles = []
+    for cell in cells:
+        if not isinstance(cell, dict):
+            raise Refused("A cell has to be an object with column, row and index.")
+        tiles.append({
+            "column": _whole(cell, "column", 0, MAX_CANVAS_DIMENSION - 1),
+            "row": _whole(cell, "row", 0, MAX_CANVAS_DIMENSION - 1),
+            "index": _whole(cell, "index", 0, _MAX_TILE_INDEX),
+            "flip_x": _flag(cell, "flip_x"), "flip_y": _flag(cell, "flip_y"),
+            "flip_d": _flag(cell, "flip_d"),
+        })
+    arguments = {"filename": filename, "layer": layer, "tiles": tiles, "frame": frame}
+    return ("set_tiles", arguments,
+            f"I placed tiles by hand on the tilemap layer {layer} of {filename} (frame {frame}).")
+
+
+def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any], str]:
+    """A tile-sized box of pixels made into a new tile: `add_tile`, then its pixels.
+
+    The page sends the box's pixels rather than where it is, because it has already read
+    them to show the selection; the tool clips anything past the tile's own size.
+    """
+    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    frame = _whole(payload, "frame", 1, 100_000)
+    rows = payload.get("rows")
+    if (not isinstance(rows, list) or not rows or not all(isinstance(r, list) for r in rows)
+            or len({len(r) for r in rows}) != 1 or not rows[0]):
+        raise Refused("A tile has to be rows of colours, all the same length.")
+    if len(rows) * len(rows[0]) > MAX_SELECTION_PIXELS:
+        raise Refused(f"A tile can be up to {MAX_SELECTION_PIXELS} pixels.")
+    pixels = []
+    for y, row in enumerate(rows):
+        for x, colour in enumerate(row):
+            if not isinstance(colour, str) or not _COLOUR.fullmatch(colour):
+                raise Refused("A pixel's color has to be #RRGGBB or #RRGGBBAA.")
+            if not colour.lower().endswith("00") or len(colour) == 7:
+                pixels.append({"x": x, "y": y, "color": colour.lower()})
+    if not pixels:
+        raise Refused("The selection is empty, and tile 0 is already the empty tile.")
+
+    def steps(run: Callable[[str, dict[str, Any]], Any]) -> Any:
+        added = run("add_tile", {"filename": filename, "layer": layer, "frame": frame})
+        if added.is_error:
+            return added
+        try:
+            index = json.loads(added.text)["index"]
+        except (ValueError, KeyError, TypeError):
+            return added
+        painted = run("paint_tile_pixels", {"filename": filename, "layer": layer,
+                                            "tile_index": index, "pixels": pixels,
+                                            "frame": frame})
+        if not painted.is_error:
+            painted.text = json.dumps({"ok": True, "index": index})
+        return painted
+
+    return steps, f"I made a new tile on the tilemap layer {layer} of {filename} from a selection."
 
 
 def _new_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
@@ -919,6 +1052,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     self._send(200, previews.get(query), "image/png")
                 elif url.path == "/api/pixels":
                     self._json(200, _layer_pixels(query))
+                elif url.path == "/api/tileset":
+                    self._send(200, previews.tileset(query), "image/png")
+                elif url.path == "/api/tilemap":
+                    self._send(200, previews.tilemap(query), "application/json")
                 else:
                     self._refuse(404, "No such route.")
             except Exception as exc:
@@ -1038,6 +1175,11 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._json(200, {"source": keys.source()})
             elif path == "/api/edit":
                 self._manual(*_edit_call(payload))
+            elif path == "/api/tiles":
+                self._manual(*_tiles_call(payload))
+            elif path == "/api/tile/new":
+                steps, note = _new_tile_steps(payload)
+                self._answer(session.manual_steps(steps, note), payload.get("file"))
             elif path == "/api/sprite/new":
                 self._manual(*_new_call(payload))
             elif path == "/api/frame":
@@ -1066,11 +1208,13 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
 
         def _manual(self, tool: str, arguments: dict[str, Any], note: str) -> None:
             outcome = session.manual(tool, arguments, note)
+            self._answer(outcome, arguments.get("output") or arguments.get("filename"))
+
+        def _answer(self, outcome: Any, file: Any) -> None:
             if outcome.is_error:
                 self._refuse(400, redact(outcome.text))
                 return
-            self._json(200, {"text": outcome.text,
-                             "file": arguments.get("output") or arguments.get("filename")})
+            self._json(200, {"text": outcome.text, "file": file})
 
         def _settings(self, payload: dict[str, Any]) -> None:
             try:

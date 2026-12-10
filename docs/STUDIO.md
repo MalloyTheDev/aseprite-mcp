@@ -1,7 +1,7 @@
 # Aseprite Studio (beta)
 
 Aseprite Studio is this project as a desktop app: a window where you draw with Claude
-and by hand on the same sprite. It is the same 165 tools as the MCP server with their
+and by hand on the same sprite. It is the same 166 tools as the MCP server with their
 own front end, and it needs no MCP client. It talks to Claude directly, with your own
 Anthropic API key.
 
@@ -99,7 +99,7 @@ That matters for a workspace you were sent or cloned: delete the link and start 
 ## The window
 
 - **Tools**, down the left edge: pencil, eraser, fill, line, rectangle, ellipse, shade,
-  select, colour picker and hand; then the drawing colour, the brush size, and switches
+  select, lasso, colour picker and hand; then the drawing colour, the brush size, and switches
   for mirroring, filled shapes, dithering and the pixel-perfect pencil.
 - **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
   a search box. **New** makes a blank sprite.
@@ -133,10 +133,60 @@ nothing to sync: open the file in Aseprite and it is already there.
   flipped (Shift+H, Shift+V, or the buttons in **Inspect**) and turned a quarter turn
   either way. A box that is not square turns about its centre, so its width and height
   swap; a turn that would carry it off the canvas is refused and nothing is written.
+- **Lasso** (Q) selects what you draw round. Drag an outline; letting go closes it with a
+  straight line back to where it began. A pixel is selected if the outline passes through
+  it, or if its centre is inside the outline by the even-odd rule (a line from the centre
+  out to the right crosses the outline an odd number of times). A click selects nothing.
+  Moving, flipping, turning a quarter, Delete, copy, paste and the other tools' limit to
+  the selection all work on the lasso's pixels only, not on the box round them, and a
+  paste keeps the shape. An outline that would cover more than 65,536 pixels is refused
+  with a message; so is any change that needs a selection larger than that.
+- **Scale**, in the selection buttons in **Inspect**, opens a dialog for a new width and
+  height in pixels. The selected pixels are resized by nearest neighbour, nothing is
+  blended, from the selection's top left corner. A whole-number enlargement makes exact
+  blocks. **Rotate by an angle** turns the selected pixels by any number of degrees
+  clockwise (a negative number turns the other way) about the selection's centre, by
+  RotSprite: the pixels are enlarged eight times with Scale2x (three doublings), turned at
+  that size, and each new pixel takes the colour at the centre of its 8 by 8 block. It
+  makes no colour the selection did not already hold, and a turn of 90, 180 or 270 degrees
+  is the exact rearrangement the quarter-turn buttons make. Both are
+  one write and one step for Undo, as a flip is, and both are refused, with nothing
+  written, if the result would not fit on the canvas. If the selection or the stage
+  changed while the dialog was open (a turn of Claude's can do that), the dialog changes
+  nothing and says so.
+- Changes to the selection are applied in order, one at a time. A move, flip, turn, scale
+  or copy reads the layer and makes its write as one job when its turn comes, and a
+  Delete or paste takes its turn in the same line, so a key that repeats, or a Delete or Ctrl+V pressed while a turn is still on its
+  way, acts on what the change before it left, and a later change is never overwritten by
+  an earlier one still in flight. A drag started during a turn is not refused; it is
+  applied after the turn. The selection follows its pixels only once the server has
+  accepted the write: a change the server refuses, or one refused for its size (over 20,000
+  pixels in one write), leaves the selection, and the picture, where they were, and a paste
+  that is refused does not select the area it would have filled.
+- **Tilemap layers** hold a grid of tile numbers, not pixels, and the stage treats them
+  that way. When the layer chosen in **Inspect** is a tilemap, a tile grid is drawn over
+  the stage, and the fill, line, shape, shade and selection tools are switched off, each
+  saying why in its tooltip. **Tiles** in **Inspect** shows the layer's tileset as a
+  strip with each tile's number under it; tile 0, the empty tile, is drawn as a crossed
+  box. Click a tile, or press the left and right arrow keys on the strip, to choose it.
+  The pencil then stamps the chosen tile into the cell under the pointer, by click or by
+  dragging across several cells. A whole drag is one request to the server and one step for
+  Undo, however many cells it crossed. The eraser, or the right mouse button, places the
+  empty tile with no flips. **Alt**-click, or the picker, takes the tile and flips of the
+  cell under the pointer as the brush (the page asks the server for that one cell, not the
+  whole map). **Flip X** and **Flip Y** mirror the brush and
+  **Turn clockwise** turns it a quarter; four turns come back to where they began. Turn is
+  off for a tile that is not square, and a brush whose axes were swapped on a square-tiled
+  layer loses the swap when you move to a layer whose tiles are not square. The cells a stamp could not place (outside the grid)
+  are counted in a message. **Make a tile**, among the selection buttons, turns a selected
+  box on a pixel layer into a new tile on the tilemap layer whose tiles are exactly that
+  size. Two limits: the grid is assumed to start at the canvas's top left corner, which is
+  where `create_tilemap_layer` puts it, and editing the pixels of a tile in place, or
+  resizing the grid, still needs Aseprite.
 - **Transform the sprite**, in **Inspect**, changes the whole sprite, every frame and
   every layer: flip, rotate by quarter turns, scale up by a whole number with no
   blurring, change the canvas size while keeping the art at any of nine anchors, crop
-  to the selected box, or trim the empty border. Each is one step for Undo. The canvas
+  to the selected box (for a lasso, the box round it), or trim the empty border. Each is one step for Undo. The canvas
   stops at 16384 pixels a side.
 - The **pixel-perfect pencil** takes out the doubled pixel a freehand line leaves at each
   corner. **Dither** draws every other pixel in a checker, for blending two colours.
@@ -153,11 +203,12 @@ nothing to sync: open the file in Aseprite and it is already there.
 | Key | Does |
 | --- | --- |
 | B, E, G, L, R, C | Pencil, eraser, fill, line, rectangle, ellipse |
-| D, S, I, H | Shade (Shift for lighter), select, picker, hand |
+| D, S, Q, I, H | Shade (Shift for lighter), select, lasso, picker, hand |
 | F, T, P | Filled shapes, dither, pixel-perfect pencil |
 | Ctrl+C, Ctrl+V | Copy the selection, paste it (they copy text as usual when text is selected) |
 | Delete or Backspace, Esc | Erase the selection, let go of it |
-| Alt | Hold to pick a colour with any tool |
+| Shift+H, Shift+V | Flip the selection horizontally, vertically |
+| Alt | Hold to pick a colour with any tool; on a tilemap layer, to pick a cell's tile and flips |
 | Space | Hold to move the view |
 | `[` and `]` | Smaller or larger brush |
 | X | Swap to the previous colour |
@@ -180,9 +231,10 @@ Tab enters it at the chosen entry (or the first), and the arrow keys, Home and E
 within it. Choosing an entry with Space or Enter makes it the drawing colour. The frame,
 tag and palette buttons have no shortcuts of their own beyond the ones in the table.
 
-The editor covers drawing, shading and arranging a small sprite. It has no free-form or
-magic-wand selection, no rotation or scaling and no tilemaps; Aseprite is still the
-editor for those, and it opens the same files.
+The editor covers drawing, shading and arranging a small sprite, and placing tiles on a
+tilemap. It has no magic-wand selection, cannot edit the pixels of a tile in place and
+cannot resize a tilemap's grid; Aseprite is still the editor for those, and it opens the
+same files.
 
 ### The palette
 
@@ -318,7 +370,7 @@ adds nothing and there is no other charge.
 
 Four things keep that down:
 
-- **Most tools are loaded on demand.** The definitions of all 165 tools come to roughly
+- **Most tools are loaded on demand.** The definitions of all 166 tools come to roughly
   62 thousand tokens. The studio sends the 28 everyday ones, about 16 thousand tokens,
   and lets Claude search for the rest when a request needs one. Every tool is still
   available.
@@ -421,7 +473,7 @@ Built and tested:
 - conversations saved in the workspace and picked up on the next start;
 - key entry, checked with Anthropic when saved and stored in the system keychain;
 - the conversation loop, with streaming, stopping, and one turn at a time;
-- all 165 tools, called through the same validation an MCP client goes through, so an
+- all 166 tools, called through the same validation an MCP client goes through, so an
   unknown argument or a wrong type is refused by name and never run;
 - undo and redo for a turn or a stroke;
 - on-demand tool loading, caching, token counting and the spending limit;
@@ -436,8 +488,9 @@ Not built yet:
   running it.
 - **Undo across runs.** The undo history ends when the studio closes. The sprite files
   and the conversation stay.
-- **The rest of an editor.** Free-form selection, turning by angles other than quarter
-  turns, scaling a selection, tilemaps.
+- **The rest of an editor.** Editing a tile's pixels in place, resizing a tilemap's grid
+  (and a grid that does not start at the canvas's top left corner), and a magic-wand
+  selection.
 - **More than one conversation at once.** One studio, one conversation, one person.
 
 How it was tested matters for a beta. The loop, the server, the key store and undo are

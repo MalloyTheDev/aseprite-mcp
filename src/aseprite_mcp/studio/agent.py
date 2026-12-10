@@ -604,14 +604,59 @@ class Session:
                 # Nothing was written, so there is nothing for Undo to take back.
                 self.checkpoints.discard_turn()
             if writes and note and not outcome.is_error:
-                if note not in self._since:
-                    self._since.append(note)
-                last = self.events[-1] if self.events else None
-                if not (last and last.get("type") == "manual" and last.get("text") == note):
-                    self._record({"type": "manual", "text": note})
+                self._noted(note)
             return outcome
         finally:
             self._busy.release()
+
+    def manual_steps(self, steps: Callable[[Callable[[str, dict[str, Any]], Any]], Any],
+                     note: str = "") -> Any:
+        """Several tool calls for the person as one undo step, such as a new tile and its
+        pixels. `steps` gets a `run(name, arguments)` and returns the outcome to report.
+
+        Each call is checked by the same toolbox as `manual`. The turn is dropped only when
+        no call succeeded; once one has, Undo takes back all of it, so a later call that
+        fails cannot leave half a change that Undo does not know about. For the same
+        reason `note` is recorded whenever a call succeeded, saying so when a later one
+        failed.
+        """
+        if not self._busy.acquire(blocking=False):
+            raise Busy("a turn is running")
+        try:
+            self.checkpoints.begin_turn()
+            wrote = False
+
+            def run(name: str, arguments: dict[str, Any]) -> Any:
+                nonlocal wrote
+                try:
+                    self.checkpoints.before_write(arguments)
+                except OSError as exc:
+                    return default_toolbox.Outcome(
+                        content=[], is_error=True,
+                        text=f"Not done: the studio could not copy a file aside for undo ({exc}).")
+                outcome = self._tools.call(name, arguments)
+                wrote = wrote or not outcome.is_error
+                return outcome
+
+            outcome = steps(run)
+            if not wrote:
+                self.checkpoints.discard_turn()
+            elif note:
+                # The model hears of anything that was written, finished or not, or its
+                # picture of the file would miss a change Undo can take back.
+                self._noted(note if not outcome.is_error else
+                            f"{note} It stopped part way, so only some of it was done.")
+            return outcome
+        finally:
+            self._busy.release()
+
+    def _noted(self, note: str) -> None:
+        """Tell the model, on its next turn, what the person changed by hand."""
+        if note not in self._since:
+            self._since.append(note)
+        last = self.events[-1] if self.events else None
+        if not (last and last.get("type") == "manual" and last.get("text") == note):
+            self._record({"type": "manual", "text": note})
 
     # -- the loop ----------------------------------------------------------------------
 

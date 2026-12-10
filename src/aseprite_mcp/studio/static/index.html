@@ -33,6 +33,7 @@
     <button class="tool" data-tool="ellipse" title="Ellipse (C)"><canvas data-icon="ellipse" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="shade" title="Shade: step a pixel darker along the sprite's own colours, or lighter with Shift (D)"><canvas data-icon="shade" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="select" title="Select an area to move, copy or delete (S)"><canvas data-icon="select" width="9" height="9" class="pix"></canvas></button>
+    <button class="tool" data-tool="lasso" title="Lasso: select the pixels inside an outline you draw (Q)"><canvas data-icon="lasso" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="picker" title="Pick a colour from the sprite (I, or hold Alt)"><canvas data-icon="picker" width="9" height="9" class="pix"></canvas></button>
     <button class="tool" data-tool="hand" title="Move the view (H, or hold Space)"><canvas data-icon="hand" width="9" height="9" class="pix"></canvas></button>
     <hr>
@@ -129,6 +130,14 @@
             <button id="renlayer" class="btn">Rename</button>
             <button id="clearlayer" class="btn">Clear this frame</button>
             <button id="dellayer" class="btn">Delete</button></div></div>
+        <div id="tilebox" hidden><h3 id="tileshead">Tiles. Choose one to place it with the pencil.</h3>
+          <p class="aside">The eraser or the right button clears a cell; Alt picks a cell's tile. Tile 0 is the empty tile.</p>
+          <canvas id="tilestrip" class="tilestrip" width="1" height="1" tabindex="0" role="img" aria-labelledby="tileshead"></canvas>
+          <p class="aside" id="tilebrush"></p>
+          <div class="rowwrap gap">
+            <button id="tileflipx" class="btn" title="Mirror the tile being placed left to right">Flip X</button>
+            <button id="tileflipy" class="btn" title="Mirror the tile being placed top to bottom">Flip Y</button>
+            <button id="tileturn" class="btn" title="Turn the tile being placed a quarter clockwise">Turn clockwise</button></div></div>
         <div><h3 id="palettehead">Palette</h3>
           <p class="aside" id="palmode"></p>
           <div id="palette" role="group" aria-labelledby="palettehead"></div>
@@ -168,7 +177,10 @@
             <button id="selfliph" class="btn" disabled title="Mirror the selected pixels left to right (Shift+H)">Flip horizontally</button>
             <button id="selflipv" class="btn" disabled title="Mirror the selected pixels top to bottom (Shift+V)">Flip vertically</button>
             <button id="selturncw" class="btn" disabled title="Turn the selected pixels a quarter clockwise">Rotate 90 clockwise</button>
-            <button id="selturnccw" class="btn" disabled title="Turn the selected pixels a quarter counter-clockwise">Rotate 90 counter-clockwise</button></div></div>
+            <button id="selturnccw" class="btn" disabled title="Turn the selected pixels a quarter counter-clockwise">Rotate 90 counter-clockwise</button>
+            <button id="selturn" class="btn" disabled title="Turn the selected pixels by any number of degrees about their centre">Rotate by an angle</button>
+            <button id="selscale" class="btn" disabled title="Resize the selected pixels to a width and height, pixel for pixel">Scale</button>
+            <button id="seltile" class="btn" disabled title="Make the selected box a new tile. The box has to be the tile size of a tilemap layer in this sprite.">Make a tile</button></div></div>
         <div><h3>Save a copy</h3><div class="rowwrap">
           <button id="exportpng" class="btn">Export this frame as PNG</button>
           <button id="exportgif" class="btn">Export the animation as GIF</button>
@@ -284,12 +296,24 @@
   </form>
 </dialog>
 
+<dialog id="scaledlg">
+  <form method="dialog">
+    <h2>Scale the selection</h2>
+    <p>The selected pixels are resized from their top left corner, nearest neighbour, so nothing is blended. The result has to fit on the canvas. Undo puts it back.</p>
+    <div class="pair">
+      <label>Width in pixels<input id="selw" class="field num" type="number" min="1"></label>
+      <label>Height in pixels<input id="selh" class="field num" type="number" min="1"></label>
+    </div>
+    <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Scale selection</button></div>
+  </form>
+</dialog>
+
 <dialog id="helpdlg">
   <form method="dialog">
     <h2>Keyboard</h2>
     <dl id="keys">
       <dt>B E G L R C</dt><dd>Pencil, eraser, fill, line, rectangle, ellipse</dd>
-      <dt>D S I H</dt><dd>Shade, select, picker, hand</dd>
+      <dt>D S Q I H</dt><dd>Shade, select, lasso, picker, hand</dd>
       <dt>Shift</dt><dd>With shade: lighter instead of darker</dd>
       <dt>F T P</dt><dd>Filled shapes, dither, pixel-perfect pencil</dd>
       <dt>Ctrl+C V</dt><dd>Copy the selection, paste it</dd>

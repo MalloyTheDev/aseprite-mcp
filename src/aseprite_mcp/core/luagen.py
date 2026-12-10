@@ -1254,6 +1254,17 @@ local function layer_info(lyr)
   if ok1 and op ~= nil then t.opacity = op end
   local ok2, bm = pcall(function() return blendmode_name(lyr.blendMode) end)
   if ok2 then t.blendMode = bm end
+  -- Present only on a tilemap layer, so every other layer reads exactly as it did. A
+  -- pixel tool aimed at a tilemap layer fails, and nothing else in the info said which
+  -- layers those were. pcall because a layer from before tilemaps has no isTilemap.
+  local ok3, tiled = pcall(function() return lyr.isTilemap end)
+  if ok3 and tiled then
+    local ts = lyr.tileset
+    t.isTilemap = true
+    t.tileWidth = ts.grid.tileSize.width
+    t.tileHeight = ts.grid.tileSize.height
+    t.tileCount = #ts
+  end
   if lyr.isGroup then
     local subs = {}
     for i, sub in ipairs(lyr.layers) do subs[i] = layer_info(sub) end

@@ -994,6 +994,28 @@ def test_what_the_page_says_is_open_is_rebuilt_from_checked_fields():
         assert web._on_screen(junk) == ""
 
 
+def test_a_free_form_selection_is_described_by_its_box_and_only_when_flagged_exactly():
+    view = {"file": "hero.aseprite", "selection": [3, 4, 10, 6]}
+
+    assert web._on_screen({**view, "freeform": True}) == (
+        "the file hero.aseprite, a free-form selection inside a box 10 wide and 6 tall with its "
+        "top left at x=3, y=4.")
+    # Anything but true is the plain box: the flag is never echoed or trusted loosely.
+    for junk in (1, "true", "yes", [True], {"on": True}, None, False):
+        assert "free-form" not in web._on_screen({**view, "freeform": junk}), junk
+    assert web._on_screen({"file": "hero.aseprite", "freeform": True}) == "the file hero.aseprite."
+
+
+def test_a_free_form_selection_reaches_the_model_through_the_chat_route(studio):
+    session, server = studio
+    view = {"file": "hero.aseprite", "selection": [1, 2, 3, 4], "freeform": True}
+
+    assert _http(server, "/api/chat", body={"text": "fix this", "view": view})[0] == 200
+
+    assert session.messages[0]["content"].startswith(
+        "[studio] On my screen right now: the file hero.aseprite, a free-form selection inside a box 3 wide")
+
+
 @pytest.mark.parametrize("tool", ["export_png", "set_frame_duration", "rename_layer"])
 def test_a_turn_that_only_exported_or_retimed_is_not_reviewed(tmp_path, tool):
     """A review that edits the art after an export leaves the export stale."""
@@ -2672,28 +2694,370 @@ console.log(JSON.stringify({
     assert turned["tall"] == {"x": 2, "y": 5, "w": 5, "h": 2}
 
 
-def test_a_selection_transform_is_written_the_way_a_move_is():
-    """Read from the layer, erased and put down again in one write: one undo step, and
-    the model hears of it as it hears of a stroke."""
-    body = _page_functions("turnSelection")
-
-    assert "liftSelection(target, r)" in body and "sendPixels(pixels, target)" in body
-    assert "placed(turnedRows(rows, how)" in body
-    assert "call(" not in body and "/api/" not in body, "no second way to write"
-    assert body.index("targetNow()") < body.index("await"), "the target is fixed before waiting"
-    assert body.index("doc.w") < body.index("liftSelection"), "a turn that does not fit is refused first"
+# The page's pure selection functions, with what they read from the page stubbed.
+_SELECTION_FUNCTIONS = ("line", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
+                        "turnedRows", "turnedBox", "scaledRows", "angleOf", "angleFrame", "angleBox",
+                        "angleRows", "pixelIds", "scale2x", "reshape", "changed", "placed", "fitsCanvas")
 
 
-def test_a_second_selection_turn_waits_for_the_first_to_be_read_and_queued():
-    """A held Shift+H repeats. Each press read the pixels before the one before it had
-    queued its write, so all of them flipped the same original."""
-    body = _page_functions("turnSelection")
+def _selection_js(body, width=16, height=16):
+    """Run `body` with the selection functions; `show(s)` draws a selection as text."""
+    return _node(_page_functions(*_SELECTION_FUNCTIONS) + f"""
+const ERASE = "#00000000", SELECTION_CAP = {web.MAX_SELECTION_PIXELS}, doc = {{ w: {width}, h: {height} }};
+const show = (s) => s && {{ x: s.x, y: s.y, w: s.w, h: s.h, whole: !s.mask,
+  rows: (s.mask || fullMask(s.w, s.h)).map((row) => row.map((on) => (on ? "#" : ".")).join("")) }};
+const pixelsOf = (map) => Object.fromEntries([...map].sort());
+// What a change does to a selection, worked out from the pixels it holds (a box of one
+// colour where only the shape matters), and the write it makes.
+const solid = (r) => Array.from({{ length: r.h }}, () => new Array(r.w).fill("#ff0000ff"));
+const after = (r, change, rows) => changed(rows || solid(r), r, change).to;
+const writes = (rows, r, change) => changed(rows, r, change).pixels;
+console.log(JSON.stringify((() => {{ {body} }})()));
+""")
 
-    assert "turn.reading) return" in body.split("await")[0], "refused before anything is read"
-    assert body.index("turn.reading = true") < body.index("await liftSelection")
-    held = body[body.index("try {"):body.index("} finally {")]
-    assert "sendPixels(pixels, target)" in held, "let go only once the write is in the queue"
-    assert "turn.reading = false" in body[body.index("} finally {"):]
+
+def _shown(x, y, *rows, whole=False):
+    return {"x": x, "y": y, "w": len(rows[0]), "h": len(rows), "whole": whole, "rows": list(rows)}
+
+
+def test_the_lasso_selects_the_outline_and_what_is_inside_it_by_the_even_odd_rule():
+    got = _selection_js("""return {
+  triangle: show(outlineMask([[0, 0], [4, 0], [0, 4]], 16, 16)),
+  u: show(outlineMask([[0, 0], [1, 0], [1, 3], [3, 3], [3, 0], [4, 0], [4, 4], [0, 4]], 16, 16)),
+  bowtie: show(outlineMask([[0, 0], [4, 4], [4, 0], [0, 4]], 16, 16)),
+  square: show(outlineMask([[2, 3], [5, 3], [5, 6], [2, 6]], 16, 16)),
+  closed: show(outlineMask([[0, 0], [4, 0], [0, 4], [0, 0]], 16, 16)),
+  repeated: show(outlineMask([[0, 0], [0, 0], [4, 0], [4, 0], [0, 4]], 16, 16)),
+  twoPoints: show(outlineMask([[1, 1], [4, 3]], 16, 16)),
+};""")
+
+    assert got["triangle"] == _shown(0, 0, "#####", "####.", "###..", "##...", "#....")
+    # A concave outline leaves its notch unselected.
+    assert got["u"] == _shown(0, 0, "##.##", "##.##", "##.##", "#####", "#####")
+    # Where the outline crosses itself, even-odd leaves the overlap as two separate lobes.
+    assert got["bowtie"] == _shown(0, 0, "#...#", "##.##", "#####", "##.##", "#...#")
+    # An outline that is a rectangle is a plain box, so it behaves exactly as one.
+    assert got["square"] == _shown(2, 3, "####", "####", "####", "####", whole=True)
+    assert got["closed"] == got["repeated"] == got["triangle"], "closing it or pausing changes nothing"
+    # Two points are a line: the pixels the pointer passed, nothing around them.
+    assert got["twoPoints"] == _shown(1, 1, "#...", ".##.", "...#")
+
+
+def test_the_lasso_is_cut_to_the_canvas_and_a_click_selects_nothing():
+    got = _selection_js("""return {
+  over: show(outlineMask([[-2, -2], [6, -2], [-2, 6]], 4, 4)),
+  around: show(outlineMask([[-1, -1], [5, -1], [5, 5], [-1, 5]], 3, 3)),
+  away: outlineMask([[-5, -5], [-1, -5], [-1, -1]], 4, 4),
+  corner: show(outlineMask([[3, 3], [9, 3], [3, 9]], 4, 4)),
+  click: outlineMask([[2, 2]], 4, 4),
+  held: outlineMask([[2, 2], [2, 2], [2, 2]], 4, 4),
+  none: outlineMask([], 4, 4),
+};""")
+
+    assert got["over"] == _shown(0, 0, "####", "####", "###.", "##..")
+    assert got["around"] == _shown(0, 0, "###", "###", "###", whole=True)
+    assert got["corner"] == _shown(3, 3, "#", whole=True), "one pixel, at the canvas corner"
+    assert got["away"] is None and got["click"] is None and got["held"] is None and got["none"] is None
+
+
+def test_a_free_form_selection_moves_flips_and_turns_only_its_own_pixels():
+    """An L-shaped selection over a box whose fourth pixel is not selected: that pixel is
+    neither erased nor carried, and the mask goes where the pixels go."""
+    got = _selection_js("""
+const r = { x: 2, y: 2, w: 2, h: 2, mask: [[true, false], [true, true]] };
+const rows = [["#ff0000ff", "#00ff00ff"], ["#0000ffff", "#ffffffff"]];
+const run = (how) => { const change = reshape(r, how);
+  return { pixels: pixelsOf(writes(rows, r, change)), after: show(after(r, change, rows)) }; };
+return { flip: run("h"), move: run({ dx: 3, dy: 1 }), cw: run("cw"), held: masked(rows, r.mask),
+         off: show(clipped(after(r, reshape(r, { dx: -3, dy: 0 }), rows))) };""")
+
+    erased = {"2,2": "#00000000", "2,3": "#00000000", "3,3": "#00000000"}
+    assert got["held"] == [["#ff0000ff", "#00000000"], ["#0000ffff", "#ffffffff"]]
+    assert got["flip"]["pixels"] == {**erased, "3,2": "#ff0000", "3,3": "#0000ff", "2,3": "#ffffff"}
+    assert got["flip"]["after"] == _shown(2, 2, ".#", "##")
+    assert got["move"]["pixels"] == {**erased, "5,3": "#ff0000", "5,4": "#0000ff", "6,4": "#ffffff"}
+    assert got["move"]["after"] == _shown(5, 3, "#.", "##")
+    assert got["cw"]["pixels"] == {**erased, "2,2": "#0000ff", "3,2": "#ff0000", "2,3": "#ffffff"}
+    assert got["cw"]["after"] == _shown(2, 2, "##", "#.")
+    # Moved half off the left edge: what is left is the one selected pixel still on the canvas.
+    assert got["off"] == _shown(0, 3, "#", whole=True)
+
+
+def test_a_box_selection_is_turned_exactly_as_before_the_selection_could_be_free_form():
+    got = _selection_js("""
+const r = { x: 4, y: 4, w: 3, h: 2 };
+const rows = [["#ff0000ff", "#00000000", "#00000000"], ["#00000000", "#ff0000ff", "#00000000"]];
+const out = {};
+for (const how of ["h", "v", "cw", "ccw"]) {
+  const old = new Map(), to = turnedBox(r, how);
+  rows.forEach((row, y) => row.forEach((c, x) => {
+    if (!(c.endsWith("00") && c.length === 9)) old.set((r.x + x) + "," + (r.y + y), ERASE); }));
+  placed(turnedRows(rows, how), to.x, to.y, old);
+  const change = reshape(r, how);
+  out[how] = { same: JSON.stringify(pixelsOf(old)) === JSON.stringify(pixelsOf(writes(rows, r, change))),
+               to: show(to), after: show(after(r, change, rows)) };
+}
+return out;""")
+
+    for how, result in got.items():
+        assert result["same"], how
+        assert result["after"] == result["to"] and result["after"]["whole"], how
+
+
+def test_a_selection_is_scaled_by_nearest_neighbour_from_its_top_left_corner():
+    got = _selection_js("""
+const two = [["a", "b"], ["c", "d"]], four = [["a", "b", "c", "d"]];
+const three = [["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]];
+const r = { x: 3, y: 5, w: 2, h: 2, mask: [[true, false], [true, true]] };
+return {
+  double: scaledRows(two, 4, 4), half: scaledRows(four, 2, 1), centre: scaledRows(three, 1, 1),
+  odd: scaledRows(three, 2, 2), wide: scaledRows([["x"]], 3, 2), same: scaledRows(two, 2, 2),
+  empty: scaledRows([], 3, 3),
+  box: reshape({ x: 3, y: 5, w: 2, h: 2 }, { w: 6, h: 1 }).box,
+  mask: show(after(r, reshape(r, { w: 4, h: 4 }))),
+  whole: show(after({ x: 3, y: 5, w: 2, h: 2 },
+                             reshape({ x: 3, y: 5, w: 2, h: 2 }, { w: 3, h: 7 }))),
+};""")
+
+    assert got["double"] == [["a", "a", "b", "b"], ["a", "a", "b", "b"],
+                             ["c", "c", "d", "d"], ["c", "c", "d", "d"]]
+    assert got["half"] == [["b", "d"]], "each new pixel takes the old pixel under its centre"
+    assert got["centre"] == [["e"]] and got["odd"] == [["a", "c"], ["g", "i"]]
+    assert got["wide"] == [["x", "x", "x"], ["x", "x", "x"]] and got["same"] == [["a", "b"], ["c", "d"]]
+    assert got["empty"] == []
+    assert got["box"] == {"x": 3, "y": 5, "w": 6, "h": 1}
+    assert got["mask"] == _shown(3, 5, "##..", "##..", "####", "####")
+    assert got["whole"] == _shown(3, 5, "###", "###", "###", "###", "###", "###", "###", whole=True)
+
+
+def test_a_selection_turned_by_any_angle_keeps_quarter_turns_exact():
+    got = _selection_js("""
+const rows = [["a", "b", "c"], ["d", "e", "f"]], r = { x: 5, y: 5, w: 3, h: 2 };
+const at = (d) => angleRows(rows, d, ".");
+return {
+  zero: [0, 360, -360, 720].map(at), cw: [90, -270, 450].map(at), ccw: [270, -90].map(at),
+  half: [180, -180].map(at),
+  boxes: [0, 90, 180, 270, -90, 360].map((d) => angleBox(r, d)),
+  quarterBoxes: [turnedBox(r, "cw"), turnedBox(r, "ccw")],
+  turned: [turnedRows(rows, "cw"), turnedRows(rows, "ccw")],
+  diagonal: angleRows([["a", "b", "c"]], 45, "."), back: angleRows([["a", "b", "c"]], -45, "."),
+  diagonalBox: angleBox({ x: 5, y: 5, w: 3, h: 1 }, 45),
+  dot: show(after({ x: 0, y: 0, w: 1, h: 1 }, reshape({ x: 0, y: 0, w: 1, h: 1 }, { angle: 45 }))),
+  dotPixel: angleRows([["a"]], 45, "."),
+  empty: angleRows([], 30, "."),
+  fraction: [0.5, -0.5].map((d) => ({
+    rows: angleRows(rows, d, ".").map((row) => row.join("")), box: angleBox(r, d) })),
+};""")
+
+    assert all(grid == [["a", "b", "c"], ["d", "e", "f"]] for grid in got["zero"])
+    assert all(grid == got["turned"][0] for grid in got["cw"]), "a quarter clockwise is Rotate 90"
+    assert all(grid == got["turned"][1] for grid in got["ccw"])
+    assert all(grid == [["f", "e", "d"], ["c", "b", "a"]] for grid in got["half"])
+    same = {"x": 5, "y": 5, "w": 3, "h": 2}
+    cw, ccw = got["quarterBoxes"]
+    assert got["boxes"] == [same, cw, same, ccw, ccw, same]
+    # A bar turned an eighth clockwise: its right end goes down, about its centre.
+    assert got["diagonal"] == [["a", ".", "."], [".", "b", "."], [".", ".", "c"]]
+    assert got["back"] == [[".", ".", "c"], [".", "b", "."], ["a", ".", "."]]
+    assert got["diagonalBox"] == {"x": 5, "y": 4, "w": 3, "h": 3}
+    # One pixel stays where it is at any angle, once the empty margin is cut away.
+    assert got["dotPixel"] == [[".", "."], [".", "a"]]
+    assert got["dot"] == _shown(0, 0, "#", whole=True)
+    assert got["empty"] == []
+    # Half a degree each way: the box gains an empty margin and every pixel stays put.
+    for small in got["fraction"]:
+        assert small == {"rows": ["....", ".abc", ".def"], "box": {"x": 4, "y": 4, "w": 4, "h": 3}}
+
+
+_STAIRS = ["oooo..", "oxxoo.", "oxxxo.", "ooxxoo", ".ooxxo", "..oooo"]
+
+
+def test_an_angle_turn_is_rotsprite():
+    """Scale2x three times, nearest at 8x, the centre of each 8 x 8 block.
+
+    The 45 degree fixture was checked against a separate Python implementation written
+    from the same published rules, and differs from plain nearest neighbour, which left
+    a notch in the outline on the stairs' lower right edge.
+    """
+    got = _selection_js("""
+const j = (g) => g.map((r) => r.join(""));
+const grid = (lines) => lines.map((r) => [...r]);
+const stairs = grid(STAIRS);
+const palette = ["#ff0000", "#00ff00ff", "#0000ff80", "#00000000", "#12345600", "#ffffff"];
+const many = Array.from({ length: 7 }, (_, y) =>
+  Array.from({ length: 9 }, (_, x) => palette[(x * 3 + y * 5 + x * y) % palette.length]));
+const colours = new Set(many.flat());
+const outside = [];
+for (const d of [1, 13, 30, 45, 60, 77, 135, 200, 333]) {
+  for (const row of angleRows(many, d, "blank")) {
+    for (const c of row) if (c !== "blank" && !colours.has(c)) outside.push([d, c]);
+  }
+}
+const sym = grid(["ab..", "cdd.", ".ddc", "..ba"]);
+const big = Array.from({ length: 256 }, () => new Array(256).fill("#ff0000"));
+let refused = "";
+try {
+  angleRows([...big, new Array(256).fill("#ff0000")], 45, ERASE);
+} catch (e) { refused = e.name + ": " + e.message; }
+const same = (d, how) =>
+  JSON.stringify(angleRows(stairs, d, ".")) === JSON.stringify(turnedRows(stairs, how));
+const spelled = [["#ff0000", "#FF0000FF"], ["#ff0000ff", "#00ff0000"]];
+const empty = (c) => c === "." || (c.length === 9 && c.endsWith("00"));
+const letters = (g) => j(g.map((r) => r.map((c) => (empty(c) ? "." : "r"))));
+return {
+  golden: j(angleRows(stairs, 45, ".")),
+  outside,
+  identity: [0, 360, -360].map((d) => j(angleRows(stairs, d, "."))),
+  quarters: [same(90, "cw"), same(270, "ccw"), same(-90, "ccw")],
+  symmetric: j(angleRows(sym, 180, ".")),
+  atCap: angleRows(big, 45, ERASE).length,
+  refused,
+  spelled: [30, 45, 60].map((d) => letters(angleRows(spelled, d, "."))),
+  plain: [30, 45, 60].map((d) => j(angleRows(grid(["rr", "r."]), d, "."))),
+};""".replace("STAIRS", json.dumps(_STAIRS)))
+
+    assert got["golden"] == [".........", "....oo...", "...oooo..", "..ooxxoo.", "..ooxxoo.",
+                             "..ooxxo..", "..ooxoo..", "...oooo..", "....oo..."]
+    assert got["outside"] == [], "every colour out is one that went in"
+    assert all(rows == _STAIRS for rows in got["identity"])
+    assert got["quarters"] == [True, True, True]
+    assert got["symmetric"] == ["ab..", "cdd.", ".ddc", "..ba"]
+    assert got["atCap"] > 256
+    assert got["refused"] == "RangeError: A turn can take up to 65536 pixels."
+    # Three spellings of one red are one colour, and an empty pixel with a colour in its
+    # RGB is as empty as any other, so they turn exactly as three r and one dot do.
+    assert got["spelled"] == got["plain"]
+
+
+def test_the_rotsprite_cap_is_said_before_anything_is_allocated():
+    turning = _page_functions("angleRows")
+
+    assert turning.index("SELECTION_CAP") < turning.index("pixelIds("), "nothing is built first"
+    assert turning.index("SELECTION_CAP") < turning.index("scale2x(")
+
+
+def test_a_changed_selection_must_fit_on_the_canvas_after_its_empty_margin_is_cut():
+    got = _selection_js("""
+const at = (r, how) => fitsCanvas(after(r, reshape(r, how)));
+return {
+  dot: at({ x: 0, y: 0, w: 1, h: 1 }, { angle: 45 }),
+  bar: at({ x: 0, y: 0, w: 3, h: 1 }, { angle: 45 }),
+  inside: at({ x: 4, y: 4, w: 3, h: 1 }, { angle: 45 }),
+  edgeTurn: at({ x: 0, y: 0, w: 3, h: 1 }, "cw"),
+  bigger: at({ x: 2, y: 2, w: 2, h: 2 }, { w: 6, h: 2 }),
+  exact: at({ x: 0, y: 0, w: 2, h: 2 }, { w: 8, h: 8 }),
+  past: at({ x: 1, y: 0, w: 2, h: 2 }, { w: 8, h: 8 }),
+  none: fitsCanvas(null),
+};""", width=8, height=8)
+
+    assert got == {"dot": True, "bar": False, "inside": True, "edgeTurn": False, "bigger": True,
+                   "exact": True, "past": False, "none": False}
+
+
+def test_every_pixel_a_change_writes_is_inside_the_selection_it_leaves():
+    """The pixels and the mask go through a change as one grid. Turned separately, a
+    lasso's mask and colours could disagree: RotSprite looks at neighbours, and an
+    unselected pixel and a selected empty one looked alike in the colours but not in the
+    mask, so a turned pixel could land outside the new selection, and `fitsCanvas` would
+    pass a turn that wrote off the canvas. Random lassos, colours and changes, seeded."""
+    got = _selection_js("""
+let seed = 20260611;
+const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const pick = (list) => list[Math.floor(rnd() * list.length)];
+const palette = ["#ff0000ff", "#00ff00ff", "#0000ffff", "#00000000", "#ffff00ff", "#12345600"];
+const changes = [{ angle: 30 }, { angle: 45 }, { angle: 60 }, { angle: 17 }, { angle: 135 },
+                 { angle: -73 }, { angle: 200 }, "h", "v", "cw", "ccw", { dx: 2, dy: -1 }, { w: 5, h: 3 }];
+const outside = [], offCanvas = [];
+let checked = 0, fits = 0;
+for (let trial = 0; trial < 6000; trial++) {
+  const w = 2 + Math.floor(rnd() * 6), h = 2 + Math.floor(rnd() * 6);
+  const mask = Array.from({ length: h }, () => Array.from({ length: w }, () => rnd() < 0.7));
+  const x0 = Math.floor(rnd() * 26), y0 = Math.floor(rnd() * 26);
+  const r = trimmed(x0, y0, mask);
+  if (!r) continue;
+  const rows = Array.from({ length: r.h }, () => Array.from({ length: r.w }, () => pick(palette)));
+  const change = reshape(r, pick(changes));
+  const { to, pixels } = changed(rows, r, change);
+  checked += 1;
+  const fitting = fitsCanvas(to);
+  if (fitting) fits += 1;
+  for (const [key, colour] of pixels) {
+    if (colour === ERASE) continue;
+    const [x, y] = key.split(",").map(Number);
+    const inside = to && x >= to.x && y >= to.y && x < to.x + to.w && y < to.y + to.h &&
+                   (!to.mask || to.mask[y - to.y][x - to.x]);
+    if (!inside && outside.length < 3) outside.push({ r, rows, change: change.box, x, y, to: show(to) });
+  }
+  // What placed() dropped past the edge: every non-empty pixel the change put down,
+  // unclipped, must be on the canvas whenever the selection fits it.
+  if (fitting) {
+    const grid = rows.map((row, y) => row.map((c, x) => (!r.mask || r.mask[y][x] ? c : false)));
+    change.grid(grid, false).forEach((row, dy) => row.forEach((c, dx) => {
+      const x = change.box.x + dx, y = change.box.y + dy;
+      const empty = c === false || (c.length === 9 && c.endsWith("00"));
+      const on = x >= 0 && y >= 0 && x < doc.w && y < doc.h;
+      if (!empty && !on && offCanvas.length < 3) offCanvas.push({ r, x, y });
+    }));
+  }
+}
+return { checked, fits, outside, offCanvas };""", width=32, height=32)
+
+    assert got["checked"] > 5000 and got["fits"] > 1000, "the sample reaches both cases"
+    assert got["outside"] == [], "a written pixel landed outside the new selection"
+    assert got["offCanvas"] == [], "a turn that fits the canvas lost a pixel past its edge"
+
+
+def test_a_turned_lasso_keeps_the_pixel_the_review_found_inside_its_mask():
+    """The review's case: this lasso turned 60 degrees put a pixel at (22, 21), where the
+    separately turned mask was false."""
+    got = _selection_js("""
+const r = trimmed(20, 20, [[true, false, true], [true, true, true], [true, true, true], [true, true, true]]);
+const rows = [["#00000000", "#00ff00ff", "#0000ffff"], ["#00000000", "#0000ffff", "#0000ffff"],
+              ["#ff0000ff", "#0000ffff", "#00ff00ff"], ["#0000ffff", "#0000ffff", "#00ff00ff"]];
+const { to, pixels } = changed(rows, r, reshape(r, { angle: 60 }));
+const written = [...pixels].filter(([, c]) => c !== ERASE).map(([key]) => key.split(",").map(Number));
+return { all: written.length, inside: written.filter(([x, y]) => x >= to.x && y >= to.y &&
+  x < to.x + to.w && y < to.y + to.h && (!to.mask || to.mask[y - to.y][x - to.x])).length };""",
+                        width=64, height=64)
+
+    assert got["all"] > 0 and got["inside"] == got["all"]
+
+
+def test_the_page_selection_caps_are_the_server_s():
+    script = web.page().decode()
+
+    assert f"const SELECTION_CAP = {web.MAX_SELECTION_PIXELS};" in script
+    assert f"const EDIT_CAP = {web.MAX_EDIT_PIXELS};" in script
+    changing = _page_functions("changeSelection")
+    assert changing.index("SELECTION_CAP") < changing.index("readSelected("), "too large is refused first"
+    outline = _page_functions("outlineSelection")
+    assert outline.index("SELECTION_CAP") < outline.index("outlineMask("), "no mask is built for it"
+
+
+def test_no_local_name_in_the_page_shadows_the_selection_lineage():
+    import re
+
+    script = web.page().decode()
+
+    assert re.findall(r"^\s*(?:const|let|var)\s+lineage\b", script, re.M) == ["const lineage"]
+    assert re.findall(r"^\s*(?:const|let|var)\s+turn\b", script, re.M) == [], "the old guard is gone"
+    assert "hueGap" in _page_functions("stepShade")
+
+
+def test_the_page_offers_the_lasso_and_the_selection_scale_and_angle():
+    import re
+
+    markup = web.resources.files("aseprite_mcp.studio").joinpath("static", "index.html").read_text("utf-8")
+    script = web.page().decode()
+    ids = set(re.findall(r'id="(\w+)"', markup))
+
+    for control in ("selturn", "selscale", "scaledlg", "selw", "selh"):
+        assert control in ids and f'$("{control}")' in script, control
+    assert 'data-tool="lasso"' in markup and 'q: "lasso"' in script and "lasso:" in script
+    assert "<dt>D S Q I H</dt>" in markup
+    assert '"selturn", "selscale"' in _page_functions("showSelectionButtons")
+    assert 'turnSelection({ angle: degrees })' in script and "turnSelection({ w, h })" in script
+    assert "if (sel.rect.mask) on.freeform = true;" in _page_functions("send")
 
 
 def test_a_failed_state_request_does_not_end_the_wait_for_a_key_check():
@@ -3014,6 +3378,250 @@ def test_a_selection_is_read_from_the_layer_in_bands_and_has_a_size_limit(studio
     assert len(rows) == 90 and [row[0] for row in rows] == [f"#{n:06x}ff" for n in range(10, 100)]
     assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=1000&h=1000")[0] == 400
     assert _http(server, "/api/pixels?file=h.aseprite&x=0&y=0&w=0&h=5")[0] == 400
+
+
+@pytest.mark.parametrize("query, says", [
+    ("/api/pixels?file=h.aseprite&x=abc&y=0&w=2&h=2", "x has to be a whole number"),
+    ("/api/pixels?file=h.aseprite&x=0&y=1.5&w=2&h=2", "y has to be a whole number"),
+    ("/api/pixels?file=h.aseprite&x=0&y=0&w=1e3&h=2", "w has to be a whole number"),
+    ("/api/pixels?file=h.aseprite&x=0&y=0&w=2&h=" + "9" * 400, "h has to be a whole number"),
+    ("/api/pixels?file=h.aseprite&x=0&y=0&w=2&h=2&frame=one", "frame has to be a whole number"),
+    ("/api/pixels?file=h.aseprite&x=99999&y=0&w=2&h=2", "x has to be a whole number"),
+    ("/api/preview?file=h.aseprite&frame=two", "frame has to be a whole number"),
+    ("/api/preview?file=h.aseprite&frame=0", "frame has to be a whole number"),
+    ("/api/preview?file=h.aseprite&scale=big", "scale has to be a whole number"),
+    ("/api/preview?file=h.aseprite&scale=64", "scale has to be a whole number"),
+    ("/api/tileset?file=h.aseprite", "which tilemap layer"),
+    ("/api/tilemap?file=h.aseprite&column=0&row=0", "which tilemap layer"),
+    ("/api/tilemap?file=h.aseprite&layer=g&row=0", "column has to be a whole number from 0 to 16383"),
+    ("/api/tilemap?file=h.aseprite&layer=g&column=0", "row has to be a whole number from 0 to 16383"),
+    ("/api/tilemap?file=h.aseprite&layer=g&column=-1&row=0", "column has to be a whole number"),
+    ("/api/tilemap?file=h.aseprite&layer=g&column=0&row=16384", "row has to be a whole number"),
+    ("/api/tilemap?file=h.aseprite&layer=g&column=one&row=0", "column has to be a whole number"),
+    ("/api/tilemap?file=h.aseprite&layer=g&column=0&row=0&frame=0", "frame has to be a whole number"),
+])
+def test_a_query_number_that_is_not_one_is_refused_in_words(studio, monkeypatch, query, says):
+    from aseprite_mcp.tools import inspect as inspect_tools
+    from aseprite_mcp.tools import tilemap as tilemap_tools
+
+    launched = []
+    monkeypatch.setattr(inspect_tools, "get_pixels", lambda *a, **k: launched.append(a))
+    monkeypatch.setattr(inspect_tools, "render_preview", lambda *a, **k: launched.append(a))
+    monkeypatch.setattr(tilemap_tools, "read_tilemap_cell", lambda *a, **k: launched.append(a))
+    _, server = studio
+
+    status, body, _ = _http(server, query)
+
+    assert status == 400 and says in json.loads(body)["error"], body
+    assert "int()" not in json.loads(body)["error"] and launched == []
+
+
+def test_the_tileset_strip_is_kept_until_the_file_changes(studio, monkeypatch, tmp_path):
+    from aseprite_mcp.tools import tilemap as tilemap_tools
+
+    calls = []
+
+    class _Strip:
+        data = b"\x89PNG strip"
+
+    def get_tileset(filename, layer):
+        calls.append((filename, layer))
+        return [{"tileCount": 2}, _Strip()]
+
+    monkeypatch.setattr(tilemap_tools, "get_tileset", get_tileset)
+    monkeypatch.setattr(web, "resolve_path", lambda name: tmp_path / name)
+    sprite = tmp_path / "t.aseprite"
+    sprite.write_bytes(b"one")
+    _, server = studio
+
+    first = _http(server, "/api/tileset?file=t.aseprite&layer=ground")
+    again = _http(server, "/api/tileset?file=t.aseprite&layer=ground")
+    other = _http(server, "/api/tileset?file=t.aseprite&layer=walls")
+    sprite.write_bytes(b"changed")
+    changed = _http(server, "/api/tileset?file=t.aseprite&layer=ground")
+
+    assert [r[0] for r in (first, again, other, changed)] == [200] * 4
+    assert first[1] == b"\x89PNG strip" and first[2]["Content-Type"] == "image/png"
+    assert calls == [("t.aseprite", "ground"), ("t.aseprite", "walls"), ("t.aseprite", "ground")]
+
+
+def test_the_tile_picker_reads_one_cell_and_not_the_whole_map(studio, monkeypatch, tmp_path):
+    """With 1 px tiles a large canvas is millions of cells; the picker wants one."""
+    from aseprite_mcp.tools import tilemap as tilemap_tools
+
+    calls = []
+
+    def read_tilemap_cell(filename, layer, column, row, frame=1):
+        calls.append((filename, layer, column, row, frame))
+        return {"inside": True, "index": 3, "flip_x": False, "flip_y": True, "flip_d": False}
+
+    monkeypatch.setattr(tilemap_tools, "read_tilemap_cell", read_tilemap_cell)
+    monkeypatch.setattr(tilemap_tools, "get_tilemap", lambda *a, **k: pytest.fail("the whole map"))
+    monkeypatch.setattr(web, "resolve_path", lambda name: tmp_path / name)
+    (tmp_path / "t.aseprite").write_bytes(b"one")
+    _, server = studio
+
+    first = _http(server, "/api/tilemap?file=t.aseprite&layer=ground&frame=2&column=5&row=16383")
+    again = _http(server, "/api/tilemap?file=t.aseprite&layer=ground&frame=2&column=5&row=16383")
+    other = _http(server, "/api/tilemap?file=t.aseprite&layer=ground&frame=2&column=6&row=16383")
+
+    assert [r[0] for r in (first, again, other)] == [200] * 3
+    assert json.loads(first[1]) == {"inside": True, "index": 3, "flip_x": False, "flip_y": True,
+                                    "flip_d": False}
+    assert first[2]["Content-Type"] == "application/json"
+    assert calls == [("t.aseprite", "ground", 5, 16383, 2), ("t.aseprite", "ground", 6, 16383, 2)]
+
+
+def test_stamped_tiles_go_to_the_editor_as_one_set_tiles(studio):
+    session, server = studio
+    cells = [{"column": 0, "row": 0, "index": 3, "flip_x": True},
+             {"column": 1, "row": 0, "index": 3, "flip_x": True, "flip_y": False, "flip_d": True},
+             {"column": 2, "row": 5, "index": 0}]
+
+    status, _, _ = _http(server, "/api/tiles", body={"file": "t.aseprite", "layer": "ground",
+                                                      "frame": 2, "cells": cells})
+
+    assert status == 200
+    assert session._tools.calls == [("set_tiles", {
+        "filename": "t.aseprite", "layer": "ground", "frame": 2, "tiles": [
+            {"column": 0, "row": 0, "index": 3, "flip_x": True, "flip_y": False, "flip_d": False},
+            {"column": 1, "row": 0, "index": 3, "flip_x": True, "flip_y": False, "flip_d": True},
+            {"column": 2, "row": 5, "index": 0, "flip_x": False, "flip_y": False, "flip_d": False},
+        ]})]
+    assert session.checkpoints.can_undo()
+
+
+_CELL = {"column": 0, "row": 0, "index": 1}
+
+
+@pytest.mark.parametrize("damage, why", [
+    ({"cells": []}, "no cells"),
+    ({"cells": "0,0"}, "no cells"),
+    ({"cells": [[0, 0, 1]]}, "has to be an object"),
+    ({"cells": [{**_CELL, "column": -1}]}, "column has to be a whole number"),
+    ({"cells": [{**_CELL, "row": 1.5}]}, "row has to be a whole number"),
+    ({"cells": [{**_CELL, "index": "1"}]}, "index has to be a whole number"),
+    ({"cells": [{**_CELL, "index": 1 << 29}]}, "index has to be a whole number"),
+    ({"cells": [{**_CELL, "flip_x": "true"}]}, "flip_x has to be true or false"),
+    ({"cells": [{**_CELL, "flip_d": 1}]}, "flip_d has to be true or false"),
+    ({"layer": ""}, "layer is missing"),
+    ({"layer": 5}, "layer is missing"),
+    ({"file": None}, "file is missing"),
+    ({"frame": "1"}, "frame"),
+])
+def test_a_malformed_stamp_is_refused_and_places_nothing(studio, damage, why):
+    session, server = studio
+    stamp = {"file": "t.aseprite", "layer": "ground", "frame": 1, "cells": [_CELL], **damage}
+
+    status, body, _ = _http(server, "/api/tiles", body=stamp)
+
+    assert status == 400 and why in json.loads(body)["error"], body
+    assert session._tools.calls == []
+
+
+def test_a_stamp_is_bounded_by_the_tile_list_cap(studio, monkeypatch):
+    """The cap is the one `set_tiles` applies. Lowered here, because 65,537 cells are a
+    larger body than the studio reads at all, which refuses them sooner still."""
+    session, server = studio
+    assert web.MAX_TILE_LIST_LENGTH == 65_536
+    monkeypatch.setattr(web, "MAX_TILE_LIST_LENGTH", 3)
+    stamp = {"file": "t.aseprite", "layer": "ground", "frame": 1, "cells": [_CELL] * 4}
+
+    status, body, _ = _http(server, "/api/tiles", body=stamp)
+
+    assert status == 400 and "4 cells at once; the limit is 3" in json.loads(body)["error"]
+    assert session._tools.calls == []
+
+
+class _TileTools(_Tools):
+    """`add_tile` answers with the new index, as the real tool does."""
+
+    def __init__(self, fail=()):
+        super().__init__()
+        self._fail = fail
+
+    def read_only_names(self):
+        return frozenset()
+
+    def call(self, name, arguments):
+        self.calls.append((name, arguments))
+        if name in self._fail:
+            return Outcome(content=[], is_error=True, text=f"{name} refused")
+        text = json.dumps({"ok": True, "index": 4, "tileCount": 5}) if name == "add_tile" else "ok"
+        return Outcome(content=[{"type": "text", "text": text}], text=text)
+
+
+def test_a_tile_made_from_a_selection_is_one_undo_step(tmp_path):
+    session, _ = _session(tmp_path, tools=_TileTools())
+    server = _serve(session)
+    try:
+        rows = [["#ff0000ff", "#00000000"], ["#00FF00", "#0000ff80"]]
+        status, body, _ = _http(server, "/api/tile/new", body={
+            "file": "t.aseprite", "layer": "ground", "frame": 1, "rows": rows})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 200 and json.loads(json.loads(body)["text"])["index"] == 4
+    assert session._tools.calls == [
+        ("add_tile", {"filename": "t.aseprite", "layer": "ground", "frame": 1}),
+        ("paint_tile_pixels", {"filename": "t.aseprite", "layer": "ground", "tile_index": 4,
+                               "frame": 1, "pixels": [
+                                   {"x": 0, "y": 0, "color": "#ff0000ff"},
+                                   {"x": 0, "y": 1, "color": "#00ff00"},
+                                   {"x": 1, "y": 1, "color": "#0000ff80"}]}),
+    ]
+    assert len(session.checkpoints._turns) == 1, "both calls are one step for Undo"
+    assert session.events[-1] == {"type": "manual", "text": (
+        "I made a new tile on the tilemap layer ground of t.aseprite from a selection.")}
+
+
+@pytest.mark.parametrize("fail, turns", [(("add_tile",), 0), (("paint_tile_pixels",), 1)])
+def test_a_tile_that_fails_part_way_leaves_undo_holding_what_was_written(tmp_path, fail, turns):
+    session, _ = _session(tmp_path, tools=_TileTools(fail=fail))
+    server = _serve(session)
+    try:
+        status, body, _ = _http(server, "/api/tile/new", body={
+            "file": "t.aseprite", "layer": "ground", "frame": 1, "rows": [["#ff0000"]]})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 400 and fail[0] in json.loads(body)["error"]
+    assert len(session.checkpoints._turns) == turns
+    # The model is told of a change whenever Undo holds one, and only then.
+    told = [event["text"] for event in session.events if event.get("type") == "manual"]
+    if turns:
+        assert told == ["I made a new tile on the tilemap layer ground of t.aseprite from a "
+                        "selection. It stopped part way, so only some of it was done."]
+        assert session._since == told
+    else:
+        assert told == [] and session._since == []
+
+
+@pytest.mark.parametrize("damage, why", [
+    ({"rows": []}, "rows of colours"),
+    ({"rows": [["#ff0000"], ["#ff0000", "#ff0000"]]}, "the same length"),
+    ({"rows": [[]]}, "rows of colours"),
+    ({"rows": ["#ff0000"]}, "rows of colours"),
+    ({"rows": [["red"]]}, "#RRGGBB"),
+    ({"rows": [["#ff000000", "#12345600"]]}, "empty"),
+    ({"rows": [["#ff0000"] * 257] * 256}, "up to 65536"),
+    ({"layer": None}, "layer is missing"),
+    ({"frame": 0}, "frame"),
+])
+def test_a_malformed_new_tile_is_refused_before_any_call(tmp_path, damage, why):
+    session, _ = _session(tmp_path, tools=_TileTools())
+    server = _serve(session)
+    try:
+        status, body, _ = _http(server, "/api/tile/new", body={
+            "file": "t.aseprite", "layer": "ground", "frame": 1, "rows": [["#ff0000"]], **damage})
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert status == 400 and why in json.loads(body)["error"], body
+    assert session._tools.calls == []
 
 
 def _png(width=6, height=4, colour=(200, 40, 60, 255)):
@@ -4309,3 +4917,163 @@ def test_a_log_that_cannot_be_placed_leaves_the_start_to_carry_on(monkeypatch):
 
     assert launch.to_log() is None
     assert sys.stdout is None and sys.stderr is None
+
+
+# -- tilemap layers on the page ---------------------------------------------------------
+
+
+def _tiles_js(body):
+    return _node(_page_functions("flippedTile", "brushFor", "cellAt", "tileCells", "tileOfCell",
+                                 "tileWords", "stripLayout", "stripIndexAt") + """
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const key = (f) => [f.x, f.y, f.d].map(Number).join("");
+console.log(JSON.stringify((() => { BODY })()));
+""".replace("BODY", body))
+
+
+def test_the_tile_brush_buttons_reach_all_eight_ways_a_tile_can_lie():
+    got = _tiles_js("""
+let f = { x: false, y: false, d: false };
+const turns = [], mirrored = [];
+for (let k = 0; k < 4; k++) {
+  turns.push(key(f)); mirrored.push(key(flippedTile(f, "x"))); f = flippedTile(f, "cw");
+}
+const twice = (how) => key(flippedTile(flippedTile({ x: true, y: false, d: true }, how), how));
+return { turns, mirrored, back: key(f), twiceX: twice("x"), twiceY: twice("y"),
+         y: key(flippedTile({ x: false, y: false, d: true }, "y")) };""")
+
+    # x, y, d as bits. A quarter turn clockwise is x and d, which is what core/tileflags
+    # says; the live test checks each against a render.
+    assert got["turns"] == ["000", "101", "110", "011"]
+    assert got["back"] == "000", "four turns come back to the start"
+    assert len(set(got["turns"] + got["mirrored"])) == 8
+    assert got["twiceX"] == got["twiceY"] == "101"
+    assert got["y"] == "011"
+
+
+def test_a_swapped_brush_is_not_carried_onto_a_layer_whose_tiles_are_not_square():
+    """Turn is off where the tiles are not square, so a swap (d) made on a square layer
+    must not ride along to one: there it would draw the tile with its axes exchanged."""
+    got = _tiles_js("""
+const square = { tileWidth: 8, tileHeight: 8 }, wide = { tileWidth: 16, tileHeight: 8 };
+const turned = { x: true, y: false, d: true }, mirrored = { x: true, y: true, d: false };
+return { square: brushFor(square, turned), wide: brushFor(wide, turned),
+         kept: brushFor(wide, mirrored) === mirrored, same: brushFor(square, turned) === turned };""")
+
+    assert got["square"] == {"x": True, "y": False, "d": True}
+    assert got["wide"] == {"x": True, "y": False, "d": False}, "the mirrors stay, the swap goes"
+    assert got["kept"] is True and got["same"] is True
+
+
+def test_a_tile_drag_is_cells_in_the_grid_and_one_list_to_send():
+    got = _tiles_js("""
+const layer = { tileWidth: 4, tileHeight: 3 };
+const cells = new Map();
+for (const p of [[0, 0], [3, 2], [4, 0], [11, 8], [-1, 0], [12, 0], [0, 9]]) {
+  const cell = cellAt({ x: p[0], y: p[1] }, layer, 12, 9);
+  if (cell) cells.set(cell.column + "," + cell.row, cell);
+}
+return { cells: tileCells(cells, 5, { x: true, y: false, d: true }),
+         erase: tileCells(new Map([["0,0", { column: 0, row: 0 }]]), 0,
+                          { x: false, y: false, d: false }) };""")
+
+    flips = {"flip_x": True, "flip_y": False, "flip_d": True}
+    assert got["cells"] == [{"column": 0, "row": 0, "index": 5, **flips},
+                            {"column": 1, "row": 0, "index": 5, **flips},
+                            {"column": 2, "row": 2, "index": 5, **flips}]
+    assert got["erase"] == [{"column": 0, "row": 0, "index": 0,
+                             "flip_x": False, "flip_y": False, "flip_d": False}]
+
+
+def test_a_picked_cell_gives_its_tile_and_flips_and_the_strip_its_numbers():
+    got = _tiles_js("""
+const at = stripLayout(10, 16, 16), small = stripLayout(3, 4, 4);
+return {
+  plain: tileOfCell({ inside: true, index: 2, flip_x: false, flip_y: false, flip_d: false }),
+  flipped: tileOfCell({ inside: true, index: 3, flip_x: false, flip_y: true, flip_d: true }),
+  outside: [tileOfCell({ inside: false }), tileOfCell({ ok: true }), tileOfCell(null),
+            tileOfCell({ inside: true, index: "2" })],
+  words: [tileWords(0, { x: true, y: false, d: false }), tileWords(3, { x: false, y: true, d: true }),
+          tileWords(2, { x: false, y: false, d: false })],
+  at, small,
+  hits: [stripIndexAt(at, 1, 1, 10), stripIndexAt(at, at.cw * 2 + 1, at.ch + 1, 10),
+         stripIndexAt(at, at.width + 5, 1, 10),
+         stripIndexAt(at, at.cw * 5, at.ch * 2, 10), stripIndexAt(at, -3, 0, 10)],
+};""")
+
+    assert got["plain"] == {"index": 2, "flips": {"x": False, "y": False, "d": False}}
+    assert got["flipped"] == {"index": 3, "flips": {"x": False, "y": True, "d": True}}
+    assert got["outside"] == [None, None, None, None]
+    assert got["words"] == ["Tile 0, empty", "Tile 3, mirrored top to bottom, axes swapped", "Tile 2"]
+    assert got["at"]["scale"] == 2 and got["at"]["per"] == 7 and got["small"]["scale"] == 8
+    per = got["at"]["per"]
+    assert got["hits"] == [0, per + 2, -1, -1, -1]
+
+
+def test_on_a_tilemap_layer_the_page_places_tiles_and_never_pixels():
+    script = web.page().decode()
+    markup = (pathlib.Path(web.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+    for node in ("tilebox", "tilestrip", "tilebrush", "tileflipx", "tileflipy", "tileturn", "seltile"):
+        assert f'id="{node}"' in markup, node
+    start, end = 'view.addEventListener("pointerdown"', 'view.addEventListener("pointermove"'
+    down = script[script.index(start):script.index(end)]
+    assert down.index("tileDown(event, tiled)") < down.index("event.button !== 0"), "before pixel tools"
+    # One request per drag, sent from the pointer coming up, through the write queue.
+    assert script.count('"/api/tiles"') == 1
+    sending = _page_functions("sendTiles")
+    assert "queued(" in sending and "tileCells(" in sending
+    assert "sendTiles(" in _page_functions("endStroke")
+    assert "call(" not in _page_functions("addTileCell") + _page_functions("tileDown")
+    assert 'if (event.button === 0 && (pen.tool === "picker" || event.altKey)) { pickTile' in (
+        _page_functions("tileDown"))
+    assert "event.button === 2" in _page_functions("tileDown"), "the right button erases"
+    # The pixel tools say why they are off, and a selection is not rewritten as pixels.
+    assert "TILE_REASON" in _page_functions("showTileMode") and "TILE_REASON" in _page_functions("setTool")
+    for name in ("eraseSelection", "pasteSelection", "changeSelection"):
+        assert "pixelLayer()" in _page_functions(name), name
+
+
+def test_the_sprite_route_passes_on_which_layers_are_tilemaps(studio, monkeypatch):
+    from aseprite_mcp.tools import inspect as inspect_tools
+    from aseprite_mcp.tools import palette as palette_tools
+
+    layers = [{"name": "ground", "isTilemap": True, "tileWidth": 8, "tileHeight": 8, "tileCount": 3},
+              {"name": "Ink"}]
+    monkeypatch.setattr(inspect_tools, "get_sprite_info",
+                        lambda name: {"width": 16, "height": 16, "layers": layers})
+    monkeypatch.setattr(palette_tools, "get_palette", lambda name: {"colors": []}, raising=False)
+    _, server = studio
+
+    status, body, _ = _http(server, "/api/sprite?file=t.aseprite")
+
+    assert status == 200, body
+    assert json.loads(body)["layers"] == layers
+
+
+def test_get_tileset_is_read_only_and_found_by_search_not_sent_every_time():
+    assert "get_tileset" not in toolbox.EVERYDAY
+    assert "get_tileset" in toolbox.read_only_names()
+    listed = {tool["name"]: tool for tool in toolbox.definitions(search=True)}
+    assert listed["get_tileset"]["defer_loading"] is True
+
+
+def test_the_page_ends_strokes_zooms_on_the_wheel_and_redraws_on_resize():
+    """A cleanup once deleted these four registrations and nothing noticed: `endStroke`
+    was still defined, so the page parsed, but no stroke ever ended or was saved."""
+    import re
+
+    script = web.page().decode()
+    markup = (pathlib.Path(web.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+    assert 'view.addEventListener("pointerup", endStroke);' in script
+    assert 'view.addEventListener("pointercancel", endStroke);' in script
+    assert re.search(r'view\.addEventListener\("wheel", \(event\) => \{\s*event\.preventDefault\(\);'
+                     r'[^}]*stepZoom\(', script), "the wheel zooms and keeps the page from scrolling"
+    assert "{ passive: false }" in script, "preventDefault in a wheel handler needs passive: false"
+    assert 'new ResizeObserver(draw).observe($("stage"));' in script and 'id="stage"' in markup
+    # Captured on the way down, so a release over another element still reaches the view.
+    down = script[script.index('view.addEventListener("pointerdown"'):]
+    assert down.index("setPointerCapture(event.pointerId)") < down.index("drag.on = true")
+    # Every top-level function the page defines that ends a gesture is reachable.
+    assert len(re.findall(r"\bendStroke\b", script)) >= 3, "defined, and registered twice"

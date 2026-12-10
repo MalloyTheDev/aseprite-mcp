@@ -1,6 +1,6 @@
 # Aseprite MCP Tool Reference
 
-Auto-generated from the live tool registry by `scripts/gen_tool_docs.py`. **165 tools.**
+Auto-generated from the live tool registry by `scripts/gen_tool_docs.py`. **166 tools.**
 
 Colours accept `#RRGGBB`, `#RRGGBBAA`, `r,g,b`, `r,g,b,a`, `index:N`, or a name (black, white, red, green, blue, yellow, cyan, magenta, transparent, …). Frames are 1-based; palette indices are 0-based. Relative paths resolve inside the workspace.
 
@@ -19,7 +19,7 @@ Colours accept `#RRGGBB`, `#RRGGBBAA`, `r,g,b`, `r,g,b,a`, `index:N`, or a name 
 - [Selections](#selections) (6)
 - [Effects & colour adjustments](#effects--colour-adjustments) (14)
 - [Text](#text) (1)
-- [Tilemaps](#tilemaps) (8)
+- [Tilemaps](#tilemaps) (9)
 - [Image stamping](#image-stamping) (3)
 - [Palette](#palette) (15)
 - [Slices](#slices) (4)
@@ -397,7 +397,13 @@ Args:
         `legend` of symbol to colour plus one string per row, which is around a
         tenth the size: a 16x16 icon of three colours costs roughly 3,400
         characters as rows and 350 as a map, and defects like a one-pixel offset
-        are visible in it at a glance.
+        are visible in it at a glance. More than 62 colours cannot be mapped, so
+        the result comes back as rows, with a `note` saying so.
+    legend: With format "map", the symbols to keep, as symbol to "#RRGGBB" or
+        "#RRGGBBAA": pass the legend an earlier read returned and each colour in it
+        keeps its symbol, so two reads can be compared character for character.
+        Colours not in it get unused symbols. The result's legend is this one plus
+        those.
 
 The region is capped at 64x64 (4096 pixels) per call to keep responses small, so
 read in tiles for bigger areas.
@@ -412,6 +418,7 @@ read in tiles for bigger areas.
 | `frame` | integer | no | 1 |
 | `layer` | string | no | _none_ |
 | `format` | string | no | rows |
+| `legend` | object | no | _none_ |
 
 
 ### `get_sprite_info`
@@ -3257,6 +3264,20 @@ take; with no flipped cell there is no `flips` key.
 | `frame` | integer | no | 1 |
 
 
+### `get_tileset`
+
+Show the tiles of a tilemap layer as one PNG strip, in index order, at 1x.
+
+Tile 0, the empty tile, is the first in the strip, so tile N starts N tile widths
+from the left. Also returns `tileWidth`, `tileHeight` and `tileCount`. A strip wider
+than 16384 px or larger than 262144 px is refused; nothing is saved.
+
+| Parameter | Type | Required | Default |
+| --- | --- | --- | --- |
+| `filename` | string | yes |  |
+| `layer` | string | yes |  |
+
+
 ### `paint_tile_pixels`
 
 Draw individual pixels into a tile's artwork (tile-local coordinates).
@@ -3304,6 +3325,9 @@ Place many tiles at once. tiles: list of {"column", "row", "index"}.
 An entry may also carry "flip_x", "flip_y" and "flip_d" (booleans, as for `set_tile`);
 a flip left out is off. To write back what `get_tilemap` read, give each cell its
 index from `tiles` and, for a flipped cell, the flips from its `flips` entry.
+
+Returns `placed`, the cells written, and `skipped`, the entries left out because
+their cell is outside the grid or their index is not a tile in the tileset.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |

@@ -49,7 +49,7 @@ and leave the source alone, and a handful never start Aseprite at all. See
 [what a tool call launches](docs/DEVELOPMENT.md#what-a-tool-call-launches) for which is
 which.
 
-- **165 tools** across every part of a sprite: drawing (pixel-perfect and anti-aliased),
+- **166 tools** across every part of a sprite: drawing (pixel-perfect and anti-aliased),
   custom brushes and symmetry, ramp-aware shading, selections that scope later edits,
   palettes, layers, frames, cels, animation tags, slices and 9-patch, effects, text,
   tilemaps, transforms, and export (per-layer, per-tag, sprite sheets, GIF, onion-skin,
@@ -666,7 +666,7 @@ Always give `--from`. The bare name `aseprite-mcp` on PyPI is a different, unrel
 so `uvx aseprite-mcp` would run someone else's code, not this server.
 
 To tell which release a running server is, ask for `health_check` and read `version` and
-`tools_registered`: v0.11.0 reports 0.11.0 and 165 tools. v0.10.0 registers 152
+`tools_registered`: v0.11.0 reports 0.11.0 and a tool count of 165. v0.10.0 registers 152
 and reports its version as 0.9.0, which was a bug in that release. A checkout of `main` keeps
 reporting the latest release's version until the next one is cut, so quote the commit as
 well when you report a problem from `main`.
@@ -849,7 +849,7 @@ consistent as it grows. Always present: `ok`, `schema_version`, `kind`, `created
 `selection_applied` and `linked_frames_also_changed`. Top level rather than in a `pixels`
 section of their own, because the sections above each describe the *product* while these
 are a verdict on the *call*, and because every other result in this server reports them
-there: one rule reads them across all 165 tools. They are **absent rather than zero**, so a
+there: one rule reads them across all 166 tools. They are **absent rather than zero**, so a
 key that is present at all means there is something to read, and a tool that writes no
 pixels grows no `0` that reads as a claim about pixels. `apply_operations` used to drop
 them, which let a batch report `status: applied` for an op whose every pixel an active
@@ -1067,6 +1067,7 @@ satisfied by a tool that wrote the right number of pixels in the wrong places.
 | `add_tile` · `fill_tile` · `paint_tile_pixels` | Define/draw the tileset artwork. |
 | `set_tile` · `set_tiles` · `fill_tilemap` | Place tiles on the grid. |
 | `get_tilemap` | Read the grid of tile indices. |
+| `get_tileset` | See the tiles as one PNG strip in index order, with tile size and count. |
 
 ### Image stamping
 | Tool | Description |

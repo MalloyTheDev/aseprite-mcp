@@ -482,6 +482,75 @@ console.log(JSON.stringify({{ to, pixels: [...pixels].map(([key, color]) => {{
     assert _drawn(live, name) == {(4, 4), (5, 5)}
 
 
+
+_SELECTION_JS = ("line", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
+                 "turnedRows", "turnedBox", "scaledRows", "angleOf", "angleFrame", "angleBox",
+                 "angleRows", "pixelIds", "scale2x", "reshape", "changed", "placed", "fitsCanvas")
+
+
+def _change_selection(page: Page, name: str, selection: dict | list, how) -> dict:
+    """What the page writes for one change to a selection: `selection` is a box, or the
+    points of a lasso outline. The layer is read back the way the page reads it, the
+    page's own functions work out the write, and it is sent as the page sends it."""
+    _node_or_skip()
+    code = _page_js(*_SELECTION_JS) + f"""
+const ERASE = "#00000000", SELECTION_CAP = 65536, doc = {{ w: {SIZE}, h: {SIZE} }};
+const given = {json.dumps(selection)};
+const r = Array.isArray(given) ? outlineMask(given, doc.w, doc.h) : given;
+console.log(JSON.stringify(r));
+"""
+    r = _run_js(code)
+    rows = page.get(f"/api/pixels?file={name}&x={r['x']}&y={r['y']}&w={r['w']}&h={r['h']}&frame=1")["rows"]
+    code = _page_js(*_SELECTION_JS) + f"""
+const ERASE = "#00000000", SELECTION_CAP = 65536, doc = {{ w: {SIZE}, h: {SIZE} }};
+const r = {json.dumps(r)}, rows = {json.dumps(rows)}, change = reshape(r, {json.dumps(how)});
+const done = changed(rows, r, change), after = done.to, pixels = [...done.pixels];
+console.log(JSON.stringify({{ fits: fitsCanvas(after), after, pixels: pixels.map(([key, color]) => {{
+  const [x, y] = key.split(",").map(Number); return {{ x, y, color }}; }}) }}));
+"""
+    done = _run_js(code)
+    assert done["fits"], done
+    page.post("/api/edit", {"file": name, "frame": 1, "pixels": done["pixels"]})
+    return done
+
+
+def test_a_lasso_selection_turned_half_round_moves_only_what_is_inside_the_outline(live, made):
+    # (2, 2) is inside the triangle; (6, 5) is inside its box but outside the outline.
+    name = _sprite_of(live, made, SIZE, SIZE, (2, 2), (6, 5))
+
+    done = _change_selection(live, name, [[1, 1], [7, 1], [1, 7]], {"angle": 180})
+
+    assert done["after"]["mask"], "still free-form"
+    assert _drawn(live, name) == {(6, 6), (6, 5)}, "turned about the box centre; the outsider stays"
+    live.post("/api/undo", {})
+    assert _drawn(live, name) == {(2, 2), (6, 5)}, "one undo step"
+
+
+def test_a_selection_scaled_on_the_page_is_blocks_of_its_pixels_in_the_file(live, made):
+    name = _sprite_of(live, made, SIZE, SIZE)
+    live.post("/api/edit", {"file": name, "frame": 1, "pixels": [{"x": 2, "y": 2, "color": RED},
+                                                                 {"x": 3, "y": 2, "color": BLUE}]})
+
+    _change_selection(live, name, {"x": 2, "y": 2, "w": 2, "h": 1}, {"w": 4, "h": 2})
+
+    reds = {(x, y) for x in (2, 3) for y in (2, 3)}
+    blues = {(x, y) for x in (4, 5) for y in (2, 3)}
+    assert _drawn(live, name) == reds | blues
+    assert all(live.pixel(name, x, y) == RED + "ff" for x, y in reds)
+    assert all(live.pixel(name, x, y) == BLUE + "ff" for x, y in blues)
+    live.post("/api/undo", {})
+    assert _drawn(live, name) == {(2, 2), (3, 2)}
+
+
+def test_a_selection_turned_an_eighth_lands_on_the_diagonal_in_the_file(live, made):
+    name = _sprite_of(live, made, SIZE, SIZE, (4, 4), (5, 4), (6, 4))
+
+    done = _change_selection(live, name, {"x": 4, "y": 4, "w": 3, "h": 1}, {"angle": 45})
+
+    assert done["after"] == {"x": 4, "y": 3, "w": 3, "h": 3,
+                             "mask": [[True, False, False], [False, True, False], [False, False, True]]}
+    assert _drawn(live, name) == {(4, 3), (5, 4), (6, 5)}
+
 def test_the_ellipse_tool_draws_what_aseprite_s_own_ellipse_tool_draws(live, made):
     """Every box from 1 x 1 to 4 x 4, outline and filled: the page's shapes, drawn through
     the studio, read back from the file, against app.useTool in the same Aseprite."""
@@ -524,3 +593,108 @@ console.log(JSON.stringify(points));
 
         expected = {tuple(p) for p in reference["filled" if solid else "outline"]}
         assert _drawn(live, name) == expected, solid
+
+
+# -- tilemap layers ----------------------------------------------------------------------
+TILE = 4
+
+
+def _tilemap_sprite(page: Page, made: list[str]) -> str:
+    """A 16 x 8 sprite with a tilemap layer of 4 px tiles; tile 1 is one red pixel at
+    (1, 0), which lands somewhere different in each of the eight ways a tile can lie."""
+    from aseprite_mcp.tools import tilemap
+
+    name = f"live_{uuid.uuid4().hex[:10]}.aseprite"
+    made.append(name)
+    page.post("/api/sprite/new", {"name": name, "width": 4 * TILE, "height": 2 * TILE})
+    tilemap.create_tilemap_layer(name, "tiles", TILE, TILE)
+    tilemap.add_tile(name, "tiles")
+    tilemap.paint_tile_pixels(name, "tiles", 1, [{"x": 1, "y": 0}], color=RED)
+    return name
+
+
+def _red(page: Page, name: str) -> set[tuple[int, int]]:
+    rows = page.get(f"/api/pixels?file={name}&x=0&y=0&w={4 * TILE}&h={2 * TILE}&frame=1")["rows"]
+    return {(x, y) for y, row in enumerate(rows) for x, colour in enumerate(row)
+            if colour.lower() == RED + "ff"}
+
+
+def test_the_brush_buttons_turn_and_mirror_a_placed_tile_as_the_render_shows(live, made):
+    """The rule behind the buttons was worked out from core/tileflags.py, not seen. Each of
+    the eight brushes the buttons make (0 to 3 quarter turns clockwise, each with and
+    without Flip X) is stamped and rendered, and the red pixel must be where turning and
+    mirroring the tile by hand puts it."""
+    name = _tilemap_sprite(live, made)
+    code = _page_js("flippedTile") + """
+const brushes = [];
+let f = { x: false, y: false, d: false };
+for (let k = 0; k < 4; k++) { brushes.push(f, flippedTile(f, "x")); f = flippedTile(f, "cw"); }
+console.log(JSON.stringify(brushes));
+"""
+    brushes = _run_js(code)
+    cells = [{"column": i % 4, "row": i // 4, "index": 1,
+              "flip_x": b["x"], "flip_y": b["y"], "flip_d": b["d"]} for i, b in enumerate(brushes)]
+
+    live.post("/api/tiles", {"file": name, "layer": "tiles", "frame": 1, "cells": cells})
+
+    expected = set()
+    for i in range(8):
+        x, y = 1, 0
+        for _ in range(i // 2):                  # a quarter turn clockwise, by hand
+            x, y = TILE - 1 - y, x
+        if i % 2:                                # then Flip X
+            x = TILE - 1 - x
+        expected.add(((i % 4) * TILE + x, (i // 4) * TILE + y))
+    assert len({(x % TILE, y % TILE) for x, y in expected}) == 8, "eight different orientations"
+    assert _red(live, name) == expected
+    live.post("/api/undo", {})
+    assert _red(live, name) == set(), "the whole stamp was one undo step"
+
+
+def test_tiles_are_stamped_erased_and_picked_through_the_page_routes(live, made):
+    name = _tilemap_sprite(live, made)
+    info = live.get(f"/api/sprite?file={name}")
+    tiles_layer = next(layer for layer in info["layers"] if layer["name"] == "tiles")
+    assert (tiles_layer["isTilemap"], tiles_layer["tileWidth"], tiles_layer["tileCount"]) == (True, TILE, 2)
+
+    live.post("/api/tiles", {"file": name, "layer": "tiles", "frame": 1, "cells": [
+        {"column": 0, "row": 0, "index": 1, "flip_x": True},
+        {"column": 1, "row": 1, "index": 1, "flip_y": True, "flip_d": True}]})
+    def cell(column, row):
+        return live.get(f"/api/tilemap?file={name}&layer=tiles&frame=1&column={column}&row={row}")
+
+    assert cell(0, 0) == {"inside": True, "index": 1, "flip_x": True, "flip_y": False, "flip_d": False}
+    assert cell(1, 1) == {"inside": True, "index": 1, "flip_x": False, "flip_y": True, "flip_d": True}
+    assert cell(1, 0) == {"inside": True, "index": 0, "flip_x": False, "flip_y": False, "flip_d": False}
+    assert cell(9, 0) == {"inside": False}, "past the map's edge"
+
+    done = live.post("/api/tiles", {"file": name, "layer": "tiles", "frame": 1, "cells": [
+        {"column": 0, "row": 0, "index": 0}, {"column": 9, "row": 0, "index": 1}]})
+    said = json.loads(done["text"])
+    assert (said["placed"], said["skipped"]) == (1, 1)
+    assert cell(0, 0)["index"] == 0
+
+    kind, strip = live.get_bytes(f"/api/tileset?file={name}&layer=tiles")
+    assert kind == "image/png"
+    with Image.open(io.BytesIO(strip)) as picture:
+        assert picture.size == (2 * TILE, TILE)
+        assert picture.convert("RGBA").getpixel((TILE + 1, 0)) == (255, 0, 0, 255)
+
+
+def test_a_tile_made_from_a_selection_is_one_undo_step_in_the_file(live, made):
+    name = _tilemap_sprite(live, made)
+    rows = [["#0000ffff"] * TILE for _ in range(TILE)]
+    rows[0][0] = "#00000000"
+
+    done = live.post("/api/tile/new", {"file": name, "layer": "tiles", "frame": 1, "rows": rows})
+
+    assert json.loads(done["text"])["index"] == 2
+    _, strip = live.get_bytes(f"/api/tileset?file={name}&layer=tiles")
+    with Image.open(io.BytesIO(strip)) as picture:
+        tile = picture.convert("RGBA")
+        assert picture.size == (3 * TILE, TILE)
+        assert tile.getpixel((2 * TILE, 0))[3] == 0
+        assert tile.getpixel((2 * TILE + 1, 0)) == (0, 0, 255, 255)
+    live.post("/api/undo", {})
+    layers = live.get(f"/api/sprite?file={name}")["layers"]
+    assert next(layer for layer in layers if layer["name"] == "tiles")["tileCount"] == 2

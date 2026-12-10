@@ -50,6 +50,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .field:focus { outline: none; border-color: var(--iris); }
 select.field { padding: 4px 6px; cursor: pointer; }
 .pix { image-rendering: pixelated; display: block; }
+.tilestrip { image-rendering: pixelated; display: block; max-width: 100%; cursor: pointer; }
 .num { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 /* ---- top bar ----------------------------------------------------------------------- */

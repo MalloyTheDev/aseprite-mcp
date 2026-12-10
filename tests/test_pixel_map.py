@@ -185,3 +185,92 @@ def test_a_map_hanging_off_the_canvas_clips_and_counts(canvas):
     result = drawing.draw_pixel_map(canvas, ["aaaa", "aaaa"], {"a": "#00ff00"}, x=10, y=6)
     assert result["pixels_clipped"] > 0, result
     assert result["pixels_written"] < 8, result
+
+
+# ---------------------------------------------------- a legend kept between two reads
+RED, BLUE, GREEN = "#ff0000ff", "#0000ffff", "#00ff00ff"
+
+
+def _read(*rows: list[str]) -> dict:
+    return {"x": 0, "y": 0, "width": len(rows[0]), "height": len(rows), "frame": 1,
+            "pixels": [list(r) for r in rows]}
+
+
+@pytest.mark.pure
+def test_without_a_legend_the_map_is_what_it_always_was():
+    """Pinned to the exact shape and key order, since callers diff these results."""
+    result = _read([RED, "#00000000", BLUE], [BLUE, RED, RED])
+    out = inspect._as_map(dict(result))
+    assert out == {"x": 0, "y": 0, "width": 3, "height": 2, "frame": 1,
+                   "legend": {"a": RED, "b": BLUE, ".": "transparent"},
+                   "rows": ["a.b", "baa"]}
+    assert list(out) == ["x", "y", "width", "height", "frame", "legend", "rows"]
+    assert inspect._as_map(dict(result), {}) == out
+
+
+@pytest.mark.pure
+def test_a_given_legend_keeps_its_symbols_and_new_colours_take_unused_ones():
+    kept = inspect._given_legend({"a": "#0000FF", "b": "#ff0000ff", ".": "transparent"})
+    out = inspect._as_map(_read([GREEN, RED, BLUE]), kept)
+    assert out["rows"] == ["cba"]
+    assert out["legend"] == {"a": BLUE, "b": RED, "c": GREEN, ".": "transparent"}
+
+
+@pytest.mark.pure
+def test_a_symbol_the_legend_took_out_of_order_is_not_handed_out_again():
+    kept = inspect._given_legend({"a": BLUE, "c": RED})
+    out = inspect._as_map(_read([GREEN, "#123456ff"]), kept)
+    assert out["rows"] == ["bd"]
+
+
+@pytest.mark.pure
+def test_two_reads_with_the_returned_legend_agree_on_every_colour():
+    first = inspect._as_map(_read([RED, BLUE]))
+    second = inspect._as_map(_read([BLUE, GREEN, RED]), inspect._given_legend(first["legend"]))
+    assert second["rows"] == ["bca"]
+    assert {c: s for s, c in second["legend"].items()}[RED] == "a"
+
+
+@pytest.mark.pure
+def test_more_colours_than_symbols_falls_back_to_rows_and_says_why():
+    colours = [f"#{i:06x}ff" for i in range(63)]
+    result = _read(colours)
+    out = inspect._as_map(dict(result))
+    assert out["pixels"] == result["pixels"] and "rows" not in out
+    assert "62 symbols" in out["note"]
+    full = {s: f"#{i + 100:06x}" for i, s in enumerate(inspect._MAP_SYMBOLS)}
+    out = inspect._as_map(_read([RED]), inspect._given_legend(full))
+    assert "note" in out and out["pixels"] == [[RED]]
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize(("legend", "says"), [
+    ("abc", "an object"),
+    ({"ab": RED}, "single"),
+    ({"%": RED}, "single"),
+    ({".": RED}, "single"),
+    ({"a": "red"}, "#RRGGBB"),
+    ({"a": 5}, "#RRGGBB"),
+    ({"a": "#ff000000"}, "transparent"),
+    ({"a": RED, "b": "#FF0000"}, "two symbols"),
+])
+def test_a_legend_that_would_make_the_map_ambiguous_is_refused(legend, says):
+    with pytest.raises(ValidationFailed, match=says):
+        inspect._given_legend(legend)
+    with pytest.raises(ValidationFailed, match=says):
+        inspect.get_pixels("never-opened.aseprite", format="map", legend=legend)
+
+
+@pytest.mark.pure
+def test_a_legend_is_refused_with_rows():
+    with pytest.raises(ValidationFailed, match="only with format"):
+        inspect.get_pixels("never-opened.aseprite", legend={"a": RED})
+
+
+def test_a_legend_carried_between_two_regions_keeps_each_colour_s_symbol(canvas):
+    drawing.draw_pixel_map(canvas, ["rb", "gr"], {"r": RED, "b": BLUE, "g": GREEN})
+    first = inspect.get_pixels(canvas, 0, 0, 2, 1, format="map")
+    assert first["rows"] == ["ab"]
+    second = inspect.get_pixels(canvas, 0, 1, 2, 1, format="map", legend=first["legend"])
+    assert second["rows"] == ["ca"]
+    assert second["legend"] == {"a": RED, "b": BLUE, "c": GREEN, ".": "transparent"}

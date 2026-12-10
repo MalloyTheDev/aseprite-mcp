@@ -219,6 +219,9 @@ READ_ONLY_TOOLS = frozenset({
     "get_selection",
     "get_sprite_info",
     "get_tilemap",
+    # Reads the tiles back as text and makes the PNG in Python: no file is written, and
+    # the sprite it opened is never saved.
+    "get_tileset",
     "gui_available",
     "health_check",
     # Counts which palette indices the art draws with and never saves, which is what
