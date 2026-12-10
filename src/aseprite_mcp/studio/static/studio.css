@@ -139,6 +139,11 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #sheet img { max-width: 100%; max-height: 100%; image-rendering: pixelated; border-radius: var(--r-s); }
 #hint { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 #hint p { max-width: 44ch; text-align: center; color: var(--mist); margin: 0; line-height: 1.6; }
+#stagenote { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); display: flex; gap: 10px;
+  align-items: center; max-width: calc(100% - 24px); padding: 6px 8px 6px 12px; border-radius: var(--r-m);
+  color: #ffd9de; background: #3d1a26; border: 1px solid #7a2a3c; font-size: 12.5px; }
+#saving { font-size: 12px; color: var(--mist); padding: 0 4px; }
+#saving.bad, #count.bad { color: var(--ember); font-weight: 600; }
 #stage.busy::after { content: "Claude is drawing"; position: absolute; left: 12px; top: 10px; font-size: 12px;
   color: var(--lantern-ink); background: var(--lantern); border-radius: 20px; padding: 2px 10px; font-weight: 600; }
 

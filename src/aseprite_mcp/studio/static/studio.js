@@ -58,6 +58,7 @@ const ICONS = {
   solid:  [".........", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", ".#######.", "........."],
   dither: ["#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#", ".#.#.#.#.", "#.#.#.#.#"],
   perfect: ["#........", "#........", ".#.......", "..#......", "...##....", ".....#...", "......#..", ".......#.", "........#"],
+  picklayer: [".......##", "......###", ".....###.", "....###..", "...#.#...", "..#.#....", ".........", "#########", "#########"],
 };
 function paintIcons() {
   for (const canvas of document.querySelectorAll("canvas[data-icon]")) {
@@ -70,23 +71,33 @@ function paintIcons() {
 }
 
 // ---- state ----------------------------------------------------------------------------
-const ZOOMS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+// Below 1, one screen pixel shows several sprite pixels, so a large sheet can be seen whole.
+const ZOOMS = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+const KEY_ZOOMS = { 1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 32 };      // the number keys, as in Aseprite
 const ERASE = "#00000000";
-const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0 };
+const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0, unsaved: false };
 const doc = {                      // the sprite on the stage
   file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
   buf: null, under: null, version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
-  loading: 0, opening: 0, used: [],
+  loading: 0, opening: 0, used: [], usedFor: "", retired: [],
+  shown: null,                     // which file, frame and size `buf` is a picture of
+  painted: false,                  // strokes are painted on `buf` that it was not read with
   mode: "", tags: [], entry: -1, tag: null,   // colour mode, tags, the chosen palette entry and tag
 };
-const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true };
+const pen = { tool: "pencil", ink: "#f4f0e0", last: "#1a1c2c", size: 1, mirror: false, solid: false, dither: false, perfect: true, pickLayer: false };
 // The selected area, what was copied, a move in progress. `rect` is the selection's box;
 // a free-form selection also carries `rect.mask`, a row per y of true or false, and a box
 // with no mask is selected whole. The mask lives on the box object so that every place
 // that drops or replaces the box drops its mask with it.
 const sel = { rect: null, clip: null, moving: null };
 const cam = { zoom: 8, x: 0, y: 0, grid: true, onion: false, sheet: false };
-const drag = { on: false, pan: false, stroke: null, before: null, path: null, outline: null, tiles: null, from: null, to: null, px: 0, py: 0 };
+// A gesture on the stage. `id` is the pointer that began it, and no other pointer touches
+// it. `stroke` maps "x,y" to the colour each pixel gets; `before` maps the same keys to
+// what the stage and the layer showed there first, so the stroke can be taken back.
+// `preview` is a shape's or a fill's pixel set before it is put down; `snap` is the stage's
+// picture when the stroke began, read once.
+const drag = { on: false, pan: false, id: null, stroke: null, before: null, path: null, outline: null, tiles: null,
+               from: null, to: null, px: 0, py: 0, preview: null, snap: null, full: false, selWas: null, where: null, layer: null };
 const view = $("view");
 const vctx = view.getContext("2d");
 
@@ -122,18 +133,33 @@ function swatch(colour) {
   node.onclick = () => { setInk(colour); setTool(pen.tool === "eraser" || pen.tool === "picker" ? "pencil" : pen.tool); };
   return node;
 }
+// The colours a picture uses and how often, counted as numbers: a colour's text is made
+// once per colour and not once per pixel.
+function colourCounts(data) {
+  const counts = new Map();
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] === 0) continue;
+    const packed = ((data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3]) >>> 0;
+    counts.set(packed, (counts.get(packed) || 0) + 1);
+  }
+  const named = new Map();
+  for (const [packed, count] of counts) named.set(hex(packed >>> 24, (packed >>> 16) & 255, (packed >>> 8) & 255, packed & 255), count);
+  return named;
+}
+// The swatches are counted from the whole frame, so they wait until the stage has been
+// still for a moment and are never counted while the animation plays.
+const swatchesLater = { timer: 0 };
+function swatchesSoon() {
+  clearTimeout(swatchesLater.timer);
+  swatchesLater.timer = setTimeout(() => { swatchesLater.timer = 0; if (!doc.playing) showSwatches(); }, 250);
+}
 function showSwatches() {
   const box = $("swatches");
   box.replaceChildren();
   if (!doc.buf) return;
-  const data = doc.buf.getContext("2d").getImageData(0, 0, doc.w, doc.h).data;
-  const counts = new Map();
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] === 0) continue;
-    const colour = hex(data[i], data[i + 1], data[i + 2], data[i + 3]);
-    counts.set(colour, (counts.get(colour) || 0) + 1);
-  }
+  const counts = colourCounts(doc.buf.getContext("2d").getImageData(0, 0, doc.buf.width, doc.buf.height).data);
   doc.used = [...counts.keys()].filter((colour) => colour.length === 7);
+  doc.usedFor = doc.file + "|" + doc.frame + "|" + doc.version;
   const used = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40).map((entry) => entry[0]);
   box.append(el("span", "", used.length ? "In this frame" : "Nothing drawn yet"));
   for (const colour of used) box.append(swatch(colour));
@@ -165,26 +191,64 @@ function toBuffer(bitmap) {
   canvas.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, 0, 0);
   return canvas;
 }
+// The frames read so far are let go when the file changes. A bitmap holds memory outside
+// the page's own until it is closed, so they are closed, but only once the stage has its
+// next picture: one may still be on its way into a frame being shown.
+function dropCache() {
+  doc.retired.push(...doc.cache.values());
+  doc.cache.clear();
+}
+function closeRetired() {
+  const kept = new Set(doc.cache.values());
+  for (const bitmap of doc.retired) if (!kept.has(bitmap) && bitmap && typeof bitmap.close === "function") bitmap.close();
+  doc.retired = [];
+}
+// A frame that cannot be read leaves the last good picture on the stage with a note and a
+// Retry button, never an empty stage. Drawing stays possible when that picture is of the
+// frame being drawn on as the file is now; when it is of another frame, another size or
+// an older version of the file (read before an Undo or a turn of Claude's), it is shown and
+// not drawn on, since a stroke would land on something other than what was seen.
+function shownIsCurrent() {
+  const s = doc.shown;          // null for a picture put on the stage some other way than showFrame
+  return Boolean(doc.buf) && (!s || (s.file === doc.file && s.frame === doc.frame && s.w === doc.w && s.h === doc.h && s.version === doc.version));
+}
+function showStageNote(text) {
+  const note = $("stagenote");
+  note.hidden = !text;
+  note.firstElementChild.textContent = text || "";
+}
 async function showFrame(frame) {
   if (!doc.file) return;
   const ticket = ++doc.loading;
   doc.frame = clamp(frame, 1, doc.frames.length || 1);
+  const want = doc.frame, version = doc.version;
   let buf = null, under = null, problem = null;
   try {
-    buf = toBuffer(await frameBitmap(doc.frame));
-    under = cam.onion && doc.frame > 1 ? await frameBitmap(doc.frame - 1) : null;
+    buf = toBuffer(await frameBitmap(want));
+    // A copy, like the frame itself: a bitmap in the cache is closed when the cache is let go.
+    under = cam.onion && want > 1 ? toBuffer(await frameBitmap(want - 1)) : null;
   } catch (failure) { problem = failure; }
   if (ticket !== doc.loading) return;          // something newer was asked for meanwhile
-  if (drag.on && !drag.pan && !problem) return;  // never swap the picture under a stroke
-  doc.buf = buf; doc.under = under;
-  $("hint").hidden = !problem;
-  if (problem) $("hint").firstElementChild.textContent = problem.message;
   markCells();
   showFrameButtons();
-  showSwatches();
+  if (problem) {
+    showStageNote((problem.message || "The frame could not be read.") + (shownIsCurrent() ? " The last picture read is shown." : ""));
+    draw();
+    return;
+  }
+  if (drag.on && !drag.pan) return;            // never swap the picture under a stroke
+  doc.buf = buf; doc.under = under;
+  doc.shown = { file: doc.file, frame: want, w: doc.w, h: doc.h, version };
+  closeRetired();
+  showStageNote("");
+  app.unsaved = false;                         // what the stage shows is what the file holds
+  showSaving();
+  if (!doc.playing) swatchesSoon();
   if (cam.sheet) showSheet();
+  if (version === doc.version) doc.painted = false;   // the stage is the file again
   draw();
-  if (!problem) remember();
+  askLayerSoon();
+  remember();
 }
 // Where the stage is, kept in the workspace so the next start reopens it. Sent once the
 // stage has stayed put for a moment, so stepping through frames sends one save and not
@@ -278,7 +342,7 @@ function showInspector(info) {
       name.setAttribute("aria-pressed", String(layer.name === doc.layer));
       row.append(eye, name, el("small", "", Math.round(layer.opacity / 2.55) + "%"));
       if (!layer.nested) row.append(up, down);
-      row.onclick = () => { doc.layer = layer.name; showInspector(info); toast("Drawing on " + layer.name); };
+      row.onclick = () => { doc.layer = layer.name; showInspector(info); askLayer(); draw(); toast("Drawing on " + layer.name); };
       box.append(row);
     }
   });
@@ -343,7 +407,8 @@ async function open(file, keep, how) {
   if (!same || !drawable.some((layer) => layer.name === doc.layer)) doc.layer = drawable.length ? drawable[drawable.length - 1].name : null;
   if (!same) doc.frame = 1;
   doc.version += 1;
-  doc.cache.clear();
+  dropCache();
+  dropLayer();          // the file may have been changed outside the studio; read it afresh
   $("hint").hidden = true;
   $("deck").hidden = false;
   const crumb = $("crumb");
@@ -356,7 +421,7 @@ async function open(file, keep, how) {
 }
 async function redrawPixels(frames) {
   doc.version += 1;
-  doc.cache.clear();
+  dropCache();
   const loading = [];
   for (const cell of $("frames").children) {
     const number = Number(cell.dataset.frame);
@@ -373,7 +438,8 @@ async function redrawPixels(frames) {
 // the change was made to the file it was asked for, whatever the stage shows now.
 async function reopen(file) { if (doc.file === file) await open(file, true); }
 function close(message) {
-  doc.file = null; doc.buf = null;
+  doc.file = null; doc.buf = null; doc.shown = null;
+  showStageNote("");
   $("deck").hidden = true;
   $("hint").hidden = false;
   $("hint").firstElementChild.textContent = message;
@@ -418,112 +484,289 @@ function showFiles() {
 }
 
 // ---- drawing the stage -----------------------------------------------------------------
-function origin() {
-  const box = view.getBoundingClientRect();
-  return { x: Math.round(box.width / 2 - doc.w * cam.zoom / 2 + cam.x), y: Math.round(box.height / 2 - doc.h * cam.zoom / 2 + cam.y) };
+// Where the sprite sits, worked out in device pixels, the screen's own. At 125%, 150% or
+// 175% display scaling a CSS pixel is not a whole number of device pixels, so a sprite
+// placed in CSS pixels has edges between them: some of its pixels come out a device pixel
+// wider than others and the grid lines smear. Here the origin is a whole device pixel and,
+// from 1x up, so is one sprite pixel's size, so every edge lands on a device pixel's edge
+// and every sprite pixel is the same size. Below 1x one device pixel shows a whole number
+// of sprite pixels. `deviceW` by `deviceH` is the canvas in device pixels; the pan is kept
+// in CSS pixels, so it is the same distance on any screen.
+function layout(deviceW, deviceH, ratio, zoom, panX, panY, spriteW, spriteH) {
+  const r = Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+  const cell = zoom >= 1 ? Math.max(1, Math.round(zoom * r)) : 1 / Math.max(1, Math.round(1 / (zoom * r)));
+  const w = spriteW * cell, h = spriteH * cell;
+  return { ratio: r, cell, w, h, cw: deviceW, ch: deviceH,
+           ox: Math.round(deviceW / 2 - w / 2 + panX * r), oy: Math.round(deviceH / 2 - h / 2 + panY * r) };
 }
+// The sprite pixel at a point on the canvas given in device pixels, the inverse of
+// `layout`: any point in a device pixel, its top and left edges included, gives the sprite
+// pixel that device pixel shows. The small allowances absorb rounding in a position that
+// came from CSS pixels times a ratio such as 1.25.
+function pixelUnder(L, deviceX, deviceY) {
+  const dx = Math.floor(deviceX + 1e-6), dy = Math.floor(deviceY + 1e-6);
+  return { x: Math.floor((dx - L.ox) / L.cell + 1e-9), y: Math.floor((dy - L.oy) / L.cell + 1e-9) };
+}
+// The pan, nearest to the one asked for, that leaves at least `keep` CSS pixels of the
+// sprite on the canvas each way (all of it, when it is smaller), so it cannot be lost.
+function clampPan(deviceW, deviceH, ratio, zoom, panX, panY, spriteW, spriteH, keep) {
+  const L = layout(deviceW, deviceH, ratio, zoom, 0, 0, spriteW, spriteH);
+  // The origin is deviceW / 2 - w / 2 + pan: at least `kept` of the sprite stays on the
+  // canvas while the pan is within (deviceW + w) / 2 - kept of the middle.
+  const room = (size, drawn) => Math.max(0, (size + drawn) / 2 - Math.min(keep * L.ratio, drawn, size)) / L.ratio;
+  const rx = room(deviceW, L.w), ry = room(deviceH, L.h);
+  return { x: clamp(panX, -rx, rx), y: clamp(panY, -ry, ry) };
+}
+// The pan that keeps the point of the sprite under `ax, ay` (device pixels on the canvas)
+// where it is when the zoom changes from `from` to `to`.
+function panForZoom(deviceW, deviceH, ratio, from, to, panX, panY, spriteW, spriteH, ax, ay) {
+  const a = layout(deviceW, deviceH, ratio, from, panX, panY, spriteW, spriteH);
+  const b = layout(deviceW, deviceH, ratio, to, 0, 0, spriteW, spriteH);
+  const u = (ax - a.ox) / a.cell, v = (ay - a.oy) / a.cell;     // the point, in sprite pixels
+  return { x: (ax - u * b.cell - (deviceW / 2 - b.w / 2)) / b.ratio, y: (ay - v * b.cell - (deviceH / 2 - b.h / 2)) / b.ratio };
+}
+// The largest of `zooms` at which the whole sprite fits with a margin of 30 CSS pixels a
+// side. A canvas with no size yet (the page still laying out) gets 1x.
+// The next zoom level in `direction` that draws a sprite pixel at a different size on this
+// screen: at 300% scaling, 1/4 and 1/2 both come out as one device pixel, so a step from
+// one to the other would change nothing, and is passed over. The zoom itself when no level
+// that way differs.
+function nextZoom(zooms, zoom, direction, ratio) {
+  const cell = (z) => layout(1, 1, ratio, z, 0, 0, 1, 1).cell, now = cell(zoom);
+  const ordered = direction > 0 ? zooms : [...zooms].reverse();
+  for (const z of ordered) if ((direction > 0 ? z > zoom : z < zoom) && cell(z) !== now) return z;
+  return zoom;
+}
+function fitZoom(deviceW, deviceH, ratio, spriteW, spriteH, zooms) {
+  if (!(deviceW > 0 && deviceH > 0)) return 1;
+  for (const zoom of [...zooms].reverse()) {
+    const L = layout(deviceW, deviceH, ratio, zoom, 0, 0, spriteW, spriteH);
+    if (L.w <= deviceW - 60 * L.ratio && L.h <= deviceH - 60 * L.ratio) return zoom;
+  }
+  return zooms[0];
+}
+// A wheel's turn as zoom steps. A mouse wheel's notch is about 100 pixels of scroll and a
+// trackpad sends a stream of small amounts; they are added up and a step is taken each time
+// the total passes 100, at most one step an event, so a trackpad swipe zooms a step or two
+// and does not run to the end of the range. Turning the other way starts the total again.
+// A pinch arrives as a wheel with Ctrl held, in small amounts, and counts five times over.
+function wheelStep(total, deltaY, deltaMode, pinch, pageHeight) {
+  const unit = deltaMode === 1 ? 100 / 3 : deltaMode === 2 ? (pageHeight || 800) : 1;
+  const delta = deltaY * unit * (pinch ? 5 : 1);
+  let sum = total && Math.sign(total) !== Math.sign(delta) ? delta : total + delta;
+  if (!Number.isFinite(sum)) sum = 0;
+  if (Math.abs(sum) < 100) return { total: sum, step: 0 };
+  const step = sum < 0 ? 1 : -1;
+  return { total: clamp(sum + step * 100, -99, 99), step };
+}
+// The device positions of the grid lines that are on the canvas: one every `step` sprite
+// pixels, inside the sprite, between 0 and `size`. How many depends on the canvas, never on
+// the sprite's size.
+function visibleLines(origin, cell, step, count, size) {
+  const out = [], gap = cell * step;
+  for (let k = Math.max(1, Math.ceil(-origin / gap)); k * step < count; k++) {
+    const at = Math.round(origin + k * gap);
+    if (at >= size) break;
+    out.push(at);
+  }
+  return out;
+}
+function zoomWords(zoom) { return Math.round(zoom * 1000) / 10 + "%"; }
+// Every side of a selected pixel that faces an unselected one, joined into runs along each
+// row and column, in the mask's own pixels, as [x0, y0, x1, y1].
+function maskSides(mask) {
+  const h = mask.length, w = h ? mask[0].length : 0;
+  const on = (x, y) => y >= 0 && x >= 0 && y < h && x < w && Boolean(mask[y][x]);
+  const out = [];
+  for (let y = 0; y <= h; y++) {
+    let start = -1;
+    for (let x = 0; x <= w; x++) {
+      const side = x < w && on(x, y - 1) !== on(x, y);
+      if (side && start < 0) start = x;
+      if (!side && start >= 0) { out.push([start, y, x, y]); start = -1; }
+    }
+  }
+  for (let x = 0; x <= w; x++) {
+    let start = -1;
+    for (let y = 0; y <= h; y++) {
+      const side = y < h && on(x - 1, y) !== on(x, y);
+      if (side && start < 0) start = y;
+      if (!side && start >= 0) { out.push([x, start, x, y]); start = -1; }
+    }
+  }
+  return out;
+}
+// A selection's outline is worked out once per mask, not on every frame.
+const sidesOf = new WeakMap();
+function cachedSides(mask) {
+  if (!sidesOf.has(mask)) sidesOf.set(mask, maskSides(mask));
+  return sidesOf.get(mask);
+}
+// The canvas's size in device pixels, from the browser when it says (it then matches the
+// screen exactly), otherwise from the CSS box and the ratio.
+const stageSize = { device: null };
+try {
+  new ResizeObserver((entries) => {
+    const box = entries[0] && entries[0].devicePixelContentBoxSize && entries[0].devicePixelContentBoxSize[0];
+    stageSize.device = box ? [box.inlineSize, box.blockSize] : null;
+    if (doc.buf) keepInView();
+    draw();
+  }).observe(view, { box: "device-pixel-content-box" });
+} catch (problem) { stageSize.device = null; /* a browser without it: the CSS box is used */ }
+function stageLayout() {
+  const box = view.getBoundingClientRect(), ratio = window.devicePixelRatio || 1, exact = stageSize.device;
+  const L = layout(exact ? exact[0] : Math.round(+box.width * ratio), exact ? exact[1] : Math.round(+box.height * ratio),
+                   ratio, cam.zoom, cam.x, cam.y, doc.w, doc.h);
+  L.box = box;
+  return L;
+}
+// Where a pointer event is on the canvas, in device pixels.
+function deviceAt(event, L) {
+  const box = L.box, sx = +box.width > 0 ? L.cw / box.width : L.ratio, sy = +box.height > 0 ? L.ch / box.height : L.ratio;
+  return { x: (event.clientX - box.left) * sx, y: (event.clientY - box.top) * sy };
+}
+const hover = { at: null };          // where the pointer is over the stage, for the zoom keys
+// Drawing is asked for often (each pointer move, each change) and done at most once a
+// screen frame, just before the browser shows one.
+const painting = { asked: false };
 function draw() {
-  const box = view.getBoundingClientRect();
-  const ratio = window.devicePixelRatio || 1;
-  if (view.width !== Math.round(box.width * ratio) || view.height !== Math.round(box.height * ratio)) {
-    view.width = Math.round(box.width * ratio); view.height = Math.round(box.height * ratio);
+  if (painting.asked) return;
+  painting.asked = true;
+  requestAnimationFrame(() => { painting.asked = false; paint(vctx); });
+}
+// The paper under the sprite, a quiet checker so that transparency reads as transparency:
+// one pattern, so it is one fill however many squares it has.
+const checkers = { square: 0, pattern: null };
+function checker(ctx, square) {
+  if (checkers.square !== square || !checkers.pattern) {
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = square * 2;
+    const t = tile.getContext("2d");
+    t.fillStyle = "#2b3058"; t.fillRect(0, 0, square * 2, square * 2);
+    t.fillStyle = "#333963"; t.fillRect(square, 0, square, square); t.fillRect(0, square, square, square);
+    checkers.pattern = ctx.createPattern(tile, "repeat");
+    checkers.square = square;
   }
-  vctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  vctx.clearRect(0, 0, box.width, box.height);
+  return checkers.pattern;
+}
+// The sprite pixels on the canvas, as a box, or null when none are.
+function visiblePart(L, spriteW, spriteH) {
+  const x0 = clamp(Math.floor(-L.ox / L.cell), 0, spriteW), x1 = clamp(Math.ceil((L.cw - L.ox) / L.cell), 0, spriteW);
+  const y0 = clamp(Math.floor(-L.oy / L.cell), 0, spriteH), y1 = clamp(Math.ceil((L.ch - L.oy) / L.cell), 0, spriteH);
+  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+}
+function paint(ctx) {
+  const L = stageLayout();
+  if (view.width !== L.cw || view.height !== L.ch) { view.width = L.cw; view.height = L.ch; }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, L.cw, L.ch);
+  $("zoom").textContent = zoomWords(cam.zoom);
+  showSelectionButtons();
   if (!doc.buf) return;
-  const z = cam.zoom, o = origin(), w = doc.w * z, h = doc.h * z;
-  vctx.imageSmoothingEnabled = false;
-  // the paper: a quiet checker so transparency reads as transparency
-  vctx.fillStyle = "#2b3058"; vctx.fillRect(o.x, o.y, w, h);
-  vctx.fillStyle = "#333963";
-  const tile = Math.max(4, z >= 8 ? z : 8);
-  vctx.save(); vctx.beginPath(); vctx.rect(o.x, o.y, w, h); vctx.clip();
-  for (let y = 0; y * tile < h; y++) for (let x = (y % 2); x * tile < w; x += 2) vctx.fillRect(o.x + x * tile, o.y + y * tile, tile, tile);
-  vctx.restore();
-  if (doc.under) { vctx.globalAlpha = 0.28; vctx.drawImage(doc.under, o.x, o.y, w, h); vctx.globalAlpha = 1; }
-  vctx.drawImage(doc.buf, o.x, o.y, w, h);
-  if (drag.on && drag.from && drag.to && SHAPES.includes(pen.tool)) {
-    vctx.fillStyle = pen.ink;
-    for (const [x, y] of shape(drag.from, drag.to)) if (x >= 0 && y >= 0 && x < doc.w && y < doc.h && allowed(x, y)) vctx.fillRect(o.x + x * z, o.y + y * z, z, z);
+  const { ox, oy, w, h, cell, ratio } = L, thick = Math.max(1, Math.floor(ratio));
+  ctx.imageSmoothingEnabled = false;
+  ctx.save();
+  ctx.translate(ox, oy);                       // the checker starts at the sprite's corner
+  ctx.fillStyle = checker(ctx, cam.zoom >= 8 ? cell : Math.max(1, Math.round(8 * ratio)));
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+  // Only the part of the sprite on the canvas is drawn, pixel for pixel. A picture of
+  // another size (a frame that could not be read after a resize) is drawn whole.
+  const part = shownIsCurrent() && cell >= 1 ? visiblePart(L, doc.w, doc.h) : null;
+  const blit = (picture) => {
+    if (part) ctx.drawImage(picture, part.x, part.y, part.w, part.h, ox + part.x * cell, oy + part.y * cell, part.w * cell, part.h * cell);
+    else ctx.drawImage(picture, ox, oy, w, h);
+  };
+  if (doc.under) { ctx.globalAlpha = 0.28; blit(doc.under); ctx.globalAlpha = 1; }
+  blit(doc.buf);
+  // A shape on its way is shown with the same pixels it will put down; one over the most a
+  // stroke can hold is shown as its outline, in red, and is not put down.
+  if (drag.on && drag.preview) {
+    const over = drag.preview.over;
+    ctx.fillStyle = over ? "#ff6b6bcc" : pen.ink;
+    ctx.beginPath();
+    for (const [x, y] of over ? drag.preview.centres : drag.preview) ctx.rect(ox + x * cell, oy + y * cell, cell, cell);
+    ctx.fill();
   }
-  let box2 = sel.rect;
+  let box2 = sel.rect, shift = null;
   if (drag.on && pen.tool === "select" && !sel.moving && drag.from && drag.to) box2 = boxOf(drag.from, drag.to);
   const outlining = drag.on && pen.tool === "lasso" && !sel.moving && drag.outline;
   if (outlining) box2 = null;
   if (sel.moving && sel.rect) {       // the area being carried, shown where it would land
-    const r = sel.rect, m = sel.moving;
-    vctx.globalAlpha = 0.85;
-    if (m.picture) vctx.drawImage(m.picture, o.x + (r.x + m.dx) * z, o.y + (r.y + m.dy) * z, r.w * z, r.h * z);
-    else vctx.drawImage(doc.buf, r.x, r.y, r.w, r.h, o.x + (r.x + m.dx) * z, o.y + (r.y + m.dy) * z, r.w * z, r.h * z);
-    vctx.globalAlpha = 1;
-    box2 = Object.assign({}, r, { x: r.x + m.dx, y: r.y + m.dy });
+    const r = sel.rect, m = sel.moving, x = ox + (r.x + m.dx) * cell, y = oy + (r.y + m.dy) * cell;
+    ctx.globalAlpha = 0.85;
+    if (m.picture) ctx.drawImage(m.picture, x, y, r.w * cell, r.h * cell);
+    else ctx.drawImage(doc.buf, r.x, r.y, r.w, r.h, x, y, r.w * cell, r.h * cell);
+    ctx.globalAlpha = 1;
+    shift = m;
   }
-  const tiled = tileLayer();
-  if (tiled && tiled.tileWidth * z >= 4 && tiled.tileHeight * z >= 4) {   // the tile grid
-    vctx.strokeStyle = "#ffb45499"; vctx.lineWidth = 1; vctx.beginPath();
-    for (let x = tiled.tileWidth; x < doc.w; x += tiled.tileWidth) { vctx.moveTo(o.x + x * z + 0.5, o.y); vctx.lineTo(o.x + x * z + 0.5, o.y + h); }
-    for (let y = tiled.tileHeight; y < doc.h; y += tiled.tileHeight) { vctx.moveTo(o.x, o.y + y * z + 0.5); vctx.lineTo(o.x + w, o.y + y * z + 0.5); }
-    vctx.stroke();
+  // The grids: only the lines on the canvas, each one device pixel wide (two on a screen
+  // at 200%), all of a grid in one fill.
+  const left = Math.max(0, ox), top = Math.max(0, oy), right = Math.min(L.cw, ox + w), bottom = Math.min(L.ch, oy + h);
+  const lines = (stepX, stepY, colour) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    for (const x of visibleLines(ox, cell, stepX, doc.w, L.cw)) ctx.rect(x, top, thick, bottom - top);
+    for (const y of visibleLines(oy, cell, stepY, doc.h, L.ch)) ctx.rect(left, y, right - left, thick);
+    ctx.fill();
+  };
+  if (right > left && bottom > top) {
+    const tiled = tileLayer();
+    if (tiled && tiled.tileWidth * cell >= 4 * ratio && tiled.tileHeight * cell >= 4 * ratio) lines(tiled.tileWidth, tiled.tileHeight, "#ffb45499");
+    if (cam.grid && cam.zoom >= 6) lines(1, 1, "#0c0f2255");
   }
-  if (cam.grid && z >= 6) {
-    vctx.strokeStyle = "#0c0f2255"; vctx.lineWidth = 1; vctx.beginPath();
-    for (let x = 1; x < doc.w; x++) { vctx.moveTo(o.x + x * z + 0.5, o.y); vctx.lineTo(o.x + x * z + 0.5, o.y + h); }
-    for (let y = 1; y < doc.h; y++) { vctx.moveTo(o.x, o.y + y * z + 0.5); vctx.lineTo(o.x + w, o.y + y * z + 0.5); }
-    vctx.stroke();
-  }
-  vctx.strokeStyle = "#a595ff66"; vctx.lineWidth = 1; vctx.strokeRect(o.x - 0.5, o.y - 0.5, w + 1, h + 1);
+  ctx.strokeStyle = "#a595ff66"; ctx.lineWidth = thick;
+  ctx.strokeRect(ox - thick / 2, oy - thick / 2, w + thick, h + thick);
   if (box2 || outlining) {
     // A box is outlined just inside its pixels; a free-form selection along the edges
     // between selected and unselected pixels; an outline being drawn through the centres
     // of the pixels the pointer passed, closed back to where it started.
-    const edge = new Path2D();
+    const edge = new Path2D(), half = thick / 2;
     if (outlining) {
-      drag.outline.forEach(([x, y], index) => edge[index ? "lineTo" : "moveTo"](o.x + (x + 0.5) * z, o.y + (y + 0.5) * z));
+      drag.outline.forEach(([x, y], index) => edge[index ? "lineTo" : "moveTo"](ox + (x + 0.5) * cell, oy + (y + 0.5) * cell));
       edge.closePath();
-    } else if (box2.mask) maskEdges(edge, box2, o, z);
-    else edge.rect(o.x + box2.x * z + 0.5, o.y + box2.y * z + 0.5, box2.w * z - 1, box2.h * z - 1);
-    vctx.setLineDash([4, 3]);
-    vctx.strokeStyle = "#0c0f22"; vctx.stroke(edge);
-    vctx.lineDashOffset = 3.5;
-    vctx.strokeStyle = "#ffb454"; vctx.stroke(edge);
-    vctx.setLineDash([]); vctx.lineDashOffset = 0;
-  }
-  $("zoom").textContent = z * 100 + "%";
-  showSelectionButtons();
-}
-// Every side of a selected pixel that faces an unselected one, as a line on the stage.
-function maskEdges(path, box, o, z) {
-  const on = (x, y) => y >= 0 && x >= 0 && y < box.h && x < box.w && box.mask[y][x];
-  const side = (x0, y0, x1, y1) => { path.moveTo(o.x + x0 * z + 0.5, o.y + y0 * z + 0.5); path.lineTo(o.x + x1 * z + 0.5, o.y + y1 * z + 0.5); };
-  for (let y = 0; y < box.h; y++) for (let x = 0; x < box.w; x++) {
-    if (!on(x, y)) continue;
-    const px = box.x + x, py = box.y + y;
-    if (!on(x, y - 1)) side(px, py, px + 1, py);
-    if (!on(x, y + 1)) side(px, py + 1, px + 1, py + 1);
-    if (!on(x - 1, y)) side(px, py, px, py + 1);
-    if (!on(x + 1, y)) side(px + 1, py, px + 1, py + 1);
+    } else {
+      const bx = box2.x + (shift ? shift.dx : 0), by = box2.y + (shift ? shift.dy : 0);
+      if (box2.mask) {
+        for (const [x0, y0, x1, y1] of cachedSides(box2.mask)) {
+          edge.moveTo(ox + (bx + x0) * cell + half, oy + (by + y0) * cell + half);
+          edge.lineTo(ox + (bx + x1) * cell + half, oy + (by + y1) * cell + half);
+        }
+      } else edge.rect(ox + bx * cell + half, oy + by * cell + half, box2.w * cell - thick, box2.h * cell - thick);
+    }
+    ctx.lineWidth = thick;
+    ctx.setLineDash([4 * thick, 3 * thick]);
+    ctx.strokeStyle = "#0c0f22"; ctx.stroke(edge);
+    ctx.lineDashOffset = 3.5 * thick;
+    ctx.strokeStyle = "#ffb454"; ctx.stroke(edge);
+    ctx.setLineDash([]); ctx.lineDashOffset = 0;
   }
 }
+// Every change of the view goes through here, so the sprite always stays in sight.
+function keepInView() {
+  const L = stageLayout(), p = clampPan(L.cw, L.ch, L.ratio, cam.zoom, cam.x, cam.y, doc.w, doc.h, 32);
+  cam.x = p.x; cam.y = p.y;
+}
+// `anchor` is a point on the canvas in device pixels whose sprite pixel stays where it is;
+// without one, the middle of the canvas.
 function setZoom(zoom, anchor) {
-  const before = cam.zoom;
-  cam.zoom = zoom;
-  if (anchor && doc.buf) {       // keep the pixel under the pointer where it is
-    const box = view.getBoundingClientRect();
-    const dx = anchor.x - box.width / 2 - cam.x, dy = anchor.y - box.height / 2 - cam.y;
-    cam.x -= dx * (zoom / before - 1); cam.y -= dy * (zoom / before - 1);
+  if (doc.buf && zoom !== cam.zoom) {
+    const L = stageLayout(), a = anchor || { x: L.cw / 2, y: L.ch / 2 };
+    const p = panForZoom(L.cw, L.ch, L.ratio, cam.zoom, zoom, cam.x, cam.y, doc.w, doc.h, a.x, a.y);
+    cam.x = p.x; cam.y = p.y;
   }
+  cam.zoom = zoom;
+  keepInView();
   draw();
 }
 function stepZoom(direction, anchor) {
-  const at = ZOOMS.indexOf(cam.zoom);
-  const next = ZOOMS[clamp((at < 0 ? ZOOMS.findIndex((zoom) => zoom >= cam.zoom) : at) + direction, 0, ZOOMS.length - 1)];
+  const next = nextZoom(ZOOMS, cam.zoom, direction, stageLayout().ratio);
   if (next !== cam.zoom) setZoom(next, anchor);
 }
 function fit() {
   if (!doc.buf) return;
-  const box = view.getBoundingClientRect();
-  const room = Math.min((box.width - 60) / doc.w, (box.height - 60) / doc.h);
-  cam.zoom = [...ZOOMS].reverse().find((zoom) => zoom <= room) || 1;
+  const L = stageLayout();
+  cam.zoom = fitZoom(L.cw, L.ch, L.ratio, doc.w, doc.h, ZOOMS);
   cam.x = 0; cam.y = 0;
   draw();
 }
@@ -538,9 +781,8 @@ async function showSheet() {
 
 // ---- hand editing ----------------------------------------------------------------------
 function spot(event) {
-  const box = view.getBoundingClientRect();
-  const o = origin();
-  return { x: Math.floor((event.clientX - box.left - o.x) / cam.zoom), y: Math.floor((event.clientY - box.top - o.y) / cam.zoom) };
+  const L = stageLayout(), at = deviceAt(event, L);
+  return pixelUnder(L, at.x, at.y);
 }
 function line(a, b) {
   const points = [];
@@ -585,20 +827,77 @@ function shape(a, b) {
   }
   return points;
 }
-// Whether a pixel is selected, or true when nothing is: a selection is a mask.
-function inSelection(x, y) {
-  const r = sel.rect;
+// Whether a pixel is selected in the selection `r`, or true with none: a selection is a mask.
+function selectedIn(r, x, y) {
   if (!r) return true;
   if (x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h) return false;
-  return !r.mask || r.mask[y - r.y][x - r.x];
+  return !r.mask || Boolean(r.mask[y - r.y][x - r.x]);
 }
-function allowed(x, y) {
-  if (!inSelection(x, y)) return false;
-  return !(pen.dither && pen.tool !== "eraser" && pen.tool !== "shade" && (x + y) % 2);
+function inSelection(x, y) { return selectedIn(sel.rect, x, y); }
+// The one place the pixels a tool puts down are worked out, for a dab, a line, a shape and
+// a fill alike. Each point is stamped with the brush (`size` pixels square, centred on it),
+// and again mirrored left to right when `mirror` is on; a pixel is kept only on the canvas
+// (`w` by `h`), inside the selection `sel`, and, with `dither` on, on the checker's even
+// squares. Each pixel comes once, in the order first reached. A shape shown while it is
+// dragged and the shape put down when it is let go come from the same call, so they are
+// the same pixels. Past `cap` pixels it stops early and marks the result `over`.
+function pixelSet(points, o) {
+  const size = Math.max(1, o.size || 1), half = Math.floor((size - 1) / 2), seen = new Set(), out = [];
+  for (const [cx, cy] of points) {
+    for (let dy = 0; dy < size; dy++) for (let dx = 0; dx < size; dx++) {
+      const px = cx - half + dx, y = cy - half + dy;
+      for (const x of o.mirror ? [px, o.w - 1 - px] : [px]) {
+        if (x < 0 || y < 0 || x >= o.w || y >= o.h || (o.dither && (x + y) % 2) || !selectedIn(o.sel, x, y)) continue;
+        const key = x + "," + y;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push([x, y]);
+        if (o.cap && out.length > o.cap) { out.over = true; return out; }
+      }
+    }
+  }
+  return out;
 }
-function pixelAt(x, y) {
-  const p = doc.buf.getContext("2d").getImageData(x, y, 1, 1).data;
-  return p[3] === 0 ? ERASE : hex(p[0], p[1], p[2], p[3]);
+// A pencil line drawn freehand doubles up at corners: wherever a point makes an L with the
+// two before it, the middle one is taken out. Worked out over the whole path, so it gives
+// the same line however the pointer's moves were split up.
+function perfectPath(points) {
+  const path = [];
+  for (const [x, y] of points) {
+    const last = path[path.length - 1];
+    if (last && last[0] === x && last[1] === y) continue;
+    path.push([x, y]);
+    if (path.length < 3) continue;
+    const [ax, ay] = path[path.length - 3], [bx, by] = path[path.length - 2];
+    if (Math.abs(x - ax) === 1 && Math.abs(y - ay) === 1 && (bx === ax || by === ay) && (bx === x || by === y)) path.splice(path.length - 2, 1);
+  }
+  return path;
+}
+// The pixels a fill covers: those joined to `start` side by side that have its colour in
+// `data` (RGBA, `w` by `h`) and are selected. The selection is a wall: the fill does not run
+// out through it and back in. Null past `cap` pixels, so nothing is filled: half a fill,
+// saved, is worse than none.
+function floodArea(start, data, w, h, sel, cap) {
+  if (start.x < 0 || start.y < 0 || start.x >= w || start.y >= h) return [];
+  const first = (start.y * w + start.x) * 4;
+  const want = [data[first], data[first + 1], data[first + 2], data[first + 3]];
+  const same = (i) => data[i] === want[0] && data[i + 1] === want[1] && data[i + 2] === want[2] && data[i + 3] === want[3];
+  const seen = new Uint8Array(w * h), stack = [[start.x, start.y]], area = [];
+  while (stack.length) {
+    const [x, y] = stack.pop();
+    if (x < 0 || y < 0 || x >= w || y >= h || seen[y * w + x] || !selectedIn(sel, x, y) || !same((y * w + x) * 4)) continue;
+    seen[y * w + x] = 1;
+    area.push([x, y]);
+    if (area.length > cap) return null;
+    stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+  }
+  return area;
+}
+// The brush as the pen stands now, for `pixelSet`. Dither leaves gaps in what is drawn, not
+// in what is erased or shaded.
+function brushOptions(tool) {
+  return { size: pen.size, mirror: pen.mirror, w: doc.w, h: doc.h, sel: sel.rect, cap: EDIT_CAP,
+           dither: pen.dither && tool !== "eraser" && tool !== "shade" };
 }
 // The next colour darker or lighter than `colour` among the colours the sprite already
 // uses and that sit near it in hue. It never invents a colour, so shading by hand keeps
@@ -626,112 +925,366 @@ function stepShade(colour, lighter) {
   }
   return best;
 }
-function plot(x, y, colour, force) {
-  if (x < 0 || y < 0 || x >= doc.w || y >= doc.h) return;
-  if (!force && !allowed(x, y)) return;
-  const key = x + "," + y;
-  if (drag.before && !drag.before.has(key)) drag.before.set(key, pixelAt(x, y));
-  const ctx = doc.buf.getContext("2d");
+// ---- the layer being drawn on ------------------------------------------------------------
+// The stage shows every layer together, and a stroke goes onto one of them. Shade, the
+// fill's region, the eraser and the picker's "this layer" mode need what that one layer
+// holds: shading a pixel another layer shows would work out the new colour from the wrong
+// layer and write it to this one. So the layer's own pixels are read through /api/pixels
+// (for sprites of up to 65,536 pixels) and kept here, under one rule:
+//
+//   `lay.data` is what a read made in the write line found, with every pixel write that
+//   has finished in the line since painted in, each in its own turn, by `settleWrite`.
+//   Any other job in the line drops it when its turn starts (`queued`), as does a write the
+//   server refused; so does a turn of Claude's, which does not go through the line.
+//
+// Everything that changes `lay.data` therefore runs in line order, inside the line, and a
+// read can only see the file as the line left it. What a tool works from (`layerFor`) is
+// `lay.data` with the writes still waiting in the line painted over it, in line order; a
+// write whose pixels are not worked out yet (a paste waits for its turn to read them), or
+// any other change waiting in the line, means the layer is not known and the tool waits.
+// The stroke under way is never painted into it, so taking a stroke or a corner back out
+// needs nothing put back.
+const LAYER_CAP = 65536;
+const lay = { target: null, w: 0, h: 0, data: null, token: 0, asking: "", problem: "" };
+function layerKey(t) { return JSON.stringify([t.file, t.frame, t.layer]); }
+// One pixel of an RGBA array (`w` wide) as the page writes colours: "#rrggbb" when opaque,
+// "#rrggbbaa" when not, ERASE when empty.
+function colourIn(data, w, x, y) {
+  const i = (y * w + x) * 4, a = data[i + 3];
+  return a ? hex(data[i], data[i + 1], data[i + 2], a) : ERASE;
+}
+function putColour(data, w, x, y, colour) {
+  const m = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(colour);
+  if (!m) return false;
+  const i = (y * w + x) * 4, n = parseInt(m[1], 16), a = m[2] === undefined ? 255 : parseInt(m[2], 16);
+  if (!a) { data[i] = data[i + 1] = data[i + 2] = data[i + 3] = 0; return true; }
+  data[i] = n >> 16; data[i + 1] = (n >> 8) & 255; data[i + 2] = n & 255; data[i + 3] = a;
+  return true;
+}
+// What /api/pixels sends (rows of "#RRGGBBAA") as one RGBA array, or null when it is not a
+// `w` by `h` grid of colours.
+function rowsToBytes(rows, w, h) {
+  if (!Array.isArray(rows) || rows.length !== h) return null;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const row = rows[y];
+    if (!Array.isArray(row) || row.length !== w) return null;
+    for (let x = 0; x < w; x++) if (!putColour(data, w, x, y, row[x])) return null;
+  }
+  return data;
+}
+function paintBytes(data, w, pixels) {
+  const h = data.length / 4 / w;
+  for (const [key, colour] of pixels) {
+    const [x, y] = key.split(",").map(Number);
+    if (x >= 0 && y >= 0 && x < w && y < h) putColour(data, w, x, y, colour);   // the file drops the rest
+  }
+}
+// Every job in the write line that has not finished, in line order. A job is
+// { kind: "read" | "keeps" | "write" | "other" }; a write also names its file, frame and
+// layer and carries its pixels (null until its turn works them out).
+const lineJobs = [];
+function otherWaiting() { return lineJobs.some((job) => job.kind === "other"); }
+// Called from inside the line: no read can be under way, so the next one queued is good.
+function dropLayer() { lay.data = null; }
+// Called from outside the line (a turn of Claude's starting): a read queued or under way
+// may see the file part way through the change, so none of them may keep what it read.
+function forgetLayer() { lay.data = null; lay.token += 1; lay.asking = ""; }
+// A pixel write has its answer: its pixels go into the layer, in the write's own turn.
+// Whether they are kept as sent is the write's own sprite's colour mode, taken when the
+// write was asked for, never the mode of whatever sprite is on the stage when it is
+// answered. Only on an RGB sprite is what the file keeps the colour sent (measured: alpha, erasing,
+// a Background layer and a locked one included). An indexed sprite keeps the nearest
+// palette colour and a grayscale one a grey, which the page does not work out, so there a
+// write drops the layer's pixels and they are read again when a tool needs them.
+function settleWrite(job, ok) {
+  const i = lineJobs.indexOf(job);
+  if (i >= 0) lineJobs.splice(i, 1);
+  if (!ok) { dropLayer(); return; }
+  const t = lay.target;
+  if (!lay.data || !t || job.file !== t.file || job.layer !== t.layer) return;
+  if (job.frame !== t.frame || !job.exact) { dropLayer(); return; }   // frames may share one cel
+  paintBytes(lay.data, lay.w, job.pixels);
+}
+function exactColours() { return doc.mode === "rgb"; }
+// The layer's pixels as they will be once the write line is through, for `where`, or null
+// when that is not known.
+function layerFor(where) {
+  if (!where || !lay.data || !lay.target || layerKey(lay.target) !== layerKey(where) || lay.w !== doc.w || lay.h !== doc.h) return null;
+  let data = lay.data;
+  for (const job of lineJobs) {
+    if (job.kind === "read" || job.kind === "keeps") continue;
+    if (job.kind !== "write") return null;
+    if (job.file !== where.file || job.layer !== where.layer) continue;
+    if (job.frame !== where.frame || !job.pixels || !job.exact) return null;
+    if (data === lay.data) data = data.slice();
+    paintBytes(data, lay.w, job.pixels);
+  }
+  return { data, w: lay.w, h: lay.h };
+}
+// Whether the stage's picture can stand in for the layer: one layer, shown at full strength.
+// Used only for sprites too large to read layer by layer. Measured in Aseprite, the picture
+// of a sprite's one layer is not the layer when the layer is hidden or under full opacity,
+// or when its cel's opacity is (which the sprite's description does not say); blend modes,
+// a Background layer and an indexed sprite's transparent index change nothing. So a sprite
+// small enough to read always has its layer read, whatever its layers are.
+function oneLayer() {
+  const l = doc.layers || [];
+  return l.length === 1 && !l[0].isGroup && l[0].isVisible !== false && !(l[0].opacity < 255);
+}
+function layerTooBig() { return doc.w * doc.h > LAYER_CAP; }
+const SHADE_REASON = "Shade works from the pixels of the layer it draws on, which the studio reads for sprites of up to 65,536 pixels. This sprite is larger and has more than one layer, so Shade is off for it.";
+function shadeOff() { return Boolean(doc.file) && layerTooBig() && !oneLayer(); }
+// Whether a read of `key` waits in the line behind everything that would drop what it reads.
+function readComing(key) {
+  for (let i = lineJobs.length - 1; i >= 0; i--) {
+    const job = lineJobs[i];
+    if (job.kind === "other") return false;
+    if (job.kind === "read" && job.key === key && job.token === lay.token) return true;
+  }
+  return false;
+}
+// Read the layer on the stage, unless it is held already (and nothing waiting would drop
+// it), a read of it is coming, or the stage's picture stands in for it (one layer: then
+// nothing is read at all). Each read carries a token, and only the newest one asked runs
+// and keeps what it read: one asked for before the person moved to another layer and back
+// is skipped, not run.
+function askLayer() {
+  const t = targetNow(), w = doc.w, h = doc.h, key = layerKey(t);
+  if (app.busy || doc.playing || !doc.file || !t.layer || !doc.buf || tileLayer() || w < 1 || h < 1 || w * h > LAYER_CAP) return;
+  const held = lay.data && lay.target && layerKey(lay.target) === key && lay.w === w && lay.h === h;
+  if ((held && !otherWaiting()) || readComing(key)) return;
+  const token = ++lay.token;
+  lay.asking = key; lay.problem = "";
+  queued(async () => {
+    if (token !== lay.token) return;           // a newer read was asked for
+    const query = new URLSearchParams({ file: t.file, frame: String(t.frame), layer: t.layer, x: "0", y: "0", w: String(w), h: String(h) });
+    const got = await call("/api/pixels?" + query);
+    if (token !== lay.token) return;
+    lay.asking = "";
+    const data = got.ok ? rowsToBytes(got.rows, w, h) : null;
+    if (!data) { lay.problem = got.ok ? "The layer's pixels did not come back as a grid." : got.error || "The layer could not be read."; return; }
+    Object.assign(lay, { target: t, w, h, data });
+  }, { kind: "read", key, token });
+}
+// After a frame is shown: the layer is read once the stage has stayed on it for a moment,
+// so stepping or scrubbing through frames, or playing them, reads nothing. A tool that
+// needs the layer sooner asks for it itself.
+const layerTimer = { id: 0 };
+function askLayerSoon() {
+  clearTimeout(layerTimer.id);
+  layerTimer.id = setTimeout(askLayer, 300);
+}
+// The stage's picture stands in for the layer of a sprite too large to read: on an indexed
+// or grayscale sprite only once it has been read from the file since the last stroke, since
+// until then it shows the colours asked for, not those the file keeps.
+function pictureExact(say) {
+  if (exactColours() || (!doc.painted && !lineJobs.some((job) => job.kind === "write"))) return true;
+  if (say) toast("The stage is being read again from the file, which keeps this sprite's own colours. Try again in a moment.");
+  if (!doc.painted || lineJobs.some((job) => job.kind === "write")) return false;
+  if ($("stagenote").hidden) showFrame(doc.frame);
+  return false;
+}
+// Before a tool that works from the layer: true when its pixels are known, or the stage's
+// picture stands in for them (one layer, or a sprite too large to read layer by layer,
+// with no other change waiting in the line); otherwise they are asked for and the person
+// is told to try again.
+function layerOrWait() {
+  if (layerFor(targetNow())) return true;
+  if (otherWaiting()) { toast("A change is still on its way to the file. Try again in a moment."); return false; }
+  if (layerTooBig()) return pictureExact(true);
+  askLayer();
+  if (lay.problem) toast("This layer's own pixels could not be read, so nothing was drawn. " + lay.problem, true);
+  else toast("Still reading this layer's pixels. Try again in a moment.");
+  return false;
+}
+// The layer's pixels for the stroke under way, worked out once (with the writes before it).
+function strokeLayer() {
+  if (!drag.layer) drag.layer = layerFor(drag.where);
+  return drag.layer;
+}
+
+// ---- strokes -----------------------------------------------------------------------------
+function setPixel(ctx, x, y, colour) {
   ctx.clearRect(x, y, 1, 1);
   if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
-  drag.stroke.set(x + "," + y, colour);
 }
-function unplot(x, y) {          // put one pixel of the stroke in progress back as it was
-  const key = x + "," + y, was = drag.before.get(key);
+// What the stage showed at a pixel when the stroke began, from one read of the whole
+// picture made the first time it is needed.
+function snapshot() {
+  if (!drag.snap) drag.snap = doc.buf.getContext("2d").getImageData(0, 0, doc.buf.width, doc.buf.height);
+  return drag.snap;
+}
+function shownAt(x, y) { const snap = snapshot(); return colourIn(snap.data, snap.width, x, y); }
+// One pixel of the stroke in progress, on the stage. The layer's pixels are left alone:
+// the stroke goes into them only when the server has it.
+function plot(x, y, colour) {
+  const key = x + "," + y;
+  if (!drag.before.has(key)) drag.before.set(key, shownAt(x, y));
+  setPixel(doc.buf.getContext("2d"), x, y, colour);
+  drag.stroke.set(key, colour);
+}
+function unplot(key) {          // put one pixel of the stroke in progress back as it was
+  const was = drag.before.get(key);
   if (was === undefined) return;
-  const ctx = doc.buf.getContext("2d");
-  ctx.clearRect(x, y, 1, 1);
-  if (was !== ERASE) { ctx.fillStyle = was; ctx.fillRect(x, y, 1, 1); }
+  const [x, y] = key.split(",").map(Number);
+  setPixel(doc.buf.getContext("2d"), x, y, was);
   drag.stroke.delete(key);
   drag.before.delete(key);
 }
-function dab(x, y, colour) {
-  const half = Math.floor((pen.size - 1) / 2);
-  for (let dy = 0; dy < pen.size; dy++) for (let dx = 0; dx < pen.size; dx++) {
-    const px = x - half + dx, py = y - half + dy;
-    for (const tx of pen.mirror ? [px, doc.w - 1 - px] : [px]) {
-      if (pen.tool !== "shade") { plot(tx, py, colour); continue; }
-      if (tx < 0 || py < 0 || tx >= doc.w || py >= doc.h || drag.stroke.has(tx + "," + py)) continue;
-      const now = pixelAt(tx, py);
-      const next = now === ERASE || now.length !== 7 ? null : stepShade(now, drag.lighter);
-      if (next) plot(tx, py, next);
+// The colour a freehand tool gives a pixel, or null to leave it. The eraser leaves what the
+// layer has nothing at (another layer's pixel shown there is not this layer's to erase), and
+// shade steps the layer's own colour. A pixel the stroke has already is never asked about
+// again, so what the layer held before the stroke is what counts. On a sprite with more than
+// one layer and too large to read them, the eraser marks every pixel it crosses, and
+// `eraseUnseen` keeps only those the layer has, from a read made just before the write.
+function strokeColour(tool, x, y) {
+  const L = strokeLayer();
+  if (tool === "eraser") {
+    const now = L ? colourIn(L.data, L.w, x, y) : oneLayer() ? shownAt(x, y) : null;
+    return now === ERASE ? null : ERASE;
+  }
+  if (tool !== "shade") return pen.ink;
+  const now = L ? colourIn(L.data, L.w, x, y) : shownAt(x, y);
+  return now === ERASE || now.length !== 7 ? null : stepShade(now, drag.lighter);
+}
+// The freehand tools: the new points of the path, as pixels, brought onto the stage. A
+// pixel-perfect pencil may take a corner back out, so its whole path is worked out again
+// (it is one pixel wide); any other brush only adds pixels. A stroke stops growing at the
+// most one write can carry, and says so.
+function extendStroke(points) {
+  const tool = pen.tool, single = pen.perfect && tool === "pencil" && pen.size === 1 && !pen.mirror && !pen.dither;
+  for (const p of points) {
+    const last = drag.path[drag.path.length - 1];
+    if (!last || last[0] !== p[0] || last[1] !== p[1]) drag.path.push(p);
+  }
+  const want = pixelSet(single ? perfectPath(drag.path) : points, Object.assign(brushOptions(tool), { cap: 0 }));
+  if (single) {
+    const keep = new Set(want.map(([x, y]) => x + "," + y));
+    for (const key of [...drag.stroke.keys()]) if (!keep.has(key)) unplot(key);
+  }
+  for (const [x, y] of want) {
+    if (drag.stroke.has(x + "," + y)) continue;
+    if (drag.stroke.size >= EDIT_CAP) {
+      if (!drag.full) toast("A stroke can change up to 20,000 pixels, and this one has; the rest of it is not drawn. Let go to save it.", true);
+      drag.full = true;
+      break;
     }
+    const colour = strokeColour(tool, x, y);
+    if (colour) plot(x, y, colour);
   }
 }
-// A pencil line drawn freehand doubles up at corners. When the newest point makes an L
-// with the two before it, the middle one is taken out again.
-function trace(x, y, colour) {
-  // Off with dither: at a corner the dithered pixel is the one this would take out.
-  const single = pen.perfect && pen.tool === "pencil" && pen.size === 1 && !pen.mirror && !pen.dither;
-  dab(x, y, colour);
-  if (!single) return;
-  const path = drag.path;
-  if (path.length && path[path.length - 1][0] === x && path[path.length - 1][1] === y) return;
-  path.push([x, y]);
-  if (path.length < 3) return;
-  const [ax, ay] = path[path.length - 3], [bx, by] = path[path.length - 2];
-  if (Math.abs(x - ax) === 1 && Math.abs(y - ay) === 1 && (bx === ax || by === ay) && (bx === x || by === y)) {
-    unplot(bx, by);
-    path.splice(path.length - 2, 1);
-  }
+// A shape being dragged: its pixels, worked out as they will be put down.
+function shapePreview() {
+  const centres = shape(drag.from, drag.to), set = pixelSet(centres, brushOptions(pen.tool));
+  if (set.over) set.centres = centres;
+  drag.preview = set;
 }
-function flood(start, colour) {
-  if (start.x < 0 || start.y < 0 || start.x >= doc.w || start.y >= doc.h) return;
-  const data = doc.buf.getContext("2d").getImageData(0, 0, doc.w, doc.h).data;
-  const at = (x, y) => (y * doc.w + x) * 4;
-  const first = at(start.x, start.y);
-  const want = [data[first], data[first + 1], data[first + 2], data[first + 3]];
-  const same = (i) => data[i] === want[0] && data[i + 1] === want[1] && data[i + 2] === want[2] && data[i + 3] === want[3];
-  // The selection is a wall: the fill does not run out through it and back in.
-  const seen = new Uint8Array(doc.w * doc.h);
-  const stack = [[start.x, start.y]], area = [];
-  while (stack.length) {
-    const [x, y] = stack.pop();
-    if (x < 0 || y < 0 || x >= doc.w || y >= doc.h || !inSelection(x, y) || seen[y * doc.w + x] || !same(at(x, y))) continue;
-    seen[y * doc.w + x] = 1;
-    area.push([x, y]);
-    // Half a fill, saved, is worse than none: refuse the whole thing.
-    if (area.length > EDIT_CAP) { toast("That area is over 20,000 pixels, which is the most one fill can cover. Select part of it and fill that.", true); return; }
-    stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
-  }
-  for (const [x, y] of area) plot(x, y, colour);
+function fillAt(point) {
+  const L = strokeLayer();
+  const data = L ? L.data : snapshot().data;
+  const area = floodArea(point, data, doc.w, doc.h, sel.rect, EDIT_CAP);
+  if (area === null) { toast("That area is over 20,000 pixels, which is the most one fill can cover. Select part of it and fill that.", true); return; }
+  for (const [x, y] of pixelSet(area, { size: 1, mirror: false, w: doc.w, h: doc.h, sel: null, dither: pen.dither })) plot(x, y, pen.ink);
+}
+// How many pixels the stroke or shape under way changes, in the status bar.
+function showCount() {
+  const note = $("count");
+  const set = drag.on && !drag.pan && !drag.tiles ? (drag.preview || drag.stroke) : null;
+  const over = Boolean(set && (set.over || drag.full));
+  const size = set ? (set.over ? EDIT_CAP + 1 : set.length !== undefined ? set.length : set.size) : 0;
+  note.hidden = !set || (!size && !over);
+  note.textContent = over ? "Over 20,000 px, too many for one stroke" : size.toLocaleString("en-US") + " px";
+  note.classList.toggle("bad", over);
 }
 function pick(point) {
   if (point.x < 0 || point.y < 0 || point.x >= doc.w || point.y >= doc.h) return;
-  const p = doc.buf.getContext("2d").getImageData(point.x, point.y, 1, 1).data;
-  if (p[3] === 0) { toast("That pixel is empty."); return; }
-  setInk(hex(p[0], p[1], p[2], 255));
+  let colour;
+  if (pen.pickLayer) {
+    const L = layerFor(targetNow());
+    if (!L) {
+      if (tileLayer()) toast("This is a tilemap layer; Alt or the picker takes a cell's tile on it.");
+      else if (layerTooBig()) toast("This sprite is over 65,536 pixels, so its layers are not read one by one, and the picker takes colours from the picture as shown. Turn off This layer to pick that way.");
+      else { askLayer(); toast(lay.problem ? "This layer's own pixels could not be read. " + lay.problem : "Still reading this layer's pixels. Try again in a moment.", Boolean(lay.problem)); }
+      return;
+    }
+    colour = colourIn(L.data, L.w, point.x, point.y);
+    if (colour === ERASE) { toast("This layer has nothing at that pixel."); return; }
+  } else {
+    if (!pictureExact(true)) return;
+    const p = doc.buf.getContext("2d").getImageData(point.x, point.y, 1, 1).data;
+    if (p[3] === 0) { toast("That pixel is empty."); return; }
+    colour = hex(p[0], p[1], p[2], 255);
+  }
+  setInk(colour.slice(0, 7));
 }
 const EDIT_CAP = 20000;
 const SELECTION_CAP = 65536;      // the most /api/pixels reads back; a selection is never larger
 let saving = Promise.resolve();
 let waiting = 0;
 // Every write goes through this one line, in order, so the server never has two at once
-// and a failure in one does not stop the ones behind it.
-function queued(work) {
-  const run = saving.then(work, work);
+// and a failure in one does not stop the ones behind it. `job` says what the work is (see
+// `lineJobs`); left out, it is a change the page cannot follow pixel by pixel ("other"),
+// which drops the layer's pixels and makes the stage's picture out of date as its turn
+// starts, before its call is sent, so nothing can work from them in the meantime.
+function queued(work, job) {
+  job = job || { kind: "other" };
+  lineJobs.push(job);
+  const start = async () => {
+    if (job.kind === "other") { dropLayer(); doc.version += 1; dropCache(); }
+    try { return await work(); }
+    finally { const i = lineJobs.indexOf(job); if (i >= 0) lineJobs.splice(i, 1); }
+  };
+  const run = saving.then(start, start);
   saving = run.catch(() => {});
   return run;
 }
-function targetNow() { return { file: doc.file, frame: doc.frame, layer: doc.layer }; }
+// A job that reads, or changes nothing in any sprite.
+function keeps() { return { kind: "keeps" }; }
+// Where a change goes, fixed when it is asked for: it is worked out and answered later, when
+// another sprite may be on the stage. `exact` is whether that sprite keeps colours as sent.
+function targetNow() { return { file: doc.file, frame: doc.frame, layer: doc.layer, exact: exactColours() }; }
 function onStage(target) { return target.file === doc.file && target.frame === doc.frame && target.layer === doc.layer; }
+function writeJob(where, pixels) {
+  return { kind: "write", file: where.file, frame: where.frame, layer: where.layer, exact: where.exact === true, pixels };
+}
 function commit(stroke, target) {
   if (!stroke || !stroke.size) return;
-  const where = target || targetNow();
+  const where = target || targetNow(), job = writeJob(where, stroke);
+  doc.painted = true;
   waiting += 1;
-  queued(() => store(stroke, where));
+  showSaving();
+  queued(() => store(stroke, where, null, job), job);
+}
+// Writes waiting in the line show as "Saving" by the zoom; a write the server refused shows
+// as "Not saved" until the frame is next read from the file, which shows what it holds.
+function showSaving() {
+  const note = $("saving");
+  note.hidden = !waiting && !app.unsaved;
+  note.textContent = waiting ? "Saving" : app.unsaved ? "Not saved" : "";
+  note.classList.toggle("bad", !waiting && app.unsaved);
+  note.title = waiting ? "Changes on their way to the file: " + waiting
+    : app.unsaved ? "A change was refused and is not in the file. The stage shows what the file holds once the frame is read again." : "";
 }
 // The write itself, made from inside the write line; whoever queued it counted it in
 // `waiting`. `saved` runs only once the server has taken the write, so page state that
 // rests on it (where the selection is) never gets ahead of the file.
-async function store(stroke, where, saved) {
+async function store(stroke, where, saved, job) {
   const pixels = [...stroke.entries()].map(([key, colour]) => { const [x, y] = key.split(",").map(Number); return { x, y, color: colour }; });
-  const done = await call("/api/edit", Object.assign({ pixels }, where));
+  const done = await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
   waiting -= 1;
-  doc.version += 1; doc.cache.clear();
-  if (!done.ok) toast("That stroke was not saved. " + done.error, true);
+  settleWrite(job, done.ok);
+  // The stage has the stroke painted on it already, so its picture stays current when the
+  // server takes the stroke; refused, the stage shows pixels the file does not have.
+  // Carried only when the write cannot have changed what the stage shows otherwise: it was
+  // painted there, or went to another sprite. Another frame of this sprite may share a cel.
+  const current = done.ok && shownIsCurrent() && (where.file !== doc.file || where.frame === doc.frame);
+  doc.version += 1; dropCache();
+  if (current && doc.shown) doc.shown.version = doc.version;
+  if (!done.ok) { app.unsaved = true; toast("That stroke was not saved. " + done.error, true); }
   // A stroke is a new change, so whatever was undone before it can no longer be redone.
   else { $("undo").disabled = false; $("redo").disabled = true; if (saved) saved(); }
+  showSaving();
   if (where.file !== doc.file) return;
   for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
   // The stage shows every layer together, and the stroke went onto one of them, so
@@ -743,11 +1296,25 @@ function canEdit() {
   if (doc.playing) { toast("Pause the animation to draw."); return false; }
   if (cam.sheet) { toast("Close Check views to draw."); return false; }
   if (!doc.layer) { toast("This sprite has no layer to draw on.", true); return false; }
+  if (!shownIsCurrent()) {
+    const s = doc.shown, older = s && s.file === doc.file && s.frame === doc.frame && s.version !== doc.version;
+    if (older && !otherWaiting() && $("stagenote").hidden) { showFrame(doc.frame); toast("The file changed, so the frame is being read again. Draw in a moment."); }
+    else toast("This frame could not be read, so the stage shows an older picture. Press Retry on the stage, then draw.", true);
+    return false;
+  }
   return true;
+}
+function clearDrag() {
+  Object.assign(drag, { stroke: null, before: null, path: null, outline: null, from: null, to: null,
+                        preview: null, snap: null, full: false, selWas: null, where: null, layer: null });
 }
 view.addEventListener("pointerdown", (event) => {
   if (!doc.buf) return;
+  // One gesture at a time: a second finger, a pen while the mouse is down or another
+  // button pressed mid-stroke is ignored, and the stroke under way carries on.
+  if (drag.on) { event.preventDefault(); return; }
   view.setPointerCapture(event.pointerId);
+  drag.id = event.pointerId;
   drag.px = event.clientX; drag.py = event.clientY;
   const panning = event.button === 1 || pen.tool === "hand" || keys.space;
   if (panning) { drag.on = true; drag.pan = true; view.style.cursor = "grabbing"; return; }
@@ -757,31 +1324,49 @@ view.addEventListener("pointerdown", (event) => {
   const point = spot(event);
   if (pen.tool === "picker" || event.altKey) { pick(point); return; }
   if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
+  if (pen.tool === "shade" && shadeOff()) { toast(SHADE_REASON, true); return; }
+  if ((pen.tool === "shade" || pen.tool === "fill" || pen.tool === "eraser") && !layerOrWait()) return;
+  if (pen.tool === "shade" && doc.usedFor !== doc.file + "|" + doc.frame + "|" + doc.version) showSwatches();
+  clearDrag();
   drag.on = true; drag.pan = false; drag.stroke = new Map(); drag.before = new Map(); drag.path = [];
-  drag.from = point; drag.to = point; drag.lighter = event.shiftKey;
+  drag.where = targetNow(); drag.from = point; drag.to = point; drag.lighter = event.shiftKey;
   if (SELECTING.includes(pen.tool)) {
     const r = sel.rect;
+    drag.selWas = r;
     sel.moving = r && inSelection(point.x, point.y) ? { dx: 0, dy: 0, picture: r.mask ? liftedPicture(r) : null } : null;
     if (!sel.moving) sel.rect = null;
     drag.outline = pen.tool === "lasso" && !sel.moving ? [[point.x, point.y]] : null;
     draw();
     return;
   }
-  const colour = pen.tool === "eraser" ? ERASE : pen.ink;
-  if (pen.tool === "fill") flood(point, colour);
-  else if (FREEHAND.includes(pen.tool)) trace(point.x, point.y, colour);
+  if (pen.tool === "fill") fillAt(point);
+  else if (FREEHAND.includes(pen.tool)) extendStroke([[point.x, point.y]]);
+  else if (SHAPES.includes(pen.tool)) shapePreview();
+  showCount();
   draw();
 });
-view.addEventListener("pointermove", (event) => {
-  const point = spot(event);
+// What is under the pointer, in the status bar.
+function readout(point) {
   if (doc.buf && point.x >= 0 && point.y >= 0 && point.x < doc.w && point.y < doc.h) {
     $("where").textContent = "x " + point.x + ", y " + point.y;
     const p = doc.buf.getContext("2d").getImageData(point.x, point.y, 1, 1).data;
     $("under").textContent = p[3] ? hex(p[0], p[1], p[2], p[3]) : "empty";
     $("chip").style.backgroundColor = p[3] ? hex(p[0], p[1], p[2], 255) : "transparent";
   } else $("where").textContent = "x -, y -";
+}
+view.addEventListener("pointermove", (event) => {
+  if (drag.on && event.pointerId !== drag.id) return;      // only the pointer that began it
+  const L = stageLayout(), at = deviceAt(event, L), point = pixelUnder(L, at.x, at.y);
+  hover.at = at;
+  readout(point);
   if (!drag.on) return;
-  if (drag.pan) { cam.x += event.clientX - drag.px; cam.y += event.clientY - drag.py; drag.px = event.clientX; drag.py = event.clientY; draw(); return; }
+  if (drag.pan) {
+    cam.x += event.clientX - drag.px; cam.y += event.clientY - drag.py;
+    drag.px = event.clientX; drag.py = event.clientY;
+    keepInView();
+    draw();
+    return;
+  }
   drag.lighter = event.shiftKey;
   if (drag.tiles) {
     for (const [x, y] of line(drag.to, point).slice(1)) addTileCell({ x, y });
@@ -793,17 +1378,19 @@ view.addEventListener("pointermove", (event) => {
   else if (drag.outline) {
     const last = drag.outline[drag.outline.length - 1];
     if (last[0] !== point.x || last[1] !== point.y) drag.outline.push([point.x, point.y]);
-  } else if (FREEHAND.includes(pen.tool)) {
-    const colour = pen.tool === "eraser" ? ERASE : pen.ink;
-    for (const [x, y] of line(drag.to, point).slice(1)) trace(x, y, colour);
-  }
+  } else if (FREEHAND.includes(pen.tool)) extendStroke(line(drag.to, point).slice(1));
   drag.to = point;
+  if (SHAPES.includes(pen.tool)) shapePreview();
+  showCount();
   draw();
 });
-function endStroke() {
+view.addEventListener("pointerleave", () => { hover.at = null; });
+function endStroke(event) {
   if (!drag.on) return;
-  drag.on = false;
+  if (event && event.pointerId !== undefined && drag.id !== null && event.pointerId !== drag.id) return;
+  drag.on = false; drag.id = null;
   view.style.cursor = "";
+  showCount();
   if (drag.pan) { drag.pan = false; return; }
   if (drag.tiles) {
     const stamp = drag.tiles;
@@ -813,7 +1400,7 @@ function endStroke() {
   }
   if (SELECTING.includes(pen.tool)) {
     const from = drag.from, to = drag.to, moving = sel.moving, outline = drag.outline;
-    drag.stroke = null; drag.before = null; drag.from = null; drag.to = null; drag.outline = null; sel.moving = null;
+    clearDrag(); sel.moving = null;
     if (moving) { if (moving.dx || moving.dy) moveSelection(moving.dx, moving.dy); else draw(); return; }
     if (outline) sel.rect = outlineSelection(outline);
     else {
@@ -823,21 +1410,83 @@ function endStroke() {
     draw();
     return;
   }
-  if (SHAPES.includes(pen.tool)) for (const [x, y] of shape(drag.from, drag.to)) dab(x, y, pen.ink);
-  const stroke = drag.stroke;
-  drag.stroke = null; drag.before = null; drag.from = null; drag.to = null;
+  // A shape is put down as it was shown, or not at all.
+  const shown = SHAPES.includes(pen.tool) ? drag.preview : null;
+  if (shown && shown.over) toast("That shape would change more than 20,000 pixels, the most one stroke can. Draw it smaller, or in parts.", true);
+  else if (shown) for (const [x, y] of shown) plot(x, y, pen.ink);
+  const stroke = drag.stroke, where = drag.where, blind = pen.tool === "eraser" && !drag.layer && !oneLayer();
+  clearDrag();
   draw();
-  commit(stroke);
+  if (blind) eraseUnseen(stroke, where);
+  else commit(stroke, where);
 }
-// The pointer is captured on pointerdown, so a release outside the canvas still ends here.
+// An eraser stroke on a layer that was not read (a sprite with several layers, too large to
+// read them): just before it is written, the box it covers is read from the layer, and only
+// pixels the layer has are erased. A stroke over nothing of the layer's sends nothing and
+// makes no undo step (Aseprite saves the file again for a write that changes no pixel, and
+// the studio would keep that as a step). A box over 65,536 pixels is erased as drawn.
+function eraseUnseen(stroke, where) {
+  if (!stroke || !stroke.size) return;
+  lineWrite(where, async () => {
+    const box = boxAround(stroke);
+    if (box.w * box.h > LAYER_CAP) return { pixels: stroke };
+    const query = new URLSearchParams({ file: where.file, frame: String(where.frame), layer: where.layer, x: String(box.x), y: String(box.y), w: String(box.w), h: String(box.h) });
+    const got = await call("/api/pixels?" + query);
+    const rows = got.ok ? got.rows : null;
+    if (!Array.isArray(rows) || rows.length !== box.h) return { pixels: stroke };
+    const there = new Map();
+    for (const key of stroke.keys()) {
+      const [x, y] = key.split(",").map(Number), row = rows[y - box.y], colour = Array.isArray(row) ? row[x - box.x] : null;
+      if (typeof colour !== "string" || !(colour.length === 9 && /00$/.test(colour))) there.set(key, ERASE);
+    }
+    // Nothing to erase: the stage showed other layers' pixels erased, so it is read again.
+    return { pixels: there, saved: there.size ? null : () => { if (onStage(where)) showFrame(doc.frame); } };
+  });
+}
+function boxAround(pixels) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const key of pixels.keys()) {
+    const [x, y] = key.split(",").map(Number);
+    x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+  }
+  return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+// Escape: the gesture under way is taken back, and nothing is sent.
+function cancelStroke() {
+  if (!drag.on) return false;
+  const id = drag.id;
+  drag.on = false; drag.id = null;
+  view.style.cursor = "";
+  if (drag.pan) drag.pan = false;
+  else if (drag.tiles) { drag.tiles = null; showFrame(doc.frame); }    // the cells shown are read back
+  else if (SELECTING.includes(pen.tool)) { sel.moving = null; sel.rect = drag.selWas; }
+  else if (drag.before) for (const key of [...drag.before.keys()]) unplot(key);
+  clearDrag();
+  try { view.releasePointerCapture(id); } catch (problem) { /* already let go */ }
+  showCount();
+  draw();
+  return true;
+}
+// The pointer is captured on pointerdown, so a release outside the canvas still ends here,
+// and a capture lost some other way (the window losing focus, a touch taken over by the
+// system) ends the stroke as a release would, so it is never left stuck on.
 view.addEventListener("pointerup", endStroke);
 view.addEventListener("pointercancel", endStroke);
+view.addEventListener("lostpointercapture", (event) => { if (drag.on && event.pointerId === drag.id) endStroke(event); });
+const wheel = { total: 0, at: 0 };
 view.addEventListener("wheel", (event) => {
   event.preventDefault();
-  const box = view.getBoundingClientRect();
-  stepZoom(event.deltaY < 0 ? 1 : -1, { x: event.clientX - box.left, y: event.clientY - box.top });
+  // A pause between turns starts the total again, so a notch is never half used up.
+  if (event.timeStamp - wheel.at > 400) wheel.total = 0;
+  wheel.at = event.timeStamp;
+  const moved = wheelStep(wheel.total, event.deltaY, event.deltaMode, event.ctrlKey, view.clientHeight);
+  wheel.total = moved.total;
+  if (moved.step) stepZoom(moved.step, deviceAt(event, stageLayout()));
 }, { passive: false });
 new ResizeObserver(draw).observe($("stage"));
+// The right button erases a cell on a tilemap layer, and on any layer the browser's menu
+// would only get in the way of drawing.
+view.addEventListener("contextmenu", (event) => event.preventDefault());
 
 // ---- the selection ---------------------------------------------------------------------
 // What is selected is the active layer's own pixels inside the box, read from the file,
@@ -871,25 +1520,28 @@ function changedSelection(from, to) {
 // the page shows changes until the server has said yes, except the pixels painted on the
 // stage, which a refused write reads back from the file.
 function lineWrite(target, plan) {
+  const job = writeJob(target, null);
   waiting += 1;
+  showSaving();
   return queued(async () => {
     let todo = null;
-    try { todo = await plan(); } finally { if (!todo || !todo.pixels.size || todo.pixels.size > EDIT_CAP) waiting -= 1; }
+    try { todo = await plan(); } finally { if (!todo || !todo.pixels.size || todo.pixels.size > EDIT_CAP) { waiting -= 1; showSaving(); } }
     if (!todo) { draw(); return; }
     const pixels = todo.pixels;
     if (!pixels.size) { if (todo.saved) todo.saved(); draw(); return; }
     if (pixels.size > EDIT_CAP) { toast("That is " + pixels.size + " pixels at once, and the most is 20,000. Use a smaller selection.", true); draw(); return; }
+    job.pixels = pixels;
     if (onStage(target) && doc.buf) {
+      doc.painted = true;
       const ctx = doc.buf.getContext("2d");
       for (const [key, colour] of pixels) {
         const [x, y] = key.split(",").map(Number);
-        ctx.clearRect(x, y, 1, 1);
-        if (colour !== ERASE) { ctx.fillStyle = colour; ctx.fillRect(x, y, 1, 1); }
+        setPixel(ctx, x, y, colour);
       }
     }
     draw();
-    await store(pixels, target, todo.saved);
-  });
+    await store(pixels, target, todo.saved, job);
+  }, job);
 }
 function placed(rows, x0, y0, into) {
   rows.forEach((row, dy) => row.forEach((colour, dx) => {
@@ -1218,7 +1870,7 @@ function copySelection() {
     if (!r) return;
     const rows = await readSelected(target, r);
     if (rows) { sel.clip = { rows: masked(rows, r.mask), mask: r.mask || null, x: r.x, y: r.y }; toast("Copied"); }
-  });
+  }, keeps());
 }
 // A paste goes where the selection it was asked on is when its turn comes (or, asked with
 // none, where the copy came from), and the pasted pixels become the selection once the
@@ -1313,6 +1965,7 @@ async function tileStrip(layer) {
   if (!reply.ok) { toast((await reply.json().catch(() => ({}))).error || "The tiles could not be read.", true); return null; }
   const bitmap = await createImageBitmap(await reply.blob());
   if (key !== doc.file + "|" + layer.name + "|" + doc.version) return bitmap;
+  if (tiles.strip && tiles.strip !== bitmap && typeof tiles.strip.close === "function") tiles.strip.close();
   tiles.strip = bitmap; tiles.stripKey = key;
   return bitmap;
 }
@@ -1328,7 +1981,9 @@ async function showTiles() {
   $("tileturn").title = layer.tileWidth === layer.tileHeight ? "Turn the tile being placed a quarter clockwise" : "Only a square tile can be turned";
   const bitmap = await tileStrip(layer);
   const now = tileLayer();
-  if (!now || now.name !== layer.name) return;      // another layer was chosen meanwhile
+  // A strip read for a picture that has moved on since is used once and let go.
+  const spare = bitmap && bitmap !== tiles.strip && typeof bitmap.close === "function";
+  if (!now || now.name !== layer.name) { if (spare) bitmap.close(); return; }      // another layer was chosen meanwhile
   const canvas = $("tilestrip"), at = stripLayout(layer.tileCount, layer.tileWidth, layer.tileHeight);
   canvas.width = at.width; canvas.height = at.height;
   const ctx = canvas.getContext("2d");
@@ -1345,6 +2000,7 @@ async function showTiles() {
     ctx.fillStyle = i === tiles.pick ? "#ffb454" : "#c8c3e8";
     ctx.fillText(String(i), x, y + th + 12);
   }
+  if (spare) bitmap.close();
 }
 function pickStripTile(index) {
   const layer = tileLayer();
@@ -1353,14 +2009,17 @@ function pickStripTile(index) {
   showTiles();
 }
 // The pixel tools are switched off on a tilemap layer, each saying why.
+// So is Shade on a sprite too large to read layer by layer that has more than one layer.
 function showTileMode(layer) {
+  const noShade = !layer && shadeOff();
   for (const button of document.querySelectorAll(".tool[data-tool]")) {
     if (button.dataset.title === undefined) button.dataset.title = button.title;
-    const off = Boolean(layer) && !TILE_TOOLS.includes(button.dataset.tool);
-    button.disabled = off;
-    button.title = off ? TILE_REASON : button.dataset.title;
+    const pixelTool = Boolean(layer) && !TILE_TOOLS.includes(button.dataset.tool), shade = noShade && button.dataset.tool === "shade";
+    button.disabled = pixelTool || shade;
+    button.title = pixelTool ? TILE_REASON : shade ? SHADE_REASON : button.dataset.title;
   }
   if (layer && !TILE_TOOLS.includes(pen.tool)) setTool("pencil");
+  else if (noShade && pen.tool === "shade") setTool("pencil");
   else setTool(pen.tool);
 }
 // Paint a cell into the stage's picture as Aseprite will show it, so a drag is seen
@@ -1402,24 +2061,30 @@ function tileDown(event, layer) {
 function sendTiles(t) {
   if (!t.cells.size) { draw(); return; }
   const where = t.target, body = { file: where.file, frame: where.frame, layer: t.layer.name, cells: tileCells(t.cells, t.index, t.flips) };
+  const job = writeJob({ file: where.file, frame: where.frame, layer: t.layer.name }, new Map());
   waiting += 1;
+  showSaving();
   queued(async () => {
     const done = await call("/api/tiles", body);
     waiting -= 1;
+    settleWrite(job, done.ok);        // a tilemap layer: no pixel layer's pixels change
     const had = tiles.stripKey === where.file + "|" + t.layer.name + "|" + doc.version;
-    doc.version += 1; doc.cache.clear();
+    const current = done.ok && shownIsCurrent() && (where.file !== doc.file || where.frame === doc.frame);
+    doc.version += 1; dropCache();
+    if (current && doc.shown) doc.shown.version = doc.version;
     // Placing tiles changes none of them, so the strip shown is still the tileset.
     if (had) tiles.stripKey = where.file + "|" + t.layer.name + "|" + doc.version;
-    if (!done.ok) toast("Those tiles were not placed. " + done.error, true);
+    if (!done.ok) { app.unsaved = true; toast("Those tiles were not placed. " + done.error, true); }
     else {
       $("undo").disabled = false; $("redo").disabled = true;
       const said = parsed(done.text);
       if (said && said.skipped) toast(said.skipped + (said.skipped === 1 ? " cell was" : " cells were") + " outside the tilemap and left as they were.", true);
     }
+    showSaving();
     if (where.file !== doc.file) return;
     for (const cell of $("frames").children) if (Number(cell.dataset.frame) === where.frame) cell.firstElementChild.src = previewUrl(where.file, where.frame);
     if (waiting === 0 && where.frame === doc.frame) await showFrame(doc.frame);
-  });
+  }, job);
 }
 async function pickTile(point, layer) {
   const cell = cellAt(point, layer, doc.w, doc.h);
@@ -1469,12 +2134,13 @@ const TOOL_NAMES = { pencil: "Pencil", eraser: "Eraser", fill: "Fill", line: "Li
                      shade: "Shade (Shift for lighter)", select: "Select", lasso: "Lasso select", picker: "Colour picker", hand: "Move the view" };
 function setTool(tool) {
   if (tileLayer() && !TILE_TOOLS.includes(tool)) { toast(TILE_REASON); return; }
+  if (tool === "shade" && shadeOff()) { toast(SHADE_REASON); return; }
   pen.tool = tool;
   for (const button of document.querySelectorAll(".tool[data-tool]")) {
     button.classList.toggle("on", button.dataset.tool === tool);
     button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
   }
-  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect]]) {
+  for (const [id, on] of [["mirror", pen.mirror], ["solid", pen.solid], ["dither", pen.dither], ["perfect", pen.perfect], ["picklayer", pen.pickLayer]]) {
     $(id).classList.toggle("on", on);
     $(id).setAttribute("aria-pressed", String(on));
   }
@@ -1492,6 +2158,8 @@ function stopPlaying() {
   clearTimeout(doc.playing);
   doc.playing = null;
   $("play").textContent = "Play";
+  swatchesSoon();
+  askLayerSoon();
   remember();
 }
 // The frames Play steps through, in order: every frame, or the chosen tag's frames in the
@@ -1682,6 +2350,9 @@ function showSendable() {
 }
 function setBusy(busy) {
   app.busy = busy;
+  // Claude's turn changes files outside the write line: nothing read before or during it
+  // is kept, and nothing is read until it is over.
+  if (busy) forgetLayer();
   $("send").hidden = busy; $("stop").hidden = !busy;
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
@@ -1879,7 +2550,7 @@ function showKeyState(key) {
   if (key.check === "checking") keyPoll.timer = setTimeout(refresh, 2000);
 }
 async function setting(change) {
-  const done = await queued(() => call("/api/settings", change));
+  const done = await queued(() => call("/api/settings", change), keeps());
   if (!done.ok) toast(done.error, true);
   await refresh();
 }
@@ -1944,7 +2615,7 @@ async function layerAction(change, done, target) {
 }
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
-  const result = await queued(() => call(path, body));
+  const result = await queued(() => call(path, body), path === "/api/export" ? keeps() : undefined);
   if (!result.ok) { toast(result.error, true); return null; }
   if (done) toast(done);
   // A tool that did what it was asked can still have something to say about the result,
@@ -2001,7 +2672,7 @@ $("undo").onclick = undo;
 $("redo").onclick = redo;
 $("refresh").onclick = () => loadFiles();
 $("find").oninput = showFiles;
-$("reset").onclick = async () => { const done = await queued(() => call("/api/reset", {})); if (done.ok) { await replay(); await refresh(); } else toast(done.error, true); };
+$("reset").onclick = async () => { const done = await queued(() => call("/api/reset", {}), keeps()); if (done.ok) { await replay(); await refresh(); } else toast(done.error, true); };
 // ---- conversations --------------------------------------------------------------------
 // The list is built from the server's answer with textContent only: titles are the
 // person's own words or the first line they sent. Every change waits its turn in the
@@ -2041,7 +2712,7 @@ function showConversations(listed) {
   $("chatnote").textContent = (listed.conversations || []).length + " of " + listed.most + " conversations kept in this workspace. Costs are estimates." + retired;
 }
 async function conversationAction(action, body) {
-  const done = await queued(() => call("/api/conversation/" + action, body));
+  const done = await queued(() => call("/api/conversation/" + action, body), keeps());
   if (!done.ok) { toast(done.error, true); return; }
   if (action === "open") {
     if (done.adopted) toast("This conversation was made with " + done.model + ", so the studio switched to it.");
@@ -2065,6 +2736,13 @@ $("mirror").onclick = () => { pen.mirror = !pen.mirror; setTool(pen.tool); };
 $("solid").onclick = () => { pen.solid = !pen.solid; setTool(pen.tool); };
 $("dither").onclick = () => { pen.dither = !pen.dither; setTool(pen.tool); };
 $("perfect").onclick = () => { pen.perfect = !pen.perfect; setTool(pen.tool); };
+$("picklayer").onclick = () => {
+  pen.pickLayer = !pen.pickLayer;
+  setTool(pen.tool);
+  if (pen.pickLayer) askLayer();
+  toast(pen.pickLayer ? "The picker takes colours from the layer being drawn on" : "The picker takes colours as the sprite shows them");
+};
+$("retry").onclick = () => { if (doc.file) showFrame(doc.frame); };
 $("addlayer").onclick = async () => {
   if (!doc.file) return;
   const target = { file: doc.file, frame: doc.frame };
@@ -2379,8 +3057,6 @@ $("tilestrip").onkeydown = (event) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
   if (step) { event.preventDefault(); pickStripTile(tiles.pick + step); }
 };
-// The right button erases a cell, so its menu does not open over a tilemap layer.
-view.addEventListener("contextmenu", (event) => { if (tileLayer()) event.preventDefault(); });
 $("fliph").onclick = () => transformSprite({ action: "flip", direction: "horizontal" }, "Flipped horizontally");
 $("flipv").onclick = () => transformSprite({ action: "flip", direction: "vertical" }, "Flipped vertically");
 $("turncw").onclick = () => transformSprite({ action: "rotate", angle: 90 }, "Rotated clockwise");
@@ -2542,7 +3218,7 @@ $("assess").onclick = async () => {
   $("readings").hidden = false;
   $("readings").textContent = "Measuring...";
   const asked = { file: doc.file, frame: doc.frame };
-  const done = await queued(() => call("/api/assess", asked));
+  const done = await queued(() => call("/api/assess", asked), keeps());
   $("readings").textContent = done.ok ? done.text : done.error;
 };
 for (const tab of document.querySelectorAll("#tabs .tab")) tab.onclick = () => {
@@ -2577,6 +3253,7 @@ window.addEventListener("keydown", (event) => {
   const onButton = event.target.tagName === "BUTTON";
   if (event.key === " ") { if (onButton) return; keys.space = true; view.style.cursor = "grab"; event.preventDefault(); return; }
   if (event.key === "Shift") return;
+  if (event.key === "Escape" && drag.on) { event.preventDefault(); cancelStroke(); return; }
   if (drag.on && !drag.pan) return;        // a stroke is under way: it keeps its tool until it ends
   const command = event.ctrlKey || event.metaKey, letter = event.key.toLowerCase();
   if (command && (letter === "z" || letter === "y")) {
@@ -2609,6 +3286,8 @@ window.addEventListener("keydown", (event) => {
   else if (key === "+" || key === "=") stepZoom(1);
   else if (key === "-") stepZoom(-1);
   else if (key === "0") fit();
+  else if (KEY_ZOOMS[key]) setZoom(KEY_ZOOMS[key], hover.at);
+  else if (key === "k") $("picklayer").click();
   else if (key === ",") { stopPlaying(); showFrame(doc.frame - 1); }
   else if (key === ".") { stopPlaying(); showFrame(doc.frame + 1); }
   else if (key === "enter" && !onButton) play();
@@ -2620,8 +3299,12 @@ window.addEventListener("keydown", (event) => {
 window.addEventListener("keyup", (event) => {
   if (event.key === " ") { keys.space = false; setTool(pen.tool); }
 });
-// A key let go while another window had the focus is never heard of again.
-window.addEventListener("blur", () => { if (keys.space) { keys.space = false; setTool(pen.tool); } });
+// A key let go while another window had the focus is never heard of again, and nor is a
+// button: a stroke under way ends there as if it had been let go.
+window.addEventListener("blur", () => {
+  if (drag.on) endStroke();
+  if (keys.space) { keys.space = false; setTool(pen.tool); }
+});
 
 async function signIn() {
   const ticket = new URLSearchParams(location.search).get("t");

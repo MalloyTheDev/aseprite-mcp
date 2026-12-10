@@ -342,7 +342,11 @@ fresh in a node `vm` context with a small fake of the browser (document, `fetch`
 `sessionStorage`), scripts the server's replies, and records every request and pending
 timer; an element or class the page starts using that the fake lacks is stubbed, not an
 error. Use it for behaviour that source-text checks cannot pin, such as which requests a
-sequence of events makes. It is in the pure tier but needs `node` on the PATH, and skips
+sequence of events makes. Listeners on `window` (keys, blur) are kept like an element's,
+so a test can press a key or blur the window, and a scenario can swap in its own
+`requestAnimationFrame` to count paints. The canvas tests use a fake canvas that keeps its
+pixels, so they check what the stage shows and what was written, not only how many
+requests were made. It is in the pure tier but needs `node` on the PATH, and skips
 without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
 the same tests against it, which is how to show a test fails when the behaviour it guards
 is broken: break a copy, never the real file.

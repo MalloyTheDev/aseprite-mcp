@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: what is happening to a stroke is shown.** A running pixel count in the status
+  bar says how many pixels the stroke or shape under way will change, and turns red over
+  the 20,000 one write can carry. **Saving** shows by the zoom while writes are on their
+  way to the file, and **Not saved** when the server refused one, until the frame is next
+  read. A frame that cannot be read leaves the last picture on the stage with a note and a
+  **Retry** button. New keys: 1 to 6 zoom to 100 to 3200% about the pointer, K turns the
+  picker's **This layer** mode on and off, and Esc takes back the stroke under way.
+
 - **Aseprite Studio: undo and redo survive closing the studio.** The history is kept in
   `<workspace>/.studio/undo`, an index plus one copy of each earlier state of a file named
   by the hash of its bytes, so a file that did not change between steps is stored once.
@@ -203,6 +211,19 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Studio zoom and wheel.** The zoom now runs from 12.5% to 6400% (it used to start at
+  100%), so a large sheet can be seen whole. The wheel adds small turns up before it
+  steps a level, at most one level an event, and a pause or a change of direction starts
+  the count again: a mouse notch is a level and a trackpad swipe a level or two, where a
+  swipe used to run to either end of the range. Every zoom keeps the pixel under the
+  pointer where it was, the pan cannot take the sprite out of sight, and a step passes
+  over levels that would look the same on the screen (at 400% display scaling, 25% and 50%).
+
+- **Studio: `opened.json` is bounded and must be a plain file.** The note of what was
+  open is ignored when it is over 4096 bytes or is a link, like the studio's other records,
+  and the studio opens nothing from it then. `ASEPRITE_STUDIO_UNDO_MB` accepts ASCII
+  digits only; a value written in other digits is refused like any other bad value.
+
 - **Studio review passes look harder.** A pass is its own undo step, so Undo takes back
   the review and keeps the turn, and it stops after 12 model steps. It shows each frame in
   colour, in value, as a silhouette and at the size a player sees it, attaches the pixel
@@ -231,6 +252,64 @@ All notable changes to this project are documented here. The format is based on
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
 ### Fixed
+
+- **Studio: Shade wrote a colour worked out from another layer.** It read the colour
+  under the pointer from the picture of every layer, so on a pixel that only a lower layer
+  showed it stepped that layer's colour and wrote the result onto the layer being drawn on.
+  Shade, the fill's area, the eraser and the picker's **This layer** mode now work from the
+  pixels of the layer being drawn on.
+  - For a sprite of up to 65,536 pixels the layer is always read, a one-layer sprite
+    included, since the opacity of a cel can make the picture differ from it. The read is
+    made in the write line, so it finds the file as the earlier writes left it, and the
+    page's own writes are added in the order they were saved. Shade, the eraser and fill
+    wait for the read.
+  - Undo, Redo, a layer action, a transform, a palette change, a turn of Claude's, a
+    write that was refused or failed, and a write to another frame of the layer (the two
+    may share a cel) let the layer go as they start, and while any such change waits in the
+    line no tool works from it. After one, the stage's picture is older than the file until
+    the frame is read again, so it is shown and not drawn on; drawing on it reads the frame
+    again and says "The file changed, so the frame is being read again."
+  - On an indexed or grayscale sprite the file keeps the nearest palette colour or grey to
+    the one sent, so every write lets the layer go and the next tool use reads it again.
+    The same goes for a sprite whose colour mode is not known. On RGB a write is kept as
+    sent.
+  - No layer is read while the animation plays; after stepping through frames it is read
+    about 300 ms after the stage stops, or at once when a tool needs it.
+  - Shade is off, with the reason shown, on a sprite of more than 65,536 pixels with
+    several layers, and on a tilemap layer. On a larger sprite of one layer, Shade and the
+    picker work from the picture on the stage (on an indexed or grayscale sprite only once
+    it has been read again from the file since the last stroke), which is wrong when the
+    cel's opacity is under 255, a known limit.
+
+- **Studio: the eraser made undo steps that changed nothing.** It wrote every pixel its
+  stroke crossed, so a stroke over pixels the layer did not have was still written, and
+  the server kept it as a step. It now erases only what the layer has. On a sprite over
+  65,536 pixels with more than one layer it reads the box the stroke covers first (a box
+  over 65,536 pixels, or a read that failed, erases as drawn), and the picker's **This
+  layer** mode picks nothing there and says to turn the mode off.
+
+- **Studio: a second touch lost a stroke.** A second finger, or a pen or another mouse
+  button during a stroke, replaced the stroke under way: the part drawn so far was painted
+  on the stage but never sent. Only the pointer that began a stroke is heard until it
+  ends, and the stroke also ends, and is saved, when the browser takes the pointer or the
+  window loses focus.
+
+- **Studio: a frame that failed to read blanked the canvas.** The picture was set to
+  nothing, after which nothing could be drawn until the file was opened again. The last
+  picture stays, with a note and **Retry**.
+
+- **Studio: pixels were blurred at display scalings such as 125%.** The sprite was
+  placed on fractions of a screen pixel. It is now placed on whole device pixels at every
+  scaling.
+
+- **Studio: a shape too large to save was drawn first and refused after.** A shape over
+  20,000 pixels was painted on the stage and then refused when it was written. The pixels
+  are counted as it is dragged, and one that is too large is refused whole when it is let
+  go, with nothing drawn. A freehand stroke stops at the limit with a notice.
+
+- **Studio: a shape's preview was not the shape that was saved** with a brush larger
+  than one pixel or with mirroring on. The preview is now worked out the same way as the
+  pixels that are written.
 
 - **Studio: a paste queued on a selection that was then replaced** still went ahead where
   the old selection had been, and took the selection from the one the person had drawn

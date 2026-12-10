@@ -111,8 +111,8 @@ That matters for a workspace you were sent or cloned: delete the link and start 
   for mirroring, filled shapes, dithering and the pixel-perfect pencil.
 - **Workspace**: the sprite and image files in the workspace folder, with thumbnails and
   a search box. **New** makes a blank sprite.
-- **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom, hold Space
-  to move it. Under it are the colours used in the frame, and the frames of the animation
+- **Stage**, in the middle: the sprite, drawn pixel for pixel. Scroll to zoom (see
+  [Zoom and the stage](#zoom-and-the-stage)), hold Space to move it. Under it are the colours used in the frame, and the frames of the animation
   with a play button.
 - **Conversation**, on the right: what you asked, what Claude said, and every tool call
   as it runs. A call opens to show its arguments and its result. A refused call is
@@ -132,9 +132,61 @@ through the same `draw_pixels` tool Claude uses, so there is nothing to export a
 nothing to sync: open the file in Aseprite and it is already there.
 
 - A stroke goes on the layer selected in **Inspect**, on the frame shown.
+- One pointer at a time: while a stroke is under way, a second finger, a pen laid down
+  with the mouse button held, or another mouse button is ignored and the first stroke
+  carries on, so a touch screen or a pen draws as the mouse does. A stroke also ends,
+  and is saved, if the browser takes the pointer away or the window loses focus.
+  **Esc** takes back the stroke or shape being drawn (or a selection being dragged): the
+  stage goes back as it was and nothing is sent. The browser's own right-click menu never
+  opens over the stage.
+- In the status bar, a running count shows how many pixels the stroke or shape under way
+  would change. One write carries at most 20,000 pixels: a freehand stroke stops growing
+  at that many, says so, and what it has is saved when you let go, while a shape that
+  would be larger is refused whole when you let go (the count turns red while you drag)
+  and nothing is drawn. Draw it smaller or in parts.
 - **Shade** steps a pixel to the next darker colour the sprite already uses in the same
   family of hues, or the next lighter one with Shift held. It never invents a colour, so
-  shading by hand keeps the palette as tight as it was.
+  shading by hand keeps the palette as tight as it was. It works out the new colour from
+  the pixel of the layer being drawn on, not from the picture of every layer, so a pixel
+  that only another layer shows is left alone. Shade is turned off, with the reason on its
+  button, on a tilemap layer, and on a sprite of more than 65,536 pixels with more than
+  one layer, whose layers the studio does not read one at a time.
+- **Fill** covers the connected area of the layer being drawn on that has the colour of
+  the pixel you clicked (empty included), whatever the other layers show over it.
+  **Eraser** erases only pixels the layer holds, and sends nothing for a stroke over empty
+  ones, so it makes no undo step. **Picker** takes the colour as the sprite shows it; the
+  **This layer** button beside it (K) makes it read the layer being drawn on instead, and
+  say so when the layer has nothing at that pixel.
+- **How the layer's pixels are known.** For a sprite of up to 65,536 pixels the studio
+  reads the layer being drawn on, always, a sprite of one layer included, since the
+  opacity of a cel can make the picture differ from the layer. Shade, fill and the eraser
+  wait for that read (the first press says it is still reading, and draws nothing), then
+  work from it. The read is made in the same line as the writes, so it finds the file as
+  your earlier strokes left it, and your strokes after it are added in the order they were
+  saved: on an RGB sprite strokes cost no further reading. On an indexed or grayscale
+  sprite the file keeps the nearest palette colour or grey to the one sent, which the studio
+  does not work out, so the layer is read again after each stroke, when a tool next needs
+  it. Nothing is read while the animation plays or while you step through frames quickly:
+  the layer is read about 300 ms after the stage stops on a frame, or at once when a tool
+  needs it. Anything the studio cannot follow pixel by pixel
+  lets the layer go the moment it starts, and the next tool use reads it again: Undo,
+  Redo, a layer action, a transform, a palette change, a turn of Claude's, and a write the
+  server refused or that failed. A write to another frame of the layer does too, since the
+  two frames may share a cel. After such a change the stage's picture is older than the
+  file until the frame is read again; drawing then reads the frame again and says "The file
+  changed, so the frame is being read again. Draw in a moment."
+- **Larger sprites.** Over 65,536 pixels the layers are not read one at a time. Shade is
+  off for a sprite with several layers, as above. On a sprite of one layer, Shade and the
+  picker work from the picture the stage shows, which is the layer only when its cel's
+  opacity is 255: if it is lower the colours they work from are the faded ones, a known
+  limit. On an indexed or grayscale sprite the picture stands in only once it has been read
+  again from the file since the last stroke, so the first press after a stroke makes the
+  stage read it and asks you to try again. Fill works out its area from the picture as
+  shown. The picker's **This layer** mode picks nothing on such a sprite, and says to turn
+  the mode off to pick from the picture. On a sprite with several layers the
+  eraser reads the box its stroke covers, just before writing, and erases only what the
+  layer has there, sending nothing over empty pixels; a box of more than 65,536 pixels, or
+  one whose read failed, is erased as drawn.
 - **Select** drags a box. Drag inside it to move what the active layer holds there,
   Ctrl+C and Ctrl+V to copy and paste it, Delete to erase it, Esc to let go. While a box
   is selected, the other tools only draw inside it. The selected pixels can also be
@@ -216,6 +268,7 @@ nothing to sync: open the file in Aseprite and it is already there.
 | F, T, P | Filled shapes, dither, pixel-perfect pencil |
 | Ctrl+C, Ctrl+V | Copy the selection, paste it (they copy text as usual when text is selected) |
 | Delete or Backspace, Esc | Erase the selection, let go of it |
+| Esc while drawing | Take back the stroke or shape under way; nothing is saved |
 | Shift+H, Shift+V | Flip the selection horizontally, vertically |
 | Alt | Hold to pick a colour with any tool; on a tilemap layer, to pick a cell's tile and flips |
 | Space | Hold to move the view |
@@ -223,6 +276,8 @@ nothing to sync: open the file in Aseprite and it is already there.
 | X | Swap to the previous colour |
 | M | Mirror strokes left to right |
 | `+`, `-`, 0 | Zoom in, zoom out, fit |
+| 1 to 6 | Zoom to 100, 200, 400, 800, 1600 or 3200%, about the pointer |
+| K | Picker takes colours from this layer, or from every layer shown |
 | `,` and `.` | Previous frame, next frame |
 | Arrow keys, Home, End | In the palette: move between entries (up and down move a row of 16) |
 | Enter | Play or pause the animation |
@@ -244,6 +299,36 @@ The editor covers drawing, shading and arranging a small sprite, and placing til
 tilemap. It has no magic-wand selection, cannot edit the pixels of a tile in place and
 cannot resize a tilemap's grid; Aseprite is still the editor for those, and it opens the
 same files.
+
+### Zoom and the stage
+
+The zoom runs from 12.5% (1/8x) to 6400% (64x), in fixed levels: 12.5, 25, 50, 100, 200,
+300, 400, 600, 800, 1200, 1600, 2400, 3200, 4800 and 6400%, so a sheet too large to see
+whole can be shrunk to fit. The `+` and `-` keys and buttons step through them, passing
+over levels that would look the same on this screen (at 400% display scaling 25% and 50%
+both draw a sprite pixel one screen pixel wide). **Fit**
+(0) takes the largest that shows the whole sprite, and the keys 1 to 6 jump to 100, 200,
+400, 800, 1600 and 3200%. Every zoom keeps the pixel under the pointer where it is.
+
+The wheel adds up before it zooms. A mouse notch is one level; a trackpad swipe, which
+arrives as many small turns, adds up to about one level for every 100 pixels it travels
+and no more than one level for each event, so a swipe of 200 pixels is two levels and
+does not run to the end of the range. Turning back the other way, or stopping for a
+moment, starts the count again. A pinch (a wheel with Ctrl held) counts five times over.
+The sprite is placed on whole screen pixels at every display scaling (125% and 150%
+included), so its pixels stay sharp, and the hand tool and Space cannot drag it out of
+sight: at least 32 pixels of it stay on the stage.
+
+Beside the zoom, **Saving** shows while writes are on their way to the file, and **Not
+saved** shows when the server refused one, until the frame is next read from the file,
+which shows what it holds. When a frame cannot be read, for instance because Aseprite did
+not answer, the stage keeps the last picture it had and shows a note with **Retry**; it
+is never left blank. A picture is drawn on only while it is the frame being drawn on, as
+the file holds it. One of another frame or size, or one older than the file (after Undo,
+a layer action, a transform or a turn of Claude's), is shown but not drawn on, since a
+stroke would land somewhere other than where it was seen: drawing on one older than the
+file reads the frame again first and says so; that press draws nothing, so draw again
+once the frame is back.
 
 ### The palette
 

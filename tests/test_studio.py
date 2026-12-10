@@ -1478,6 +1478,30 @@ def test_a_damaged_record_or_one_pointing_outside_the_workspace_is_ignored(tmp_p
     assert not kept.save(str(outside), 1) and not kept.save("../outside.aseprite", 1)
 
 
+def test_a_record_that_is_too_large_or_a_link_is_not_read(tmp_path):
+    sprite = config.workspace() / "opened_linked.aseprite"
+    sprite.write_bytes(b"sprite")
+    kept = _opened(tmp_path)
+    good = json.dumps({"version": 1, "file": "opened_linked.aseprite", "frame": 1})
+    try:
+        kept.path.parent.mkdir(parents=True)
+        kept.path.write_text(good + " " * 5000, encoding="utf-8")
+        assert kept.load() is None, "over the size a record of three fields can have"
+        kept.path.write_text(good, encoding="utf-8")
+        assert kept.load() == {"file": "opened_linked.aseprite", "frame": 1}
+
+        elsewhere = tmp_path / "elsewhere.json"
+        elsewhere.write_text(good, encoding="utf-8")
+        kept.path.unlink()
+        try:
+            kept.path.symlink_to(elsewhere)
+        except OSError:
+            pytest.skip("this machine cannot make symbolic links")
+        assert kept.load() is None, "a link is not followed"
+    finally:
+        sprite.unlink()
+
+
 @pytest.mark.parametrize("file, frame", [("opened_bad.aseprite", 0), ("opened_bad.aseprite", True),
                                          ("opened_bad.aseprite", "2"), ("", 1), (None, 1),
                                          ("no_such_sprite.aseprite", 1)])
@@ -5116,3 +5140,460 @@ def test_the_page_ends_strokes_zooms_on_the_wheel_and_redraws_on_resize():
     assert down.index("setPointerCapture(event.pointerId)") < down.index("drag.on = true")
     # Every top-level function the page defines that ends a gesture is reachable.
     assert len(re.findall(r"\bendStroke\b", script)) >= 3, "defined, and registered twice"
+
+
+# ---- the stage's canvas: layout, pointer, pixel sets ------------------------------------
+
+_RATIOS = [1, 1.25, 1.5, 1.75, 2]
+_CANVAS_HEAD = "const clamp = (value, low, high) => Math.min(high, Math.max(low, value));\n" \
+               "const ERASE = \"#00000000\";\n"
+
+
+def _canvas_js(names, body):
+    """Run `body` after the page's own functions `names`; it returns a value as JSON."""
+    return _node(_CANVAS_HEAD + _page_functions(*names)
+                 + "\nconsole.log(JSON.stringify((() => {" + body + "})()));")
+
+
+def test_every_sprite_pixel_edge_is_a_whole_device_pixel_at_every_display_scaling():
+    """At 125% and the like a CSS pixel is not a whole number of device pixels, so the
+    stage places the sprite in device pixels: whole-number origin, whole-number cell."""
+    bad = _canvas_js(["layout"], f"""
+const bad = [];
+for (const ratio of {_RATIOS})
+  for (const zoom of [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64])
+    for (const [dw, dh, px, py] of [[1001, 777, 0, 0], [1280, 720, 13.3, -7.7], [999, 600, -0.4, 0.6]]) {{
+      const L = layout(dw, dh, ratio, zoom, px, py, 17, 9);
+      const edges = [];
+      for (let k = 0; k <= 17; k++) edges.push(L.ox + k * L.cell);
+      const sizes = new Set(edges.slice(1).map((e, k) => e - edges[k]));
+      const whole = edges.every(Number.isInteger) && Number.isInteger(L.oy);
+      if (!whole || sizes.size !== 1 || L.cell !== Math.max(1, Math.round(zoom * ratio)))
+        bad.push([ratio, zoom, dw, px]);
+    }}
+for (const ratio of {_RATIOS})
+  for (const zoom of [0.125, 0.25, 0.5]) {{
+    const L = layout(1000, 700, ratio, zoom, 0, 0, 2000, 1500), per = 1 / L.cell;
+    if (!Number.isInteger(per) || per < 1 || !Number.isInteger(L.ox)) bad.push([ratio, zoom, "below 1x"]);
+  }}
+return bad;""")
+
+    assert bad == []
+
+
+def test_the_pixel_under_a_point_inverts_the_layout_at_every_edge_and_corner():
+    wrong = _canvas_js(["layout", "pixelUnder"], f"""
+const wrong = [];
+for (const ratio of {_RATIOS})
+  for (const zoom of [0.25, 0.5, 1, 2, 3, 8, 12]) {{
+    const L = layout(803, 611, ratio, zoom, 5.5, -3.25, 9, 7);
+    const step = L.cell >= 1 ? L.cell : 1;
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 9; x++) {{
+      if (L.cell < 1 && (x % (1 / L.cell) || y % (1 / L.cell))) continue;   // one device pixel shows several
+      const left = L.ox + x * L.cell, top = L.oy + y * L.cell, right = left + step, bottom = top + step;
+      const at = (dx, dy) => pixelUnder(L, dx, dy);
+      // the corners, given in device pixels and as CSS pixels times the ratio
+      for (const [dx, dy] of [[left, top], [right - 0.001, top], [left, bottom - 0.001],
+                              [right - 0.001, bottom - 0.001], [left + step / 2, top + step / 2],
+                              [(left / ratio) * ratio, (top / ratio) * ratio]]) {{
+        const got = at(dx, dy);
+        if (got.x !== x || got.y !== y) wrong.push([ratio, zoom, x, y, dx, dy, got]);
+      }}
+    }}
+    // the device pixel just outside shows the sprite pixels just outside (several, below 1x)
+    const before = pixelUnder(L, L.ox - 0.5, L.oy - 0.5), out = L.cell >= 1 ? -1 : -1 / L.cell;
+    if (before.x !== out || before.y !== out) wrong.push([ratio, zoom, "outside", before]);
+  }}
+return wrong;""")
+
+    assert wrong == []
+
+
+def test_the_pan_keeps_at_least_32_css_pixels_of_the_sprite_on_the_stage():
+    lost = _canvas_js(["layout", "clampPan"], f"""
+const lost = [];
+for (const ratio of {_RATIOS})
+  for (const zoom of [0.125, 1, 8, 64])
+    for (const [sw, sh] of [[16, 16], [2000, 1500], [3, 300]])
+      for (const [px, py] of [[1e6, 1e6], [-1e6, -1e6], [1e6, -1e6], [0, 0]]) {{
+        const p = clampPan(1200, 800, ratio, zoom, px, py, sw, sh, 32);
+        const L = layout(1200, 800, ratio, zoom, p.x, p.y, sw, sh);
+        const seenX = Math.min(L.ox + L.w, 1200) - Math.max(L.ox, 0);
+        const seenY = Math.min(L.oy + L.h, 800) - Math.max(L.oy, 0);
+        const needX = Math.min(32 * ratio, L.w, 1200), needY = Math.min(32 * ratio, L.h, 800);
+        if (seenX < needX - 1 || seenY < needY - 1) lost.push([ratio, zoom, sw, px, py, seenX, seenY]);
+        // and no more than that: pushed all the way, the pan goes as far as 32 px allows
+        if (px !== 0 && (seenX > needX + 1 || seenY > needY + 1))
+          lost.push(["held back", ratio, zoom, sw, seenX, seenY]);
+      }}
+const free = clampPan(1200, 800, 1, 8, 20, -30, 16, 16, 32);
+if (free.x !== 20 || free.y !== -30) lost.push(["a pan in range was moved", free]);
+return lost;""")
+
+    assert lost == []
+
+
+def test_zooming_keeps_the_pixel_under_the_pointer_where_it_is():
+    drift = _canvas_js(["layout", "panForZoom"], f"""
+const zooms = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+let worst = 0;
+for (const ratio of {_RATIOS})
+  for (let i = 0; i + 1 < zooms.length; i++)
+    for (const [ax, ay] of [[100.5, 80.25], [640, 400], [1170, 33]]) {{
+      const from = layout(1280, 800, ratio, zooms[i], 7, -11, 64, 48);
+      const u = (ax - from.ox) / from.cell, v = (ay - from.oy) / from.cell;
+      for (const to of [zooms[i + 1], zooms[Math.max(0, i - 1)]]) {{
+        const p = panForZoom(1280, 800, ratio, zooms[i], to, 7, -11, 64, 48, ax, ay);
+        const L = layout(1280, 800, ratio, to, p.x, p.y, 64, 48);
+        worst = Math.max(worst, Math.abs(L.ox + u * L.cell - ax), Math.abs(L.oy + v * L.cell - ay));
+      }}
+    }}
+return worst;""")
+
+    assert drift <= 0.5 + 1e-9, "only the rounding of the origin to a whole device pixel"
+
+
+def test_fit_uses_the_zooms_below_1x_for_a_sheet_too_big_to_see_whole():
+    fits = _canvas_js(["layout", "fitZoom"], """
+const zooms = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+return [fitZoom(1000, 700, 1, 2000, 1000, zooms), fitZoom(1000, 700, 1, 1500, 600, zooms),
+        fitZoom(1000, 700, 1, 6000, 100, zooms), fitZoom(1000, 700, 1, 32, 32, zooms),
+        fitZoom(2000, 1400, 2, 32, 32, zooms), fitZoom(0, 0, 1, 32, 32, zooms)];""")
+
+    assert fits == [0.25, 0.5, 0.125, 16, 16, 1]
+
+
+def test_the_wheel_adds_small_amounts_up_before_it_zooms_a_step():
+    steps = _canvas_js(["wheelStep"], """
+const run = (events) => { let total = 0, steps = 0; for (const [dy, mode, pinch] of events) {
+  const got = wheelStep(total, dy, mode, pinch, 800); total = got.total; steps += got.step; } return steps; };
+const trackpad = Array.from({ length: 50 }, () => [-4, 0, false]);       // a swipe of 200 pixels
+return {
+  trackpad: run(trackpad),
+  notch: run([[-100, 0, false]]), notches: run([[-100, 0, false], [-100, 0, false], [100, 0, false]]),
+  lines: run([[3, 1, false]]), page: run([[1, 2, false]]),
+  flick: run([[-5000, 0, false]]),
+  wobble: run(Array.from({ length: 40 }, (_, i) => [i % 2 ? 60 : -60, 0, false])),
+  pinch: run(Array.from({ length: 10 }, () => [-3, 0, true])),
+};""")
+
+    assert steps["trackpad"] == 2, "200 pixels of trackpad is two notches, not fifty steps"
+    assert steps["notch"] == 1 and steps["notches"] == 1
+    assert steps["lines"] == -1 and steps["page"] == -1
+    assert steps["flick"] == 1, "at most one step an event"
+    assert steps["wobble"] == 0, "turning back and forth goes nowhere"
+    assert steps["pinch"] == 1
+
+
+def test_only_the_grid_lines_on_the_canvas_are_drawn():
+    counts = _canvas_js(["visibleLines"], """
+const at = (origin, cell, count) => visibleLines(origin, cell, 1, count, 1000);
+const small = at(100, 8, 16), huge = at(-50000, 8, 20000), whole = at(0, 8, 200);
+return { small: small.length, huge: huge.length, inside: huge.every((x) => x >= 0 && x < 1000),
+         first: small[0], whole: whole.length, tiles: visibleLines(0, 4, 16, 64, 1000) };""")
+
+    assert counts["small"] == 15, "inside lines only, not the sprite's edges"
+    assert counts["huge"] <= 1000 / 8 + 1 and counts["inside"], "a 20,000 pixel sprite draws a screenful"
+    assert counts["first"] == 108 and counts["whole"] == 124, "8 to 992: the line at 1000 is off the canvas"
+    assert counts["tiles"] == [64, 128, 192]
+
+
+_BRUSH = ["selectedIn", "pixelSet", "perfectPath", "floodArea", "line", "boxOf", "ellipseInside", "shape"]
+
+
+def test_one_pixel_set_gives_what_the_old_dab_put_down_for_size_mirror_dither_and_selection():
+    """The shapes' preview painted the bare outline while letting go put down the brush;
+    now both come from pixelSet, which must put down what the old dab did."""
+    differ = _canvas_js(_BRUSH, """
+function oldDab(points, o) {      // the old dab and plot, for comparison
+  const out = new Set(), half = Math.floor((o.size - 1) / 2);
+  for (const [x, y] of points) for (let dy = 0; dy < o.size; dy++) for (let dx = 0; dx < o.size; dx++) {
+    const px = x - half + dx, py = y - half + dy;
+    for (const tx of o.mirror ? [px, o.w - 1 - px] : [px]) {
+      if (tx < 0 || py < 0 || tx >= o.w || py >= o.h) continue;
+      if (!selectedIn(o.sel, tx, py) || (o.dither && (tx + py) % 2)) continue;
+      out.add(tx + "," + py);
+    }
+  }
+  return [...out].sort();
+}
+const differ = [];
+const holes = Array.from({ length: 6 }, (_, y) => Array.from({ length: 9 }, (_, x) => (x + 2 * y) % 3 !== 0));
+const mask = { x: 2, y: 2, w: 9, h: 6, mask: holes };
+for (const tool of ["line", "rect", "ellipse"]) for (const solid of [false, true])
+  for (const size of [1, 2, 3, 8]) for (const mirror of [false, true]) for (const dither of [false, true])
+    for (const sel of [null, { x: 1, y: 1, w: 10, h: 5 }, mask]) {
+      globalThis.pen = { tool, solid };
+      const points = shape({ x: 1, y: 2 }, { x: 11, y: 8 });
+      const o = { size, mirror, dither, sel, w: 14, h: 12 };
+      const got = pixelSet(points, o).map(([x, y]) => x + "," + y).sort();
+      if (JSON.stringify(got) !== JSON.stringify(oldDab(points, o)))
+        differ.push([tool, solid, size, mirror, dither, Boolean(sel)]);
+    }
+return differ;""")
+
+    assert differ == []
+
+
+def test_a_pixel_set_over_the_cap_says_so_and_stops_early():
+    got = _canvas_js(_BRUSH, """
+const points = []; for (let y = 0; y < 300; y++) for (let x = 0; x < 300; x++) points.push([x, y]);
+const over = pixelSet(points, { size: 1, w: 300, h: 300, cap: 20000 });
+const under = pixelSet(points.slice(0, 20000), { size: 1, w: 300, h: 300, cap: 20000 });
+return [over.over === true, over.length, Boolean(under.over), under.length];""")
+
+    assert got == [True, 20001, False, 20000]
+
+
+def test_the_pixel_perfect_path_is_the_old_incremental_one_however_the_moves_are_split():
+    differ = _canvas_js(_BRUSH, """
+function oldTrace(points) {      // the old trace: each new point may take the corner before it out
+  const path = [], drawn = new Set();
+  for (const [x, y] of points) {
+    drawn.add(x + "," + y);
+    if (path.length && path[path.length - 1][0] === x && path[path.length - 1][1] === y) continue;
+    path.push([x, y]);
+    if (path.length < 3) continue;
+    const [ax, ay] = path[path.length - 3], [bx, by] = path[path.length - 2];
+    const corner = (bx === ax || by === ay) && (bx === x || by === y);
+    if (Math.abs(x - ax) === 1 && Math.abs(y - ay) === 1 && corner) {
+      drawn.delete(bx + "," + by); path.splice(path.length - 2, 1);
+    }
+  }
+  return [...drawn].sort();
+}
+let seed = 7; const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const differ = [];
+for (let trial = 0; trial < 300; trial++) {
+  let at = { x: 20, y: 20 }, points = [[20, 20]];
+  for (let move = 0; move < 12; move++) {
+    const to = { x: at.x + Math.floor(rand() * 7) - 3, y: at.y + Math.floor(rand() * 7) - 3 };
+    points = points.concat(line(at, to).slice(1)); at = to;
+  }
+  const mine = perfectPath(points).map(([x, y]) => x + "," + y);
+  // the old way could take out a pixel the line had crossed before; the new one keeps it
+  const old = oldTrace(points), crossed = new Set(points.map(([x, y]) => x + "," + y)).size !== points.length;
+  if (!crossed && JSON.stringify([...new Set(mine)].sort()) !== JSON.stringify(old)) differ.push(trial);
+}
+return differ;""")
+
+    assert differ == []
+
+
+def test_the_fill_region_comes_from_the_data_it_is_given_and_is_refused_past_the_cap():
+    got = _canvas_js([*_BRUSH, "putColour"], """
+const w = 8, h = 8, layer = new Uint8ClampedArray(w * h * 4), shown = new Uint8ClampedArray(w * h * 4);
+// The layer has a wall down column 4; the picture shows another layer's colour all over.
+for (let y = 0; y < h; y++) {
+  putColour(layer, w, 4, y, "#ff0000");
+  for (let x = 0; x < w; x++) putColour(shown, w, x, y, "#00ff00");
+}
+const onLayer = floodArea({ x: 1, y: 1 }, layer, w, h, null, 20000).length;
+const onPicture = floodArea({ x: 1, y: 1 }, shown, w, h, null, 20000).length;
+const walled = floodArea({ x: 0, y: 0 }, shown, w, h, { x: 0, y: 0, w: 3, h: 3 }, 20000).length;
+const big = new Uint8ClampedArray(200 * 200 * 4);
+// The same red at half strength is another colour: the fill stops at it.
+const row = new Uint8ClampedArray(4 * 4);
+["#ff0000", "#ff0000", "#ff000080", "#ff0000"].forEach((c, x) => putColour(row, 4, x, 0, c));
+return [onLayer, onPicture, walled, floodArea({ x: 0, y: 0 }, big, 200, 200, null, 20000),
+        floodArea({ x: -1, y: 0 }, big, 200, 200, null, 20000).length,
+        floodArea({ x: 0, y: 0 }, row, 4, 1, null, 20000).length];""")
+
+    assert got == [32, 64, 9, None, 0, 2]
+
+
+def test_layer_pixels_read_back_as_the_page_writes_colours():
+    got = _canvas_js(["hex", "colourIn", "putColour", "rowsToBytes", "colourCounts"], """
+const rows = [["#ff000080", "#00000000", "#12345678"], ["#abcdefff", "#000000ff", "#ffffff01"]];
+const data = rowsToBytes(rows, 3, 2);
+const back = rows.map((row, y) => row.map((_, x) => colourIn(data, 3, x, y)));
+const four = new Uint8ClampedArray([1, 2, 3, 255, 1, 2, 3, 255, 0, 0, 0, 0, 9, 9, 9, 128]);
+const counts = Object.fromEntries(colourCounts(four));
+return { back, bad: [rowsToBytes([["#ff0000"]], 2, 1), rowsToBytes([["red"]], 1, 1),
+                     rowsToBytes("x", 1, 1), rowsToBytes([], 1, 1),
+                     rowsToBytes([["#ff0000", "#00ff00"]], 1, 1)],
+         counts, erased: (putColour(data, 3, 0, 0, "#ff000000"), Array.from(data.slice(0, 4))) };""")
+
+    assert got["back"] == [["#ff000080", "#00000000", "#12345678"], ["#abcdef", "#000000", "#ffffff01"]]
+    assert got["bad"] == [None, None, None, None, None], "short, long or not colours: refused"
+    assert got["counts"] == {"#010203": 2, "#09090980": 1}
+    assert got["erased"] == [0, 0, 0, 0], "an empty pixel is all zeros, as a canvas reads it"
+
+
+def test_a_selection_outline_is_the_old_one_joined_into_runs():
+    got = _canvas_js(["maskSides"], """
+function unit(sides) {         // every run cut back into the one-pixel sides the old outline drew
+  const out = new Set();
+  for (const [x0, y0, x1, y1] of sides)
+    if (y0 === y1) for (let x = x0; x < x1; x++) out.add([x, y0, x + 1, y0].join());
+    else for (let y = y0; y < y1; y++) out.add([x0, y, x0, y + 1].join());
+  return out;
+}
+function oldEdges(mask) {
+  const h = mask.length, w = mask[0].length, out = new Set();
+  const on = (x, y) => y >= 0 && x >= 0 && y < h && x < w && mask[y][x];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!on(x, y)) continue;
+    if (!on(x, y - 1)) out.add([x, y, x + 1, y].join());
+    if (!on(x, y + 1)) out.add([x, y + 1, x + 1, y + 1].join());
+    if (!on(x - 1, y)) out.add([x, y, x, y + 1].join());
+    if (!on(x + 1, y)) out.add([x + 1, y, x + 1, y + 1].join());
+  }
+  return out;
+}
+let seed = 3; const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+let differ = 0, runs = 0, units = 0;
+for (let trial = 0; trial < 50; trial++) {
+  const mask = Array.from({ length: 12 }, () => Array.from({ length: 15 }, () => rand() < 0.6));
+  const sides = maskSides(mask), a = unit(sides), b = oldEdges(mask);
+  if (a.size !== b.size || [...a].some((s) => !b.has(s))) differ += 1;
+  runs += sides.length; units += b.size;
+}
+const full = maskSides(Array.from({ length: 40 }, () => new Array(40).fill(true))).length;
+return { differ, fewer: runs < units, full };""")
+
+    assert got["differ"] == 0
+    assert got["fewer"] and got["full"] == 4, "a solid box is four lines, not 160"
+
+
+def test_the_layer_cap_is_what_the_server_reads_back():
+    script = web.page().decode()
+
+    assert f"const LAYER_CAP = {web.MAX_SELECTION_PIXELS};" in script
+    asking = _page_functions("askLayer")
+    assert "queued(" in asking and "/api/pixels?" in asking, "in the write line, through the existing route"
+    assert "LAYER_CAP" in asking and "token !== lay.token" in asking, "only the newest read keeps it"
+    assert "oneLayer()" not in asking, "a sprite small enough is read whatever its layers are"
+
+
+def test_every_job_in_the_write_line_drops_the_layer_unless_it_says_what_it_does():
+    line = _page_functions("queued")
+    assert 'job = job || { kind: "other" }' in line and "dropLayer()" in line
+    assert line.index("dropLayer()") < line.index("await work()"), "dropped as the turn starts"
+    store = _page_functions("store")
+    assert "settleWrite(job, done.ok)" in store
+    # A stroke under way never goes into the layer's pixels.
+    assert "lay" not in _page_functions("plot") and "lay" not in _page_functions("unplot")
+    assert "forgetLayer()" in _page_functions("setBusy")
+
+
+def test_the_layer_is_unknown_while_a_change_the_page_cannot_follow_waits_in_the_line():
+    got = _canvas_js(["layerKey", "putColour", "paintBytes", "layerFor", "settleWrite", "exactColours",
+                      "dropLayer", "colourIn", "hex"], """
+// the page's state, global as on the page
+const doc = globalThis.doc = { w: 2, h: 1, mode: "rgb" }, lineJobs = globalThis.lineJobs = [];
+const lay = globalThis.lay = { target: { file: "a", frame: 1, layer: "Top" }, w: 2, h: 1,
+                              data: new Uint8ClampedArray(8) };
+const where = { file: "a", frame: 1, layer: "Top" };
+// as writeJob makes them: whether the sprite keeps colours as sent is fixed when asked for
+const write = (pixels) => ({ kind: "write", file: "a", frame: 1, layer: "Top",
+                             exact: doc.mode === "rgb", pixels });
+const seen = () => { const L = layerFor(where); return L ? colourIn(L.data, 2, 0, 0) : "unknown"; };
+const out = {};
+lineJobs.push(write(new Map([["0,0", "#ff0000"]])));
+out.writeWaiting = seen();
+lineJobs.push({ kind: "other" });               // an undo, a redo or a transform
+out.otherBehindIt = seen();
+lineJobs.length = 0; lineJobs.push(write(null));
+out.pasteNotWorkedOut = seen();
+lineJobs.length = 0; lineJobs.push({ kind: "keeps" }, { kind: "read" });
+out.onlyReads = seen();
+// what the file keeps: RGB as sent; another colour mode, not known
+const rgb = write(new Map([["0,0", "#fe0101"], ["5,0", "#00ff00"]])); lineJobs.length = 0; lineJobs.push(rgb);
+settleWrite(rgb, true);
+out.rgbSettled = [seen(), Array.from(lay.data.slice(4, 8))];
+doc.mode = "indexed";
+const idx = write(new Map([["0,0", "#fe0101"]])); lineJobs.push(idx);
+out.indexedWaiting = seen();
+settleWrite(idx, true);
+out.indexedSettled = seen();
+return out;""")
+
+    assert got == {"writeWaiting": "#ff0000", "otherBehindIt": "unknown", "pasteNotWorkedOut": "unknown",
+                   "onlyReads": "#00000000", "rgbSettled": ["#fe0101", [0, 0, 0, 0]],
+                   "indexedWaiting": "unknown", "indexedSettled": "unknown"}
+
+
+def test_an_indexed_stage_stands_in_for_its_layer_only_once_read_back_after_a_stroke():
+    got = _canvas_js(["pictureExact", "exactColours", "writeJob"], """
+const doc = globalThis.doc = { mode: "indexed", painted: false }, lineJobs = globalThis.lineJobs = [];
+let reads = 0;
+globalThis.$ = () => ({ hidden: true });
+globalThis.toast = () => {};
+globalThis.showFrame = () => { reads += 1; };
+const out = { fresh: pictureExact(false) };
+lineJobs.push(writeJob({ file: "a", frame: 1, layer: "L", exact: false }, new Map()));
+doc.painted = true;
+out.writeWaiting = [pictureExact(false), reads];
+lineJobs.length = 0;
+out.answeredNotReadBack = [pictureExact(false), reads];      // asks for the read back itself
+doc.painted = false;
+out.readBack = pictureExact(false);
+doc.mode = "rgb"; doc.painted = true;
+lineJobs.push(writeJob({ file: "a", frame: 1, layer: "L", exact: true }, new Map()));
+out.rgb = pictureExact(false);
+out.jobs = [writeJob({ file: "a", frame: 1, layer: "L", exact: true }, null).exact,
+            writeJob({ file: "a", frame: 1, layer: "L" }, null).exact];
+return out;""")
+
+    assert got == {"fresh": True, "writeWaiting": [False, 0], "answeredNotReadBack": [False, 1],
+                   "readBack": True, "rgb": True, "jobs": [True, False]}
+
+
+def test_a_picture_read_before_the_file_changed_is_not_drawn_on():
+    got = _canvas_js(["shownIsCurrent"], """
+const doc = globalThis.doc = { buf: {}, file: "a", frame: 1, w: 8, h: 8, version: 5, shown: null };
+const out = [shownIsCurrent()];
+doc.shown = { file: "a", frame: 1, w: 8, h: 8, version: 5 }; out.push(shownIsCurrent());
+doc.version = 6; out.push(shownIsCurrent());
+doc.shown.version = 6; doc.frame = 2; out.push(shownIsCurrent());
+return out;""")
+
+    assert got == [True, True, False, False]
+
+
+def test_a_zoom_step_that_would_draw_a_pixel_at_the_same_size_is_passed_over():
+    got = _canvas_js(["layout", "nextZoom"], """
+const zooms = [0.125, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64];
+const same = [];
+for (const ratio of [1, 1.25, 1.5, 1.75, 2, 3])
+  for (const zoom of zooms)
+    for (const direction of [1, -1]) {
+      const next = nextZoom(zooms, zoom, direction, ratio);
+      const cell = (z) => layout(1, 1, ratio, z, 0, 0, 1, 1).cell;
+      if (next !== zoom && cell(next) === cell(zoom)) same.push([ratio, zoom, next]);
+      if (next !== zoom && (direction > 0) !== (next > zoom)) same.push(["wrong way", ratio, zoom, next]);
+    }
+return { same, out3: [nextZoom(zooms, 1, -1, 3), nextZoom(zooms, 0.5, -1, 3)],
+         in1: nextZoom(zooms, 0.25, 1, 1),
+         ends: [nextZoom(zooms, 64, 1, 1), nextZoom(zooms, 0.125, -1, 1)] };""")
+
+    assert got["same"] == []
+    assert got["out3"] == [0.5, 0.125], "at 300%, 1/4 draws as 1/2 does, so it is passed over"
+    assert got["in1"] == 0.5
+    assert got["ends"] == [64, 0.125]
+
+
+def test_the_stage_handles_every_pointer_and_never_blanks():
+    """Static guards for the behaviour the harness scenarios exercise."""
+    import re
+
+    script = web.page().decode()
+    markup = (pathlib.Path(web.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+    assert 'view.addEventListener("contextmenu", (event) => event.preventDefault());' in script
+    assert 'view.addEventListener("lostpointercapture"' in script
+    down = _page_functions("endStroke")
+    assert "event.pointerId !== drag.id" in down
+    keyboard = script[script.index('window.addEventListener("keydown"'):]
+    assert keyboard.index('"Escape" && drag.on') < keyboard.index("if (drag.on && !drag.pan) return;")
+    showing = _page_functions("showFrame")
+    assert "doc.buf = null" not in showing and "showStageNote(" in showing
+    assert 'id="stagenote"' in markup and 'id="retry"' in markup and 'id="saving"' in markup
+    assert 'id="count"' in markup and 'data-icon="picklayer"' in markup
+    # One paint per screen frame, and the checker is one fill.
+    assert "requestAnimationFrame(" in _page_functions("draw")
+    painting = _page_functions("paint")
+    assert "createPattern" in _page_functions("checker")
+    assert not re.search(r"for \(let y = 0; y \* tile", painting), "no square-by-square checker"
+    assert "closeRetired();" in showing and "bitmap.close()" in _page_functions("closeRetired")

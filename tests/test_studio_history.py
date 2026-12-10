@@ -266,7 +266,8 @@ def test_the_byte_budget_evicts_the_oldest_first(desktop):
     assert sum(p.stat().st_size for p in blobs.iterdir()) == 2000
 
 
-@pytest.mark.parametrize("value", ["lots", "0", "15", "65537", "-5", "1.5"])
+@pytest.mark.parametrize("value", ["lots", "0", "15", "65537", "-5", "1.5",
+                                   "\uff16\uff14", "\u0664\u0666", " 64", "64 ", "+64"])
 def test_an_undo_budget_that_is_not_a_size_stops_the_start(monkeypatch, value):
     monkeypatch.setenv("ASEPRITE_STUDIO_UNDO_MB", value)
     with pytest.raises(ValueError, match="ASEPRITE_STUDIO_UNDO_MB"):
@@ -601,6 +602,25 @@ def test_the_studio_folder_by_its_short_name_is_refused_too(desktop):
 
     assert workspace_file(f"{short}/undo/index.json", desktop.workspace) is None
     assert relative_name(desktop.workspace / short / "x.json", desktop.workspace) is None
+
+
+def test_the_studio_folder_spelled_in_capitals_is_refused_before_it_exists(desktop):
+    """With no .studio folder on disk, nothing resolves the name to its real spelling,
+    so only the case folding in `inside` stops `.STUDIO/x.json`. A file system that
+    tells the two names apart keeps them apart, and then `.STUDIO` is an ordinary folder."""
+    import shutil
+
+    from aseprite_mcp.studio.project import FOLDER, inside, relative_name, workspace_file
+
+    shutil.rmtree(desktop.workspace / ".studio")
+    capitals = desktop.workspace / ".STUDIO" / "x.json"
+    folds = os.path.normcase("A") == os.path.normcase("a")
+
+    assert not (desktop.workspace / ".studio").exists()
+    assert inside(capitals, desktop.workspace / FOLDER) is folds
+    assert (workspace_file(".STUDIO/x.json", desktop.workspace) is None) is folds
+    assert (relative_name(capitals, desktop.workspace) is None) is folds
+    assert workspace_file(".studio/x.json", desktop.workspace) is None
 
 
 def test_a_folder_swapped_for_a_link_after_loading_is_not_written_through(desktop):

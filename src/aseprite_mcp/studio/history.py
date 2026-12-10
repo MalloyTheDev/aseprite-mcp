@@ -100,11 +100,13 @@ class OutsideChange(Exception):
 
 def budget_from_environment() -> int:
     """The blob budget in bytes, from ASEPRITE_STUDIO_UNDO_MB. Raises ValueError."""
-    raw = os.environ.get(ENVIRONMENT, "").strip()
-    if not raw:
+    raw = os.environ.get(ENVIRONMENT, "")
+    if not raw.strip():
         return DEFAULT_BUDGET_MB * 1_000_000
     low, high = BUDGET_RANGE_MB
-    if not raw.isdigit() or not low <= int(raw) <= high:
+    # ASCII digits and nothing else: str.isdigit() also takes full-width and other
+    # scripts' digits, which int() reads, so a value no one can see is wrong would pass.
+    if not re.fullmatch(r"[0-9]+", raw) or not low <= int(raw) <= high:
         raise ValueError(f"{ENVIRONMENT} is {raw!r}; it is a whole number of megabytes from "
                          f"{low} to {high}.")
     return int(raw) * 1_000_000

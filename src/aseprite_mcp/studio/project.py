@@ -551,6 +551,7 @@ def _title_of(events: Any) -> str:
 
 OPENED = "opened.json"
 _MAX_FRAME = 100_000
+_MAX_OPENED_BYTES = 4096        # {version, file, frame}: a 260-character name fits many times
 
 
 class LastOpened:
@@ -594,8 +595,13 @@ class LastOpened:
 
     def load(self) -> dict[str, Any] | None:
         """{file, frame} as last saved, or None when there is nothing that can be reopened."""
+        # Read like the other records: a plain file of a sane size, never through a link,
+        # so a hand-made link or a huge file in its place is ignored rather than followed.
+        status = plain_file(self.path)
+        if status is None or status.st_size > _MAX_OPENED_BYTES:
+            return None
         try:
-            saved = read_json(self.path.read_text(encoding="utf-8"))
+            saved = read_json(self.path.read_bytes().decode("utf-8"))
         except (OSError, ValueError):
             return None
         if not isinstance(saved, dict) or saved.get("version") != VERSION:

@@ -599,6 +599,198 @@ console.log(JSON.stringify(points));
 TILE = 4
 
 
+# ---- the layer being drawn on ------------------------------------------------------------
+
+_LAYER_JS = ("hex", "colourIn", "putColour", "rowsToBytes", "selectedIn", "pixelSet", "floodArea",
+             "hsl", "stepShade")
+
+
+def _run_js_file(code: str, folder: Path):
+    """As _run_js, from a file: a whole layer's pixels are too long for a command line."""
+    import subprocess
+
+    script = folder / "page.js"
+    script.write_text(code, encoding="utf-8")
+    done = subprocess.run([_node_or_skip(), str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _two_layers(page: Page, made: list[str], size: int) -> tuple[str, str]:
+    """A sprite with its first layer under a new one, "Top"; the first layer's name."""
+    name = _sprite_of(page, made, size, size)
+    bottom = page.get(f"/api/sprite?file={name}")["layers"][0]["name"]
+    page.post("/api/layer", {"file": name, "action": "add", "name": "Top"})
+    return name, bottom
+
+
+def _layer_rows(page: Page, name: str, layer: str, size: int) -> list[list[str]]:
+    """The whole layer, read as the page reads it: one /api/pixels call, which the server
+    reads in bands when it is over 4,096 pixels."""
+    from urllib.parse import quote
+
+    return page.get(f"/api/pixels?file={name}&layer={quote(layer)}&x=0&y=0&w={size}&h={size}&frame=1")["rows"]
+
+
+def test_shade_on_a_layer_steps_that_layer_s_colours_not_the_ones_shown_from_below(live, made, tmp_path):
+    """Shade on Top over a pixel shown from the layer below used to work the new colour out
+    from the picture of every layer and write it to Top."""
+    _node_or_skip()
+    size = 80                                     # 6,400 pixels: the layer is read in two bands
+    name, bottom = _two_layers(live, made, size)
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": bottom,
+                            "pixels": [{"x": 10, "y": 10, "color": RED}]})
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": "Top",
+                            "pixels": [{"x": 12, "y": 12, "color": "#808080"}]})
+    rows = _layer_rows(live, name, "Top", size)
+    shown = live.get(f"/api/pixels?file={name}&x=0&y=0&w={size}&h={size}&frame=1")["rows"]
+
+    code = _page_js(*_LAYER_JS) + f"""
+const ERASE = "#00000000";
+// the colours the sprite uses, as the swatches count them: a darker red and a darker grey
+const doc = {{ used: ["#ff0000", "#800000", "#808080", "#404040"] }};
+const size = {size}, layer = rowsToBytes({json.dumps(rows)}, size, size);
+const picture = rowsToBytes({json.dumps(shown)}, size, size);
+const shade = (data) => [[10, 10], [12, 12]].map(([x, y]) => {{
+  const now = colourIn(data, size, x, y);
+  return now === ERASE || now.length !== 7 ? null : {{ x, y, color: stepShade(now, false) }};
+}}).filter(Boolean);
+console.log(JSON.stringify({{ layer: shade(layer), picture: shade(picture), read: Boolean(layer) }}));
+"""
+    shaded = _run_js_file(code, tmp_path)
+    assert shaded["read"], "the whole layer came back as a grid the page can read"
+    from_picture = [{"x": 10, "y": 10, "color": "#800000"}, {"x": 12, "y": 12, "color": "#404040"}]
+    assert shaded["picture"] == from_picture, "from the picture, the red shown below would be shaded onto Top"
+    assert shaded["layer"] == [{"x": 12, "y": 12, "color": "#404040"}]
+
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": "Top", "pixels": shaded["layer"]})
+
+    assert live.pixel(name, 12, 12, layer="Top") == "#404040ff"
+    assert live.pixel(name, 10, 10, layer="Top") == "#00000000", "Top has nothing where it had nothing"
+    assert _layer_rows(live, name, bottom, size)[10][10].lower() == RED + "ff"
+
+
+def test_a_fill_on_a_layer_covers_that_layer_s_region_whatever_the_others_show(live, made, tmp_path):
+    """The fill's region comes from the layer it fills: a wall on the layer below does not
+    stop it, a wall on its own layer does."""
+    _node_or_skip()
+    size = 70                                     # 4,900 pixels, two bands
+    name, bottom = _two_layers(live, made, size)
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": bottom,
+                            "pixels": [{"x": 30, "y": y, "color": RED} for y in range(size)]})
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": "Top",
+                            "pixels": [{"x": 50, "y": y, "color": BLUE} for y in range(size)]})
+    rows = _layer_rows(live, name, "Top", size)
+
+    code = _page_js(*_LAYER_JS) + f"""
+const ERASE = "#00000000", size = {size};
+const layer = rowsToBytes({json.dumps(rows)}, size, size);
+const area = floodArea({{ x: 5, y: 5 }}, layer, size, size, null, 20000);
+const pixels = pixelSet(area, {{ size: 1, mirror: false, w: size, h: size, sel: null, dither: false }});
+console.log(JSON.stringify(pixels.map(([x, y]) => ({{ x, y, color: "#00ff00" }}))));
+"""
+    pixels = _run_js_file(code, tmp_path)
+    assert len(pixels) == 50 * size
+
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": "Top", "pixels": pixels})
+
+    top = _layer_rows(live, name, "Top", size)
+    assert {top[y][x].lower() for y in range(size) for x in range(50)} == {"#00ff00ff"}, \
+        "filled up to Top's own wall, through the wall on the layer below"
+    assert {top[y][50].lower() for y in range(size)} == {BLUE + "ff"}
+    assert {top[y][x].lower() for y in range(size) for x in range(51, size)} == {"#00000000"}
+    below = _layer_rows(live, name, bottom, size)
+    assert {below[y][30].lower() for y in range(size)} == {RED + "ff"} and below[5][5].lower() == "#00000000"
+
+
+def _picture(page: Page, name: str) -> list[list[str]]:
+    """The frame as the stage shows it: the studio's render, every layer together."""
+    import io
+
+    from PIL import Image
+
+    _, data = page.get_bytes(f"/api/preview?file={name}&frame=1&scale=1")
+    image = Image.open(io.BytesIO(data)).convert("RGBA")
+    return [["#{:02x}{:02x}{:02x}{:02x}".format(*image.getpixel((x, y))) for x in range(image.width)]
+            for y in range(image.height)]
+
+
+def _seen(rows: list[list[str]]) -> list[str]:
+    """The first three pixels as a tool works from them: an empty pixel is empty, whatever
+    colour it carries."""
+    return ["empty" if colour.lower().endswith("00") else colour.lower() for colour in rows[0][:3]]
+
+
+def test_the_picture_of_a_one_layer_sprite_is_not_its_layer_under_a_cel_s_opacity(live, made):
+    """Why the page reads the layer of a sprite with one layer instead of taking the stage's
+    picture for it: a cel's opacity, which the sprite's description does not give, scales
+    every pixel of the picture. Blend modes, a Background layer and an indexed sprite's
+    transparent index leave the picture equal to the layer as a tool sees it."""
+    from aseprite_mcp.tools import cels, layers, palette
+    from aseprite_mcp.tools import sprite as sprite_tools
+
+    changes = {
+        "none": lambda name, layer: None,
+        "cel opacity": lambda name, layer: cels.set_cel_opacity(name, layer, 1, 128),
+        "layer opacity": lambda name, layer: layers.set_layer_properties(name, layer, opacity=128),
+        "hidden": lambda name, layer: layers.set_layer_properties(name, layer, visible=False),
+        "multiply": lambda name, layer: layers.set_layer_properties(name, layer, blend_mode="multiply"),
+        "background": lambda name, layer: sprite_tools.convert_layer_to_background(name, layer),
+        "transparent index": lambda name, layer: (sprite_tools.set_color_mode(name, "indexed"),
+                                                  palette.set_transparent_color(name, 1)),
+    }
+    equal = {}
+    for what, change in changes.items():
+        name = _sprite_of(live, made, 4, 4)
+        live.post("/api/edit", {"file": name, "frame": 1, "pixels": [
+            {"x": 0, "y": 0, "color": RED}, {"x": 1, "y": 0, "color": "#00ff0080"},
+            {"x": 2, "y": 0, "color": "#2040c0"}]})
+        change(name, live.get(f"/api/sprite?file={name}")["layers"][0]["name"])
+        info = live.get(f"/api/sprite?file={name}")["layers"]
+        assert len(info) == 1
+        equal[what] = _seen(_layer_rows(live, name, info[0]["name"], 4)) == _seen(_picture(live, name))
+        if what == "cel opacity":
+            assert info[0]["opacity"] == 255 and "celOpacity" not in info[0], "the description cannot tell"
+
+    assert equal == {"none": True, "cel opacity": False, "layer opacity": False, "hidden": False,
+                     "multiply": True, "background": True, "transparent index": True}
+
+
+def test_erasing_a_pixel_a_layer_does_not_have_still_makes_an_undo_step(live, made):
+    """Why the eraser on a layer it could not read checks the box it covers before writing:
+    a write that changes no pixel is still saved and kept as a step Undo would take."""
+    name, _ = _two_layers(live, made, 4)
+    before = live.get("/api/state")["undo_next"]
+
+    live.post("/api/edit", {"file": name, "frame": 1, "layer": "Top",
+                            "pixels": [{"x": 1, "y": 1, "color": "#00000000"}]})
+
+    after = live.get("/api/state")["undo_next"]
+    assert before["label"] != after["label"] and after["label"] == "You: draw pixels"
+    assert _layer_rows(live, name, "Top", 4)[1][1].lower() == "#00000000"
+
+
+def test_only_an_rgb_sprite_keeps_the_colour_a_write_sent(live, made):
+    """Why the page drops the layer it holds after a write to an indexed or grayscale sprite
+    and keeps it on an RGB one: the file keeps the sprite's own colour, not the one sent."""
+    from aseprite_mcp.tools import sprite as sprite_tools
+
+    kept = {}
+    for mode in ("rgb", "indexed", "grayscale"):
+        name = _sprite_of(live, made, 4, 4, (1, 0))          # one red pixel: indexed keeps red
+        if mode != "rgb":
+            sprite_tools.set_color_mode(name, mode)
+        info = live.get(f"/api/sprite?file={name}")
+        layer = info["layers"][0]["name"]
+        live.post("/api/edit", {"file": name, "frame": 1, "pixels": [
+            {"x": 0, "y": 0, "color": "#fe0101"}, {"x": 2, "y": 0, "color": "#00ff0080"}]})
+        kept[info["colorMode"]] = [colour.lower() for colour in _layer_rows(live, name, layer, 4)[0][:3]]
+
+    assert kept == {"rgb": ["#fe0101ff", RED + "ff", "#00ff0080"],
+                    "indexed": [RED + "ff", RED + "ff", RED + "ff"],
+                    "gray": ["#363636ff", "#363636ff", "#b6b6b680"]}, kept
+
+
 def _tilemap_sprite(page: Page, made: list[str]) -> str:
     """A 16 x 8 sprite with a tilemap layer of 4 px tiles; tile 1 is one red pixel at
     (1, 0), which lands somewhere different in each of the eight ways a tile can lie."""
