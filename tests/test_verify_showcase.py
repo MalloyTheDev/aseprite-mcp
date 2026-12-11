@@ -5,9 +5,11 @@ check about itself: a generator or an image missing from it is never compared, a
 run reports a pass. So the table is held to the scripts that exist, the images that are
 committed, and the README that documents both.
 
-"Exist" and "committed" mean what git tracks, not what is on disk. A generator someone
-is still drawing, or an image they have not added yet, is their work in progress and is
-not this table's business until `git add` makes it part of the tree.
+A generator script means what git tracks: one someone is still drawing is their work in
+progress and is not this table's business until `git add`. An image is different: every
+file in docs/assets/showcase, tracked or not yet added, must be a generator's output or a
+declared hand-made image. Otherwise the check passes on a tree where an image is still
+untracked and fails the moment it is committed.
 """
 
 from __future__ import annotations
@@ -55,6 +57,19 @@ def _tracked(root: Path, directory: str, pattern: str = "*") -> set[Path]:
     return on_disk & {root / name for name in proc.stdout.split("\0") if name}
 
 
+def _present(root: Path, directory: str) -> set[Path]:
+    """The files directly inside `directory` that git tracks or would add (untracked and
+    not ignored). Without git, every file on disk."""
+    on_disk = {p for p in (root / directory).glob("*") if p.is_file()}
+    if shutil.which("git") is None:
+        return on_disk
+    proc = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                "--", directory)
+    if proc.returncode != 0:
+        return on_disk
+    return on_disk & {root / name for name in proc.stdout.split("\0") if name}
+
+
 @pytest.fixture(scope="module")
 def verify():
     spec = importlib.util.spec_from_file_location("verify_showcase", SCRIPT)
@@ -74,13 +89,12 @@ def test_every_generator_script_is_run(verify):
 
 
 def test_every_published_file_is_committed_and_compared(verify):
-    published = [dest for outs in verify.GENERATORS.values() for _, dest in outs]
+    published = [dest for outs in verify.PUBLISHED.values() for _, dest in outs]
     assert len(published) == len(set(published)), "a committed path is listed twice"
-    absent = [p for p in published if not (REPO / p).is_file()]
+    absent = [p for p in [*published, *verify.HAND_MADE] if not (REPO / p).is_file()]
     assert not absent, f"listed as published but not in the repository: {absent}"
-    tracked = {f"docs/assets/showcase/{p.name}"
-               for p in _tracked(REPO, "docs/assets/showcase")}
-    uncompared = sorted(tracked - set(published))
+    present = {f"docs/assets/showcase/{p.name}" for p in _present(REPO, "docs/assets/showcase")}
+    uncompared = sorted(present - set(published) - set(verify.HAND_MADE))
     assert not uncompared, (
         f"showcase images no generator in verify_showcase.py accounts for: {uncompared}")
 
@@ -95,10 +109,9 @@ def copy_of_the_showcase(verify, tmp_path, monkeypatch):
     scripts.mkdir(parents=True)
     for name in (*verify.GENERATORS, *verify.HELPERS):
         (scripts / f"{name}.py").write_text("", encoding="utf-8")
-    for outs in verify.GENERATORS.values():
-        for _, dest in outs:
-            (tmp_path / dest).parent.mkdir(parents=True, exist_ok=True)
-            (tmp_path / dest).write_bytes(b"")
+    for dest in [*(d for outs in verify.PUBLISHED.values() for _, d in outs), *verify.HAND_MADE]:
+        (tmp_path / dest).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / dest).write_bytes(b"")
 
     def git(*args: str) -> None:
         proc = _git(tmp_path, *args)
@@ -110,16 +123,45 @@ def copy_of_the_showcase(verify, tmp_path, monkeypatch):
     return tmp_path, git
 
 
-def test_work_in_progress_is_not_held_to_the_table(verify, copy_of_the_showcase):
-    """A generator or an image that is on disk but not added to git must not fail a
-    contributor's checks. This runs the two table tests themselves, so going back to
-    listing the directory fails here."""
+def test_a_generator_not_yet_added_is_not_held_to_the_table(verify, copy_of_the_showcase):
+    """A generator script that is on disk but not added to git is work in progress. This
+    runs the table test itself, so going back to listing the directory fails here."""
     root, _ = copy_of_the_showcase
     (root / "scripts" / "showcase" / "drawing_it_now.py").write_text("", encoding="utf-8")
-    (root / "docs" / "assets" / "showcase" / "drawing_it_now.png").write_bytes(b"")
 
     test_every_generator_script_is_run(verify)
-    test_every_published_file_is_committed_and_compared(verify)
+
+
+def test_an_image_not_yet_added_is_reported_all_the_same(verify, copy_of_the_showcase):
+    """The blind spot this closes: the check read only tracked files, so an image that
+    nothing accounted for passed until it was committed and failed after."""
+    root, _ = copy_of_the_showcase
+    test_every_published_file_is_committed_and_compared(verify)       # clean to begin with
+    (root / "docs" / "assets" / "showcase" / "drawing_it_now.png").write_bytes(b"")
+
+    with pytest.raises(AssertionError, match=r"drawing_it_now\.png"):
+        test_every_published_file_is_committed_and_compared(verify)
+
+
+def test_the_hand_made_list_holds_exactly_the_screenshot_with_a_reason(verify):
+    """Nothing else can hide in it: it is pinned here, so adding an image means changing
+    this test as well, and an image a generator publishes cannot also be declared hand-made."""
+    assert set(verify.HAND_MADE) == {"docs/assets/showcase/studio.png"}
+    generated = {dest for outs in verify.PUBLISHED.values() for _, dest in outs}
+    assert not generated & set(verify.HAND_MADE)
+    for path, reason in verify.HAND_MADE.items():
+        assert (REPO / path).is_file(), path
+        assert len(reason) > 40 and "cannot be rebuilt" in reason, path
+
+
+def test_the_studio_group_runs_replay_and_names_the_nine_pieces(verify, tmp_path):
+    command = verify._command("studio", tmp_path)
+    assert command[1].replace("\\", "/").endswith("scripts/showcase/studio/replay.py")
+    assert "--all" in command and str(tmp_path / "studio-images") in command
+    written = [w for w, _ in verify.STUDIO]
+    assert len(written) == 9 and all(w.startswith("studio_") for w in written)
+    data = {p.stem for p in (SCRIPT.parent / "showcase" / "studio" / "data").glob("*.json")}
+    assert {w[len("studio_"):].rsplit(".", 1)[0] for w in written} == data
 
 
 def test_once_added_a_generator_and_its_image_must_be_listed(verify, copy_of_the_showcase):
@@ -168,8 +210,8 @@ def test_the_table_matches_the_showcase_readme(verify):
     without pinning the README's layout."""
     text = README.read_text(encoding="utf-8")
     absent = []
-    for name, outs in verify.GENERATORS.items():
-        absent += [f"{name}.py"] if f"{name}.py" not in text else []
+    for name, outs in verify.PUBLISHED.items():
+        absent += [f"{name}.py"] if f"{name}.py" not in text and name != "studio" else []
         for written, dest in outs:
             absent += [w for w in (written, Path(dest).name) if w not in text]
             if Path(dest).parent.as_posix() + "/" not in text:

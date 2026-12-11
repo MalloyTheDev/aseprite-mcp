@@ -55,15 +55,16 @@ uv run --locked python scripts/verify_showcase.py
 uv run --locked python scripts/verify_showcase.py --only items walk
 ```
 
-It takes about 3.5 minutes and runs all 13 generators into a temporary workspace that is
+It takes about 4 minutes and runs all 13 generators, and the nine studio pieces (see
+[Studio pieces](#studio-pieces)) as one more group named `studio`, into a temporary workspace that is
 deleted afterwards (`--workspace DIR` keeps the output in an empty directory you name,
 `--only` limits the run to the generators you list). It compares the SHA-256 of each of the
-18 published images with the copy at `HEAD`. It exits 0 when all are identical, 1 on any
+27 published images with the copy at `HEAD`. It exits 0 when all are identical, 1 on any
 difference, missing output or generator failure, and 2 when no editor is found or the
 workspace is not empty. A match ends with:
 
 ```text
-verify-showcase: 18 identical, 0 different, 0 missing of 18 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+verify-showcase: 27 identical, 0 different, 0 missing of 27 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
 verify-showcase: PASS
 ```
 
@@ -147,13 +148,23 @@ which the tool now accepts, are the case that showed it).
 
 `studio/extract.py` rebuilds the data files from a studio workspace's saved conversations,
 and `studio/costs.py` computes the tables in [`docs/STUDIO_COSTS.md`](../../docs/STUDIO_COSTS.md)
-from the same files and can check that page against them. `docs/assets/showcase/studio.png` is
-a real screenshot of the studio, not a generated image: it cannot be rebuilt, and the
-workspace path in its status bar has been painted over.
+from the same files and can check that page against them.
 
-These are not run by `scripts/verify_showcase.py`, because that compares published files
-with the committed ones for the generators above, and the studio pieces need the recorded
-conversations to be checked.
+`scripts/verify_showcase.py` rebuilds the nine pieces through `studio/replay.py` (the group
+`studio`: `studio_chest.png`, `studio_potion.png`, `studio_potion_sonnet.png`,
+`studio_potion_fable.png`, `studio_campfire.gif`, `studio_knight.gif`, `studio_dungeon.png`,
+`studio_mage_opus.gif` and `studio_mage_fable.gif`) and compares each byte for byte with the
+committed image, like every other generator, and under the same rule: it needs a real
+Aseprite. The recorded `.aseprite` files that `--compare` uses are not in the repository, so
+that frame by frame check is run by hand; the byte comparison of the images is what the
+verifier repeats.
+
+One image cannot be rebuilt: `docs/assets/showcase/studio.png` is a real screenshot of the
+studio, with the workspace path in its status bar painted over. It is declared in
+`HAND_MADE` in `scripts/verify_showcase.py`, with that reason, and is not compared.
+`tests/test_verify_showcase.py` pins that list to exactly this file, so no other image can
+be added to it without changing the test. Any other file in `docs/assets/showcase`, tracked
+or not yet added to git, must be a generator's output or fail the test.
 
 ## What these scripts assert
 
