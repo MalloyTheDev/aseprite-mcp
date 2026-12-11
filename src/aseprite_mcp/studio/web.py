@@ -55,7 +55,7 @@ from ..core.limits import MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS, MAX_TILE_LIST
 from ..tools.common import resolve_path
 from . import keys as key_checks
 from . import launch
-from .agent import EFFORTS, MODELS, Busy, Session
+from .agent import EFFORTS, MODELS, Busy, Session, relative_price
 from .history import OutsideChange
 from .keys import KeyStore, check_shape, looks_like_key, redact
 from .project import FOLDER, MAX_JSON_DEPTH, OPENED, LastOpened, TooDeep, read_json
@@ -171,6 +171,11 @@ def _sprite(filename: str) -> dict[str, Any]:
     from ..tools import palette as palette_tools
 
     info = inspect_tools.get_sprite_info(filename)
+    # Whether every cel is fully opaque, read from the file itself: the page lets the
+    # flattened picture stand in for a large one-layer sprite's layer only when it is,
+    # because a cel under full opacity blends its pixels into something else (issue 307).
+    path = info.get("path")
+    info["cels_opaque"] = bool(path) and asefile.lowest_cel_opacity(path) == 255
     info.pop("path", None)
     info.pop("filename", None)
     info["palette"] = palette_tools.get_palette(filename)["colors"][:256]
@@ -1025,9 +1030,14 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "model": session.model,
                 "effort": session.effort,
                 "models": list(MODELS),
+                # Each model's price against the default, for the picker's labels.
+                "model_prices": {name: relative_price(name) for name in MODELS},
                 "efforts": list(EFFORTS),
                 "spend_cap": session.spend_cap,
                 "review_passes": session.review_passes,
+                "last_review_cost": session.last_review_cost,
+                # The page waits a bound longer than this before a call counts as failed.
+                "aseprite_timeout": config.timeout(),
                 "attached": session.attached,
                 "style": session.style,
                 "workspace": str(config.workspace()),

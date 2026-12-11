@@ -154,7 +154,13 @@ That matters for a workspace you were sent or cloned: delete the link and start 
   it); its [palette](#the-palette); its [animation tags](#frames-and-tags); replacing one
   colour with another; export to PNG, GIF or a sprite sheet, at actual size or scaled up;
   and **Measure this frame**, which runs the same assessment Claude uses on its own work.
-- **The top bar**: the model, the effort, the cost meter and its limit.
+- **The top bar**: the model, the effort, the cost meter and its limit. Each model in the
+  picker shows its price against the default model's (for example "2x price" or "1/2
+  price"; the label is one of 1x, 2x, 1/2 or 1/40), from the same price table as the meter; a model that table does not list shows
+  its name alone. The model and the effort belong to the conversation: switch to another
+  in the Chats list and its own choice comes back with it. A model or effort named when the
+  studio was started (`--model`, `--effort` or the environment) wins over what a
+  conversation was left with, for that run.
 
 ### Drawing by hand
 
@@ -568,7 +574,16 @@ sight: at least 32 pixels of it stay on the stage.
 
 In the status bar, **Saving** shows while writes are on their way to the file, and **Not
 saved** shows when the server refused one, until the frame is next read from the file,
-which shows what it holds. The message names what was asked: "That stroke", "That
+which shows what it holds. A write the server takes and never answers is not waited on for
+ever: after a little more than twice the time Aseprite is allowed for one run (210 seconds
+with the default 90, the limit the studio reports) it counts as failed, one message says
+"The studio did not answer in time, so it may or may not have been kept." (it says nothing
+more), and the writes behind it go ahead. When nothing else is waiting and the write was to
+the frame on the stage, the frame is read from the file again rather than trusted either
+way. An answer that arrives after that is ignored. A stroke that was worked out on
+top of a write still waiting, which is then refused, is not sent, since its colours rest
+on pixels the file never had: a message says it was worked out from a change that was not
+saved and to draw it again. The message names what was asked: "That stroke", "That
 transform", "That change to the selection", "That erase" or "That paste was not saved",
 with the reason. When a frame cannot be read, for instance because Aseprite did
 not answer, the stage keeps the last picture it had and shows a note with **Retry**; it
@@ -720,14 +735,17 @@ the error's status, type and code.
   message box sets how many times: once by default, up to three, or not at all. A
   further pass only happens if the last one drew again. There is no review after a turn
   that only exported, retimed or renamed, or when Claude ended by asking you a question.
-  A pass is at most 12 model steps, and it is its own step for Undo, so Undo takes back
-  the review and keeps the turn. Each pass is a further round, which can be several
-  requests, so it costs more and usually draws better. If what is left under the spending
-  limit is less than the last pass cost, the next pass is skipped and a notice says so.
+  A pass is at most 6 model steps (a look, a fix or two and a look back; a pass that would
+  redraw is a turn of its own), and it is its own step for Undo, so Undo takes back the
+  review and keeps the turn. Each pass is a further round, which can be several requests,
+  so it costs more and usually draws better. What the last pass cost is shown beside the
+  picker ("last pass ~$0.12", an estimate), so the price of turning it up is in view where
+  it is chosen. If what is left under the spending limit is less than the last pass cost,
+  the next pass is skipped and a notice says so.
 - **Where Claude is guided.** The studio tells Claude to leave no helper files in the
-  workspace (it cannot delete one), and to look at an animation by rendering each frame
-  with `render_preview` and measuring the loop with `validate_loop`, not by exporting a
-  sheet and importing it back.
+  workspace (it cannot delete one), and to look at an animation with `render_preview` and
+  its `frames` list (up to 16 frames side by side, nothing written) and to measure the
+  loop with `validate_loop`, not by exporting a sheet and importing it back.
 - **House style.** **Style** opens notes that Claude is given at the start of every
   conversation in the workspace: palette, outline, light, mood. Four presets are there
   to start from. The notes are kept in `studio-style.txt` beside your sprites, so they
@@ -799,10 +817,15 @@ again before building on what it remembers.
 Each conversation is saved in the workspace, in its own file in `.studio/conversations`,
 after every round of a turn. Open the studio again and the last one you used is where you
 left it, and a crash costs at most the round that was in flight.
-Claude picks up its side of the conversation only when the model, and the studio's own
-instructions and tool list, are exactly what they were. After you update the studio, or
-change the model (between runs or in the middle of one), the conversation is still
-shown, but Claude starts fresh, and the window says so.
+Claude picks up its side of the conversation only when it was made with the same model and
+the same tools, the same names and the same argument schemas. After you update the
+studio in a way that changes those, or change the model (between runs or in the middle of
+one), the conversation is still shown, but Claude starts fresh, and the window says so.
+A change only in the wording, of the studio's instructions or of the tool descriptions,
+does not cost you the conversation: Claude keeps what was said, drawn and called, but not
+its earlier thinking, which is tied to the exact wording it was written under, and the
+first request after it writes the prompt cache again, once. The model and the effort are
+saved with the conversation and come back with it.
 
 Long conversations are summarised as they go (see [What it costs](#what-it-costs)), which
 keeps what Claude carries small. It does not shrink what the window shows and saves: the
@@ -814,9 +837,9 @@ conversation that saves again. Your sprite files are not affected either way.
 The files are plain text in your workspace: they hold what was said and drawn, and never
 the API key. The undo history is kept too (see above).
 
-The studio's instructions and tool list changed with the drawing guidance, so a
-conversation saved by an earlier build comes back as a transcript only, once. It is still
-shown and your files are as they were, but Claude starts fresh, and the window says so.
+The way a saved conversation is matched changed in this version, so every conversation
+saved before it comes back as a transcript only, once. It is still shown and your files
+are as they were, but Claude starts fresh, and the window says so.
 
 When the undo history cannot be kept in the workspace, undo works from copies in a folder
 of the studio's own, named `aseprite_studio_` and some letters, in your temporary folder.
@@ -832,7 +855,9 @@ The studio also remembers which sprite and frame were on the stage, in
 ## What it costs
 
 You pay Anthropic for the tokens, at the API rates for the model you chose. The studio
-adds nothing and there is no other charge.
+adds nothing and there is no other charge. What nine real pieces cost, run by run, with the
+tokens and the prices behind them, is in [What a studio piece costs](STUDIO_COSTS.md):
+between 25 cents for a potion and about 5.60 dollars for an animated mage.
 
 Four things keep that down:
 
@@ -843,12 +868,18 @@ Four things keep that down:
   available.
 - **What is sent is cached.** The tool list and the conversation so far are paid in full
   once and read back at the cache rate on the requests after it, for as long as you keep
-  working (the cache lasts five minutes between requests). One instruction is usually
+  working (the cache on the conversation lasts five minutes between requests). The system
+  block, which is the same on every request, is written for an hour, so a pause longer than
+  five minutes between turns does not pay for it again; that write costs twice the input
+  rate where a five-minute one costs 1.25 times, and the meter counts it at twice. One instruction is usually
   several requests, because each round of tool calls is one.
 - **Long conversations are summarised.** Every picture Claude renders stays in what it is
   sent, so without this each request would cost more than the last. Once what is sent
-  passes about 80 thousand tokens, the Anthropic API writes a summary of the older part
-  and the studio keeps the summary in place of it. The conversation shows a notice when
+  passes a line, the Anthropic API writes a summary of the older part and the studio keeps
+  the summary in place of it. The line is 80 thousand tokens for `claude-haiku-5-5`, which
+  charges more for the whole of a request over 100 thousand, and 300 thousand for the
+  other models, which charge the same per token at any length and for which a summary is
+  only an extra request. The conversation shows a notice when
   this happens, and everything said stays on screen. Claude keeps the facts: which files
   it made or changed, what you asked for, what is done and what is left. It no longer
   sees the earlier preview pictures, so it may render the sprite again before it judges
@@ -871,7 +902,13 @@ The limit is a guard in the app, worked out from a price table in the code, and 
 starts again when the studio does. Your Anthropic console is the record, and the monthly
 limit on the key is the one that cannot be bypassed.
 
-To spend less, pick `claude-sonnet-5-5` in the model picker, or lower the effort.
+Tool results are kept in the conversation without what Claude has no use for: the schema
+tag and the list of suggested next steps are left out, paths inside the workspace are
+written relative to it and the JSON is on one line. This is only in what is sent; the
+activity log shows a result as it was.
+
+To spend less, pick `claude-sonnet-5-5` in the model picker, or lower the effort. The
+picker shows how each model's price compares with the default's.
 
 ## Your API key
 

@@ -19,6 +19,7 @@ import io
 from mcp.server.mcpserver import Image
 
 from ..app import mcp
+from ..core import pixelmap
 from ..core.errors import ValidationFailed
 from ..core.limits import (
     MAX_CANVAS_DIMENSION,
@@ -163,15 +164,47 @@ def paint_tile_pixels(
     filename: str,
     layer: str,
     tile_index: int,
-    pixels: list[dict],
+    pixels: list[dict] | None = None,
     color: str | None = None,
     frame: int = 1,
+    rows: list[str] | None = None,
+    legend: dict | None = None,
 ) -> dict:
-    """Draw individual pixels into a tile's artwork (tile-local coordinates).
+    """Paint a tile's artwork, in tile-local coordinates, usually as a character map.
 
-    pixels: list of {"x", "y", "color"?}; falls back to the shared `color`.
+    The map form is `rows` plus `legend`, exactly as `draw_pixel_map` takes them: one
+    string per row, one character per pixel, every row the same length, starting at the
+    tile's top-left pixel. `"."` (or a legend value of `"transparent"`) leaves a pixel as
+    it is; a colour of `"#00000000"` erases it; a character the legend does not define is
+    refused. A ragged map is refused, naming the rows to pad or trim.
+
+    The per-pixel form is `pixels`, a list of {"x", "y", "color"?}, each falling back to
+    the shared `color`. Give one form or the other, not both, and no argument of the
+    other form (`color` with a map, `legend` with `pixels`).
+
+    Returns `pixels_written`, and `pixels_clipped` for any that fell outside the tile.
     """
-    if not pixels:
+    if (pixels is None) == (rows is None):
+        raise ValidationFailed(
+            "Give the tile's pixels one way: `rows` with a `legend` (a character map), or "
+            "`pixels` (a list of {x, y, color}).")
+    # An argument that belongs to the other form is refused, not ignored: a `color` sent
+    # with a map, or a `legend` sent with a pixel list, says the caller meant something
+    # the call would not do.
+    if rows is not None and color is not None:
+        raise ValidationFailed(
+            "`color` goes with `pixels`; a character map takes its colours from `legend`. "
+            "Leave `color` out, or send `pixels` instead of the map.")
+    if pixels is not None and legend is not None:
+        raise ValidationFailed(
+            "`legend` goes with `rows`; a pixel list takes its colours from each pixel or "
+            "from `color`. Leave `legend` out, or send `rows` instead of `pixels`.")
+    if rows is not None:
+        if legend is None:
+            raise ValidationFailed("A character map needs its `legend` too.")
+        plan = pixelmap.expand(rows, legend)
+        pixels = plan["pixels"]
+    elif not pixels:
         raise ValidationFailed("pixels must be non-empty.")
     check_list_length("pixels", pixels, MAX_PIXEL_LIST_LENGTH)
     default = parse_color(color) if color else None
@@ -195,17 +228,27 @@ def paint_tile_pixels(
     local im = ts:tile(ARG.index).image
     local default = nil
     if ARG.color ~= nil then default = to_pixel(spr, ARG.color) end
+    local written, clipped = 0, 0
     for _, p in ipairs(ARG.pixels) do
       local px = default
       if p.c ~= nil then px = to_pixel(spr, p.c) end
       if p.x >= 0 and p.y >= 0 and p.x < im.width and p.y < im.height then
         im:drawPixel(p.x, p.y, px)
+        written = written + 1
+      else
+        clipped = clipped + 1
       end
     end
     save_sprite(spr)
-    RESULT = { ok = true, index = ARG.index }
+    RESULT = { ok = true, index = ARG.index, pixels_written = written }
+    if clipped > 0 then RESULT.pixels_clipped = clipped end
     """
-    return run_lua(body, args)
+    result = run_lua(body, args)
+    if rows is not None:
+        result["map_width"] = plan["width"]
+        result["map_height"] = plan["height"]
+        result["pixels_transparent"] = plan["transparent"]
+    return result
 
 
 @mcp.tool()

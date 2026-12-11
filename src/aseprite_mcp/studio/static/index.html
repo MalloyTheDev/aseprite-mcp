@@ -14,8 +14,8 @@
   <div id="brand"><canvas data-icon="moon" width="11" height="11" class="pix"></canvas>Aseprite Studio<small>beta</small></div>
   <div id="crumb">No sprite open</div>
   <div class="group">
-    <select id="model" class="field" aria-label="Model" title="Which Claude model draws"></select>
-    <select id="effort" class="field" aria-label="Effort" title="How hard the model works on each step. Higher costs more."></select>
+    <select id="model" class="field" aria-label="Model" title="Which Claude model draws, with its price beside the default's. Kept with each conversation."></select>
+    <select id="effort" class="field" aria-label="Effort" title="How hard the model works on each step. Higher costs more. Kept with each conversation."></select>
   </div>
   <button id="spend" title="What this session has cost. Click to set the limit."><span id="spendtext">No spend yet</span><i><b id="spendbar"></b></i></button>
   <span id="keystate" role="status" hidden></span>
@@ -258,6 +258,7 @@
           <select id="review" class="field" aria-label="Review passes" title="After Claude draws, the studio shows it the result and asks it to look again as a critic. Each pass costs one more round.">
             <option value="0">No review</option><option value="1">Review once</option>
             <option value="2">Review twice</option><option value="3">Review three times</option></select>
+          <span id="reviewcost" title="What the last review pass cost, an estimate"></span>
           <span id="working"></span>
           <button type="button" id="stop" class="btn stop" hidden>Stop</button>
           <button type="submit" id="send" class="btn go">Send</button></div>

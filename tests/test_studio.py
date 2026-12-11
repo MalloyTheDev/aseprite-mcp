@@ -238,6 +238,53 @@ def test_an_image_result_goes_back_as_an_image_the_model_can_see(monkeypatch):
     assert outcome.images == [{"media_type": "image/png", "data": "QUJD"}]
 
 
+def test_a_result_goes_into_the_history_without_what_only_an_mcp_client_uses(monkeypatch, tmp_path):
+    """Absolute paths become workspace-relative names, the manifest's schema tag and next
+    steps are left out, and the indentation goes; the person's log keeps the full text."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(workspace))
+    outside = str(tmp_path / "elsewhere.png")
+    full = json.dumps({"ok": True, "schema_version": "workflow_manifest.v1",
+                       "suggested_next_actions": ["render_preview"],
+                       "path": str(workspace / "heroes" / "knight.aseprite"),
+                       "workspace": str(workspace), "outside": outside,
+                       "files": [str(workspace / "a.png")], "note": "kept"}, indent=2)
+
+    async def call_tool(_name, _arguments):
+        return NS(content=[NS(type="text", text=full)], is_error=False)
+
+    monkeypatch.setattr(toolbox, "_server", lambda: NS(call_tool=call_tool))
+    outcome = toolbox.call("export_png", {})
+
+    kept = json.loads(outcome.content[0]["text"])
+    assert kept == {"ok": True, "path": "heroes/knight.aseprite", "workspace": ".",
+                    "outside": outside, "files": ["a.png"], "note": "kept"}
+    assert "\n" not in outcome.content[0]["text"]
+    assert outcome.text == full
+    assert toolbox.for_history("not json") == "not json"
+    assert toolbox.for_history("[1, 2]") == "[1, 2]"
+
+
+def test_a_result_that_cannot_be_trimmed_goes_into_the_history_as_it_came(monkeypatch):
+    """`call` never raises: a trimming that fails keeps the tool's text unchanged."""
+    deep = "[" * 100_000 + "]" * 100_000
+    nested = '{"a": ' + "[" * 5_000 + "]" * 5_000 + "}"
+
+    async def call_tool(_name, _arguments):
+        return NS(content=[NS(type="text", text=deep), NS(type="text", text=nested)], is_error=False)
+
+    monkeypatch.setattr(toolbox, "_server", lambda: NS(call_tool=call_tool))
+    outcome = toolbox.call("get_sprite_info", {})
+    assert [block["text"] for block in outcome.content] == [deep, nested]
+
+    def broken(_value, _workspace):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(toolbox, "_workspace_relative", broken)
+    assert toolbox.for_history('{"path": "x"}') == '{"path": "x"}'
+
+
 def test_a_crash_is_reported_without_its_details(monkeypatch, capsys):
     async def call_tool(_name, _arguments):
         raise RuntimeError("secret internal state")
@@ -296,14 +343,34 @@ def test_the_request_asks_for_older_history_to_be_summarised_past_a_threshold():
 
     assert request["context_management"] == {"edits": [{
         "type": "compact_20260112",
-        "trigger": {"type": "input_tokens", "value": agent.COMPACT_AT},
+        "trigger": {"type": "input_tokens", "value": agent.compact_at(agent.DEFAULT_MODEL)},
         "instructions": agent._COMPACTION,
     }]}
-    assert 50_000 <= agent.COMPACT_AT < 100_000, "above the API's floor, below Haiku's price step"
     said = agent._COMPACTION
     for needed in ("filename", "layers", "palette", "style", "unfinished", "tool search",
                    "no longer visible", "render_preview", "Do not call any tools", "text only"):
         assert needed in said, needed
+
+
+@pytest.mark.parametrize(("model", "line"), [
+    ("claude-haiku-5-5", 80_000),
+    ("claude-opus-5-5", 300_000),
+    ("claude-sonnet-5-5", 300_000),
+    ("claude-fable-5-2", 300_000),
+    ("claude-unknown-9", 80_000),
+])
+def test_the_compaction_line_is_set_per_model(model, line):
+    """Haiku 5.5 charges its long-prompt rates for a whole request over 100,000 prompt
+    tokens, so it is summarised before that; the others have one price to their 1M
+    window, where a summary is only cost, so they wait much longer. A model with no known
+    prices gets the cautious line."""
+    assert agent.compact_at(model) == line
+    assert agent.COMPACT_FLOOR <= line < 1_000_000
+    if model in agent.LONG_PROMPT_PRICES:
+        assert line < agent.LONG_PROMPT_PRICES[model][0]
+    session = Session(lambda: None, tools=_Tools())
+    session.model = model
+    assert session._request()["context_management"]["edits"][0]["trigger"]["value"] == line
 
 
 def test_the_system_prompt_is_cached_on_its_own_as_well_as_the_conversation():
@@ -312,8 +379,8 @@ def test_the_system_prompt_is_cached_on_its_own_as_well_as_the_conversation():
     request = Session(lambda: None, tools=_Tools())._request()
 
     assert request["system"] == [{"type": "text", "text": agent.SYSTEM + agent._FIND_THE_REST,
-                                  "cache_control": {"type": "ephemeral"}}]
-    assert request["cache_control"] == {"type": "ephemeral"}
+                                  "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+    assert request["cache_control"] == {"type": "ephemeral"}, "the conversation stays at 5 minutes"
 
 
 def test_the_model_is_told_to_search_only_when_tools_are_deferred():
@@ -709,6 +776,32 @@ def test_spend_is_priced_per_request_at_the_model_that_answered():
     assert usage.requests == 1 and not usage.rough
     assert usage.cost == pytest.approx(4.0 + 20.0 + 0.20 + 5.0)
     assert usage.as_event()["estimated_cost"] == usage.cost
+
+
+def test_the_model_picker_shows_each_price_against_the_default():
+    assert agent.DEFAULT_MODEL == "claude-opus-5-5" and agent.DEFAULT_EFFORT == "medium"
+    assert [agent.relative_price(m) for m in agent.MODELS] == ["1x", "1/2", "1/40", "2x"]
+    assert agent.relative_price("claude-unlisted-1") == ""
+    for model, (per_input, per_output, _read) in agent.PRICES.items():
+        assert per_output / per_input == 5, f"{model}: input and output keep one ratio"
+
+
+def test_an_hour_long_cache_write_is_priced_at_twice_the_input_rate():
+    """The system block is written for an hour (2x); the rest of a write is five-minute
+    (1.25x). Without the split in the response, every write is priced at 1.25x."""
+    usage = Usage()
+    split = NS(ephemeral_1h_input_tokens=600_000, ephemeral_5m_input_tokens=400_000)
+    usage.add(_used(cache_creation_input_tokens=1_000_000, cache_creation=split), "claude-opus-5-5")
+    assert usage.cost == pytest.approx(0.6 * 4.0 * 2.0 + 0.4 * 4.0 * 1.25)
+
+    plain = Usage()
+    plain.add(_used(cache_creation_input_tokens=1_000_000), "claude-opus-5-5")
+    assert plain.cost == pytest.approx(4.0 * 1.25)
+
+    odd = Usage()
+    odd.add(_used(cache_creation_input_tokens=10, cache_creation=NS(ephemeral_1h_input_tokens=50)),
+            "claude-opus-5-5")
+    assert odd.cost == pytest.approx(10 * 4.0 * 2.0 / 1_000_000), "never more hour than written"
 
 
 def test_switching_to_a_cheap_model_does_not_wipe_out_what_a_dear_one_spent():
@@ -2176,6 +2269,7 @@ def test_a_chat_turn_streams_its_events_and_ends_with_done(studio):
     state = json.loads(_http(server, "/api/state")[1])
     assert state["busy"] is False and state["usage"]["requests"] == 2
     assert state["spend_cap"] == agent.DEFAULT_SPEND_CAP and agent.DEFAULT_MODEL in state["models"]
+    assert state["model_prices"]["claude-sonnet-5-5"] == "1/2" and state["last_review_cost"] is None
 
 
 def test_a_key_pasted_into_the_conversation_is_stopped_at_the_door(studio):
@@ -8277,7 +8371,9 @@ def test_the_working_line_has_its_place_beside_stop():
 def test_the_studio_says_how_to_look_at_an_animation_without_leaving_files():
     said = " ".join(agent.SYSTEM.split())
     assert "Leave no helper files in the workspace" in said
-    assert "`render_preview` each frame" in said and "do not export a sheet and import it back" in said
+    assert "`render_preview` with `frames=[1, 2, 3, 4]`" in said and "writes nothing" in said
+    assert "`validate_loop`" in said and "Do not export a sheet to look at it" in said
+    assert "validate_loop" in toolbox.EVERYDAY
     assert "every row must be exactly the map's width" in said
 
 

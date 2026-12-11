@@ -31,8 +31,7 @@ _INSTRUCTIONS_SHA256 = "e4c76c8ffb512e3ce9008c95a87663d0d0d7e43b12d6b076d0dd4abb
 _SIZE_BUDGET = 80_000
 # Tools the prompt names that are deliberately left deferred: each is for a step most
 # turns never reach, and the prompt tells the model to search for what it cannot see.
-_DEFERRED_ON_PURPOSE = {"export_game_asset_bundle", "import_spritesheet", "export_motion_trail",
-                        "validate_loop"}
+_DEFERRED_ON_PURPOSE = {"export_game_asset_bundle", "import_spritesheet", "export_motion_trail"}
 
 
 @pytest.fixture(autouse=True)
@@ -106,9 +105,9 @@ def test_every_tool_the_prompt_names_is_loaded_or_a_deliberate_exception():
 
 def test_the_everyday_list_holds_the_reference_route_and_removed_nothing():
     for name in ("import_image", "quantize_palette", "normalize_edge_runs", "draw_pixel_map",
-                 "get_pixels", "render_preview", "apply_operations"):
+                 "get_pixels", "render_preview", "apply_operations", "validate_loop"):
         assert name in toolbox.EVERYDAY
-    assert len(toolbox.EVERYDAY) == 31 and _registered() >= toolbox.EVERYDAY
+    assert len(toolbox.EVERYDAY) == 32 and _registered() >= toolbox.EVERYDAY
 
 
 def test_the_loaded_definitions_and_the_prompt_stay_under_the_size_budget():
@@ -246,7 +245,7 @@ def test_the_review_stops_after_its_own_step_cap(desktop):
     reason = session.run_turn("draw", lambda _e: None)
 
     assert reason == "max_steps" and len(claude.requests) == 2 + agent.REVIEW_STEPS
-    assert agent.REVIEW_STEPS == 12 and agent.MAX_STEPS == 80
+    assert agent.REVIEW_STEPS == 6 and agent.MAX_STEPS == 80
 
 
 def test_each_pass_s_cost_is_kept_on_its_event_and_a_pass_without_room_is_skipped(desktop):
@@ -266,6 +265,7 @@ def test_each_pass_s_cost_is_kept_on_its_event_and_a_pass_without_room_is_skippe
     assert len(cost) == 1 and cost[0]["cost"] > 0
     review = next(e for e in session.events if e["type"] == "review")
     assert review["cost"] == cost[0]["cost"]
+    assert session.last_review_cost == cost[0]["cost"], "the page shows it beside the switch"
 
     # Every scripted request costs the same, so the next turn's own two requests cost
     # what the pass did. After them, leave half that: the next pass is skipped, and said.
@@ -279,6 +279,7 @@ def test_each_pass_s_cost_is_kept_on_its_event_and_a_pass_without_room_is_skippe
 
 def test_the_default_is_one_review_pass():
     assert Session(lambda: None, tools=_Tools()).review_passes == 1
+    assert Session(lambda: None, tools=_Tools()).last_review_cost is None
 
 
 def test_a_turn_logs_tool_names_counts_and_searches_but_no_arguments(desktop, capsys):

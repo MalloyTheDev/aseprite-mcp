@@ -7,10 +7,15 @@ previous copy and never half of a new one.
 
 Two things are saved and they are restored on different terms. The transcript, which is
 what the page shows, always comes back. The history, which is what Claude is sent, comes
-back only if the model, the system prompt and the tool list are exactly what they were:
-a history replayed against a different prompt is at best wasted cache and at worst
-refused, because the thinking in it is bound to the request it was produced under. When
-they differ, the transcript is shown and Claude starts fresh, and the page says so.
+back when it was made with the same model and the same tools: the same names and the
+same argument schemas (`fingerprint`), and the same `HISTORY_VERSION`. When those differ
+the transcript is shown and Claude starts fresh, and the page says so.
+
+The wording of the system prompt and of the tool descriptions is kept apart (`wording`).
+A thinking block is bound to the exact request it was produced under, so a history whose
+wording has changed since is replayed without its thinking blocks: Claude keeps what was
+said, drawn and called, and a rewording of the prompt does not cost anyone their
+conversation. The first request after it writes the prompt cache again, once.
 
 The file is plain JSON in the workspace. It holds what was said and drawn, never the
 API key, which is stopped before it can enter a conversation.
@@ -135,10 +140,43 @@ def plain(value: Any) -> Any:
     return {key: plain(item) for key, item in vars(value).items()}
 
 
+# Raised by hand when a change of the studio's means an old history must not be replayed
+# even though the model and the tools' schemas are unchanged (a new kind of block in the
+# history, a change in what a tool result means). Wording changes do not need it. 2 is the
+# split of the fingerprint into what a history needs and how the prompt is worded; every
+# conversation saved before it starts fresh once.
+HISTORY_VERSION = 2
+
+
 def fingerprint(request: dict[str, Any]) -> str:
-    """What a history was produced under: the model, the system prompt and the tools."""
-    basis = json.dumps([request["model"], request["system"], request["tools"]], sort_keys=True)
+    """What a history needs to be replayed: the model and each tool's name and schema."""
+    tools = [[tool.get("name"), tool.get("type"), tool.get("input_schema"),
+              bool(tool.get("defer_loading"))] for tool in request["tools"]]
+    basis = json.dumps([HISTORY_VERSION, request["model"], tools], sort_keys=True)
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+
+def wording(request: dict[str, Any]) -> str:
+    """How the request is worded: the system prompt and the tool descriptions."""
+    basis = json.dumps([request["system"], [tool.get("description") for tool in request["tools"]]],
+                       sort_keys=True)
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()
+
+
+def without_thinking(messages: list[Any]) -> list[Any]:
+    """`messages` with every thinking block taken out, for a history replayed under new
+    wording: a thinking block is only valid under the request it was produced under."""
+    kept: list[Any] = []
+    for message in messages:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list) and message.get("role") == "assistant":
+            blocks = [b for b in content if not (isinstance(b, dict)
+                      and b.get("type") in ("thinking", "redacted_thinking"))]
+            if not blocks:
+                continue
+            message = {**message, "content": blocks}
+        kept.append(message)
+    return kept
 
 
 def _replace_with(path: Path, data: bytes) -> None:
@@ -167,15 +205,16 @@ class ConversationFile:
         self.path = Path(path)
 
     def save(self, *, fingerprint: str, messages: list[Any], events: list[dict[str, Any]],
-             style: str | None = None) -> bool:
+             style: str | None = None, wording: str | None = None) -> bool:
         """Write the conversation. Never raises: a failed save must not fail a turn.
 
         `style` is the style notes this conversation has been given, so that notes
         edited between runs are recognised as new.
         """
         try:
-            packed = json.dumps({"version": VERSION, "fingerprint": fingerprint, "style": style,
-                                 "messages": plain(messages), "events": events}).encode("utf-8")
+            packed = json.dumps({"version": VERSION, "fingerprint": fingerprint, "wording": wording,
+                                 "style": style, "messages": plain(messages),
+                                 "events": events}).encode("utf-8")
             if len(packed) > MAX_BYTES:
                 print("aseprite-studio: the conversation is too large to keep saving",
                       file=sys.stderr)

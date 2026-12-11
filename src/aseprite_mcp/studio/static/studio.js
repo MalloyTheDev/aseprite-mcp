@@ -24,10 +24,28 @@ function api(path, body) {
   }
   return fetch(path, options);
 }
+// How long a call waits before it counts as failed (issue 304): longer than two of the
+// server's Aseprite runs, each bounded by its own timeout, which the state reports. Without
+// it, a request the server took and never answered would hold every write behind it.
+let serverTimeout = 90;
+function takeServerTimeout(seconds) {
+  const value = Number(seconds);
+  if (Number.isFinite(value) && value > 0) serverTimeout = value;
+}
+function callBound() { return (2 * serverTimeout + 30) * 1000; }
 async function call(path, body) {
-  let reply;
-  try { reply = await api(path, body); } catch (problem) { return { ok: false, error: "The studio is not answering. Is it still running?" }; }
-  const data = await reply.json().catch(() => ({}));
+  let timer = 0;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(null), callBound()); });
+  const answer = (async () => { const reply = await api(path, body); return { reply, data: await reply.json().catch(() => ({})) }; })();
+  answer.catch(() => {});      // one that fails after the bound has nobody left to tell
+  let got;
+  try { got = await Promise.race([answer, late]); } catch (problem) { clearTimeout(timer); return { ok: false, error: "The studio is not answering. Is it still running?" }; }
+  clearTimeout(timer);
+  // The request may still land. The message claims nothing about what happens next: a
+  // write that was answered late drops the held layer and marks the stage out of date, but
+  // whether the frame is read at once depends on what else is waiting and on the frame shown.
+  if (got === null) return { ok: false, late: true, error: "The studio did not answer in time, so it may or may not have been kept." };
+  const { reply, data } = got;
   // `outside`: an undo or redo the person has to confirm first (see stepBack).
   if (!reply.ok) return { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
   return Object.assign({ ok: true }, data);
@@ -519,6 +537,7 @@ async function openFile(file, keep, how) {
   doc.file = file; doc.w = info.width; doc.h = info.height;
   doc.frames = info.frames || [{ duration: 0.1 }];
   doc.layers = info.layers || [];
+  doc.celsOpaque = info.cels_opaque === true;
   doc.palette = info.palette || [];
   doc.mode = info.colorMode || "";
   doc.tags = info.tags || [];
@@ -2178,7 +2197,7 @@ function forgetLayer() { lay.data = null; lay.token += 1; lay.asking = ""; }
 function settleWrite(job, ok) {
   const i = lineJobs.indexOf(job);
   if (i >= 0) lineJobs.splice(i, 1);
-  if (!ok) { dropLayer(); return; }
+  if (!ok) { job.refused = true; dropLayer(); return; }
   const t = lay.target;
   if (!lay.data || !t || job.file !== t.file || job.layer !== t.layer) return;
   if (job.frame !== t.frame || !job.exact) { dropLayer(); return; }   // frames may share one cel
@@ -2186,10 +2205,12 @@ function settleWrite(job, ok) {
 }
 function exactColours() { return doc.mode === "rgb"; }
 // The layer's pixels as they will be once the write line is through, for `where`, or null
-// when that is not known.
+// when that is not known. `basis` is the waiting writes painted in: a stroke worked out from
+// these pixels carries it, and is not sent if one of them is refused (issue 306).
 function layerFor(where) {
   if (!where || !lay.data || !lay.target || layerKey(lay.target) !== layerKey(where) || lay.w !== doc.w || lay.h !== doc.h) return null;
   let data = lay.data;
+  const basis = [];
   for (const job of lineJobs) {
     if (job.kind === "read" || job.kind === "keeps") continue;
     if (job.kind !== "write") return null;
@@ -2197,8 +2218,9 @@ function layerFor(where) {
     if (job.frame !== where.frame || !job.pixels || !job.exact) return null;
     if (data === lay.data) data = data.slice();
     paintBytes(data, lay.w, job.pixels);
+    basis.push(job);
   }
-  return { data, w: lay.w, h: lay.h };
+  return { data, w: lay.w, h: lay.h, basis };
 }
 // Whether the stage's picture can stand in for the layer: one layer, shown at full strength.
 // Used only for sprites too large to read layer by layer. Measured in Aseprite, the picture
@@ -2206,9 +2228,12 @@ function layerFor(where) {
 // or when its cel's opacity is (which the sprite's description does not say); blend modes,
 // a Background layer and an indexed sprite's transparent index change nothing. So a sprite
 // small enough to read always has its layer read, whatever its layers are.
+// The stage's flattened picture equals the layer's own pixels only with one visible layer
+// at full opacity whose cels are all at full opacity too; the server reads the cels'
+// opacity from the file, and anything but a plain yes is a no (issue 307).
 function oneLayer() {
   const l = doc.layers || [];
-  return l.length === 1 && !l[0].isGroup && l[0].isVisible !== false && !(l[0].opacity < 255);
+  return l.length === 1 && !l[0].isGroup && l[0].isVisible !== false && !(l[0].opacity < 255) && doc.celsOpaque === true;
 }
 function layerTooBig() { return doc.w * doc.h > LAYER_CAP; }
 const SHADE_REASON = "Shade works from the pixels of the layer it draws on, which the studio reads for sprites of up to 65,536 pixels. This sprite is larger and has more than one layer, so Shade is off for it.";
@@ -2498,9 +2523,11 @@ function onStage(target) { return target.file === doc.file && target.frame === d
 function writeJob(where, pixels) {
   return { kind: "write", file: where.file, frame: where.frame, layer: where.layer, exact: where.exact === true, pixels };
 }
-function commit(stroke, target) {
+// `basis`: the waiting writes the stroke was worked out on top of (see `layerFor`).
+function commit(stroke, target, basis) {
   if (!stroke || !stroke.size) return;
   const where = target || targetNow(), job = writeJob(where, stroke);
+  job.basis = Array.isArray(basis) ? basis : [];
   doc.painted = true;
   waiting += 1;
   showSaving();
@@ -2521,7 +2548,11 @@ function showSaving() {
 // rests on it (where the selection is) never gets ahead of the file.
 async function store(stroke, where, saved, job, noun = "stroke") {
   const pixels = [...stroke.entries()].map(([key, colour]) => { const [x, y] = key.split(",").map(Number); return { x, y, color: colour }; });
-  const done = await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
+  // Worked out from a write that was then refused: its colours rest on pixels the file
+  // never had, so it is not sent.
+  const stale = job && Array.isArray(job.basis) && job.basis.some((before) => before.refused);
+  const done = stale ? { ok: false, error: "It was worked out from a change that was not saved. Draw it again." }
+    : await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
   waiting -= 1;
   settleWrite(job, done.ok);
   // The stage has the stroke painted on it already, so its picture stays current when the
@@ -2762,12 +2793,13 @@ function endStroke(event) {
     for (const [key, c] of drag.gradient.pixels) { const [x, y] = key.split(",").map(Number); plot(x, y, c); }
   }
   const stroke = drag.stroke, where = drag.where, blind = pen.tool === "eraser" && !drag.layer && !oneLayer();
+  const basis = drag.layer ? drag.layer.basis : [];
   const inked = stroke && stroke.size && ["pencil", "fill", "line", "rect", "ellipse"].includes(pen.tool);
   clearDrag();
   draw();
   if (inked) addRecent(colour);
   if (blind) eraseUnseen(stroke, where);
-  else commit(stroke, where);
+  else commit(stroke, where, basis);
 }
 // An eraser stroke on a layer that was not read (a sprite with several layers, too large to
 // read them): just before it is written, the box it covers is read from the layer, and only
@@ -4597,7 +4629,7 @@ function render(event, live) {
     case "notice": add(el("div", event.urgent ? "msg error" : "msg note", event.text), "note"); break;
     case "error": add(el("div", "msg error", event.text), "error"); break;
     case "usage": showSpend(event); break;
-    case "review_cost": add(el("div", "msg note", "Review pass " + event.number + " cost about $" + Number(event.cost || 0).toFixed(2) + (event.rough ? " or more" : "") + " (an estimate)."), "note"); break;
+    case "review_cost": add(el("div", "msg note", "Review pass " + event.number + " cost about $" + Number(event.cost || 0).toFixed(2) + (event.rough ? " or more" : "") + " (an estimate)."), "note"); showReviewCost(event.cost); break;
     case "done": finishReplies(); break;
   }
   if (stick) log.scrollTop = log.scrollHeight;
@@ -4789,6 +4821,13 @@ async function send(text) {
 }
 
 // ---- settings, spend, key --------------------------------------------------------------
+// Beside the review switch: what the last pass cost, so the price of turning it up is in
+// view where it is chosen. Empty until a pass has run.
+function showReviewCost(cost) {
+  const value = Number(cost);
+  $("reviewcost").textContent = cost == null || !Number.isFinite(value) || value <= 0 ? "" : "last pass ~$" + value.toFixed(2);
+}
+
 function showSpend(usage) {
   if (!usage) return;
   const k = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
@@ -4802,8 +4841,10 @@ function showSpend(usage) {
   $("spend").classList.toggle("near", share >= 0.75 && share < 1);
   $("spend").classList.toggle("over", share >= 1);
 }
-function fillSelect(select, values, current) {
-  select.replaceChildren(...values.map((value) => { const option = el("option", "", value); option.value = value; return option; }));
+// `notes` maps a value to a few words shown after it in its label (a model's price).
+function fillSelect(select, values, current, notes) {
+  const label = (value) => notes && typeof notes[value] === "string" && notes[value] ? value + " (" + notes[value] + " price)" : value;
+  select.replaceChildren(...values.map((value) => { const option = el("option", "", label(value)); option.value = value; return option; }));
   if (!values.includes(current)) { const option = el("option", "", current); option.value = current; select.append(option); }
   select.value = current;
 }
@@ -4833,7 +4874,7 @@ async function refresh() {
     return null;
   }
   app.state = state;
-  fillSelect($("model"), state.models, state.model);
+  fillSelect($("model"), state.models, state.model, state.model_prices);
   fillSelect($("effort"), state.efforts, state.effort);
   $("place").textContent = state.aseprite.found ? state.workspace : "Aseprite was not found";
   if (!state.aseprite.found && !doc.file) {
@@ -4855,6 +4896,8 @@ async function refresh() {
   $("redo").title = stepTitle("Redo", state.redo_next, state, "Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)");
   showPageNote(state);
   $("review").value = String(state.review_passes);
+  showReviewCost(state.last_review_cost);
+  takeServerTimeout(state.aseprite_timeout);
   showChips(state.attached);
   showSpend(state.usage);
   showSendable();

@@ -38,6 +38,8 @@ from .project import (
     file_hash,
     fingerprint,
     relative_name,
+    without_thinking,
+    wording,
     workspace_file,
 )
 
@@ -81,8 +83,9 @@ columns). Then fix those. If it holds up, say so in one sentence and stop; do no
 things for the sake of it.\
 """
 # A review pass is a look and a few fixes, not a second turn: it stops after this many
-# model steps.
-REVIEW_STEPS = 12
+# model steps. Six covers a look, a fix or two and a look back; the recorded passes that
+# ran longer were redrawing, which is a turn of its own and should be asked for as one.
+REVIEW_STEPS = 6
 # Frames looked at in one pass, newest first.
 REVIEW_FRAMES = 3
 # A frame this size or smaller goes to the review with its pixel map as text too.
@@ -104,10 +107,30 @@ COMPACTION_BETA = "compact-2026-01-12"
 # When the prompt reaches this many input tokens, the API summarises the older part of
 # the conversation into a `compaction` block. Without it every rendered preview stays in
 # the history for good, so a long session costs more per request, nears the API's
-# limit on images in one request, and grows the saved conversation towards its cap. The
-# API's floor is 50,000. 80,000 keeps every request under 100,000, where Claude Haiku
-# 5.5 moves to its long-prompt prices, with room for the reply and its tool results.
+# limit on images in one request, and grows the saved conversation towards its cap.
+#
+# The line is per model. Every model in the picker has a 1M-token context window, and
+# only Claude Haiku 5.5 has a long-prompt price (over 100,000 prompt tokens it charges
+# five times as much for the whole request), so Haiku keeps 80,000: under that step,
+# with room for a reply and its tool results. The others charge the same per token at
+# any length, and a compaction there is pure cost: one more request to write the
+# summary, and the art seen before it has to be rendered again. 300,000 leaves them
+# far inside the window. The API's floor is 50,000; its own default is 150,000.
 COMPACT_AT = 80_000
+COMPACT_AT_LONG = 300_000
+COMPACT_FLOOR = 50_000
+
+
+def compact_at(model: str) -> int:
+    """The prompt size at which `model`'s conversation is summarised."""
+    if model in LONG_PROMPT_PRICES:
+        line, _rates = LONG_PROMPT_PRICES[model]
+        return max(COMPACT_FLOOR, min(COMPACT_AT, line - 20_000))
+    if model in PRICES:
+        return COMPACT_AT_LONG
+    # A model the studio has no prices for may have a long-prompt price it does not know
+    # of, so it gets the cautious line.
+    return COMPACT_AT
 # Custom instructions replace the API's own summary prompt entirely, so this has to ask
 # for everything the next request needs. The summary is all the model keeps of what came
 # before it: thinking, pictures and tool results from before the block are gone.
@@ -148,7 +171,25 @@ PRICES: dict[str, tuple[float, float, float]] = {
 LONG_PROMPT_PRICES: dict[str, tuple[int, tuple[float, float, float]]] = {
     "claude-haiku-5-5": (100_000, (0.50, 2.50, 0.05)),
 }
+# A cache write costs more than fresh input: 1.25 times for the five-minute lifetime and
+# twice for the hour. The system block is written for the hour (see `_request`), because
+# the tools and system text are the same on every request of every conversation and a
+# person who pauses longer than five minutes between turns otherwise pays for the whole
+# prefix again; one hour write costs 2x once where five-minute rewrites cost 1.25x each.
 _CACHE_WRITE_MULTIPLIER = 1.25
+_CACHE_WRITE_MULTIPLIER_1H = 2.0
+
+
+def relative_price(model: str) -> str:
+    """How `model`'s price compares with the default model's, for the model picker:
+    "1x", "2x", "1/2", "1/40". From the input and output rates in `PRICES` (they keep
+    the same ratio for every listed model); "" for a model that is not listed."""
+    if model not in PRICES or DEFAULT_MODEL not in PRICES:
+        return ""
+    ratio = PRICES[model][1] / PRICES[DEFAULT_MODEL][1]
+    if ratio >= 1:
+        return f"{ratio:g}x"
+    return f"1/{round(1 / ratio)}"
 
 _ROLE = """\
 You are the artist in Aseprite Studio, a pixel-art app running on this machine. The
@@ -168,8 +209,9 @@ In the studio:
     that file to change.
   * Keep replies short: what you made, the filename, and anything you are unsure of.
   * Leave no helper files in the workspace: you cannot delete a file, so make none only
-    to look at. To see an animation, `render_preview` each frame (`frame=`) and measure
-    it with `validate_loop`; do not export a sheet and import it back.
+    to look at. To see an animation, `render_preview` with `frames=[1, 2, 3, 4]` shows
+    the frames side by side and writes nothing; measure the loop with `validate_loop`.
+    Do not export a sheet to look at it.
   * In a map written with `draw_pixel_map`, every row must be exactly the map's width:
     count each row before sending. `.` and "transparent" leave a pixel as it is; they do
     not erase it. To erase pixels in the same write, give a character the colour
@@ -179,7 +221,8 @@ In the studio:
     at most 64x64 at a time. Keep one legend per sprite, passed back to `get_pixels` as
     `legend`, so a symbol keeps its colour. Render once after the block-in, before
     detailing, while a shape is cheap to change. Do not send coordinate lists worked
-    out by arithmetic: they come out smooth and generic.
+    out by arithmetic: they come out smooth and generic. Work the rows out in the map
+    itself rather than planning them at length beforehand.
   * A message may say what is on the person's screen: the file, frame and layer they
     have open, and a selected box. "This", "here" and "the arm" mean that.
 """
@@ -271,12 +314,19 @@ class Usage:
 
         fresh, out = count("input_tokens"), count("output_tokens")
         read, written = count("cache_read_input_tokens"), count("cache_creation_input_tokens")
+        # The split by lifetime, when the response gives one. Anything it does not
+        # account for is priced as a five-minute write.
+        split = getattr(counts, "cache_creation", None)
+        hour = int(getattr(split, "ephemeral_1h_input_tokens", 0) or 0) if split is not None else 0
+        hour = min(max(hour, 0), written)
         (per_input, per_output, per_read), listed = _price(model, fresh + read + written)
         self.input_tokens += fresh
         self.output_tokens += out
         self.cache_read_tokens += read
         self.cache_write_tokens += written
-        self.cost += (fresh * per_input + written * per_input * _CACHE_WRITE_MULTIPLIER
+        self.cost += (fresh * per_input
+                      + (written - hour) * per_input * _CACHE_WRITE_MULTIPLIER
+                      + hour * per_input * _CACHE_WRITE_MULTIPLIER_1H
                       + read * per_read + out * per_output) / 1_000_000
         if not listed:
             self.rough = True
@@ -555,6 +605,12 @@ class Session:
         self._client: Any = None
         self.model = model or os.environ.get("ASEPRITE_STUDIO_MODEL") or DEFAULT_MODEL
         self.effort = effort or os.environ.get("ASEPRITE_STUDIO_EFFORT") or DEFAULT_EFFORT
+        # A model or effort named at launch (argument or environment) is what this run
+        # uses; otherwise the open conversation's own choice comes back with it.
+        self._launch_choice = {
+            "model": bool(model or os.environ.get("ASEPRITE_STUDIO_MODEL")),
+            "effort": bool(effort or os.environ.get("ASEPRITE_STUDIO_EFFORT")),
+        }
         if self.effort not in EFFORTS:
             raise ValueError(f"effort is {self.effort!r}; it is one of {', '.join(EFFORTS)}.")
         self._tools = tools if tools is not None else default_toolbox
@@ -687,11 +743,7 @@ class Session:
         if not saved.get("events"):
             return "none"
         self.events[:] = saved["events"]
-        if saved.get("fingerprint") == fingerprint(self._request()):
-            self.messages[:] = saved["messages"]
-            self._answered = bool(self.messages)
-            # Notes edited between runs go out again; notes that are as they were do not.
-            self._styled = bool(self.messages) and saved.get("style") == self.style
+        if self._replay(saved):
             return "all"
         self._record({"type": "notice", "text": (
             "This conversation was saved under a different model or a different version of "
@@ -699,6 +751,32 @@ class Session:
             "is still shown, and your files are as you left them."
         )})
         return "transcript"
+
+    def _replay(self, saved: dict[str, Any]) -> bool:
+        """Take a saved history back if it can be sent again; see `project.fingerprint`."""
+        request = self._request()
+        if saved.get("fingerprint") != fingerprint(request):
+            return False
+        messages = saved["messages"]
+        if saved.get("wording") != wording(request):
+            messages = without_thinking(messages)
+        self.messages[:] = messages
+        self._answered = bool(self.messages)
+        # Notes edited between runs go out again; notes that are as they were do not.
+        self._styled = bool(self.messages) and saved.get("style") == self.style
+        return True
+
+    def _take_choices(self, saved: dict[str, Any], *, keep_launch: bool = False) -> bool:
+        """Use the model and effort `saved` was last set to. Returns True when the model
+        changed. With `keep_launch`, a choice named at launch is kept instead."""
+        changed = False
+        model, effort = saved.get("model"), saved.get("effort")
+        if not (keep_launch and self._launch_choice["model"]) and isinstance(model, str) \
+                and _MODEL_ID.fullmatch(model) and model != self.model:
+            self.model, changed = model, True
+        if not (keep_launch and self._launch_choice["effort"]) and effort in EFFORTS:
+            self.effort = effort
+        return changed
 
     def conversations(self) -> dict[str, Any] | None:
         """The list the page shows, or None when only one conversation is kept."""
@@ -721,11 +799,9 @@ class Session:
             if saved is None:
                 raise ValueError("There is no such conversation, or its file could not be read.")
             self.save()
-            adopted = False
-            model = saved.get("model")
-            if isinstance(model, str) and _MODEL_ID.fullmatch(model) and model != self.model:
-                # Its history was made with that model, and is only replayed to that model.
-                self.model, adopted = model, True
+            # Its history was made with that model, and is only replayed to that model;
+            # the effort is the one it was last set to.
+            adopted = self._take_choices(saved)
             restored = self._adopt(saved, ident)
             if adopted:
                 self._record({"type": "notice", "text": (
@@ -828,14 +904,15 @@ class Session:
                 "title": self.title, "created": self._created, "updated": time.time(),
                 "model": self.model, "effort": self.effort,
                 "usage": asdict(self.conversation_usage), "files": self._files,
-                "fingerprint": fingerprint(self._request()),
+                "fingerprint": fingerprint(self._request()), "wording": wording(self._request()),
                 "style": self.style if self._styled else None,
                 "messages": self.messages, "events": self.events})
         elif self._store is None:
             return
         else:
             kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
-                                    events=self.events, style=self.style if self._styled else None)
+                                    events=self.events, style=self.style if self._styled else None,
+                                    wording=wording(self._request()))
         if not kept and not self._save_warned:
             self._save_warned = True
             self._record({"type": "error", "text": (
@@ -857,18 +934,16 @@ class Session:
             if saved is None:
                 ident = self._conversations.create(self.model, self.effort)
                 saved = {}
-            # Started with the model the person chose, not the one it was saved under:
-            # a different one only means the history is not replayed.
+            # The conversation's own model and effort come back with it, unless this run
+            # was started with one named, which then wins: a different model only means
+            # the history is not replayed.
+            self._take_choices(saved, keep_launch=True)
             return self._adopt(saved, ident)
         saved = self._store.load() if self._store is not None else None
         if not saved or not saved["events"]:
             return "none"
         self.events[:] = saved["events"]
-        if saved.get("fingerprint") == fingerprint(self._request()):
-            self.messages[:] = saved["messages"]
-            self._answered = bool(self.messages)
-            # Notes edited between runs go out again; notes that are as they were do not.
-            self._styled = bool(self.messages) and saved.get("style") == self.style
+        if self._replay(saved):
             return "all"
         self._record({"type": "notice", "text": (
             "This conversation was saved under a different model or a different version of "
@@ -986,6 +1061,10 @@ class Session:
                 self.spend_cap = float(spend_cap)
             if review_passes is not None:
                 self.review_passes = review_passes
+            if (model or effort) and self._conversations is not None:
+                # Kept with the conversation now, not at its next turn, so switching
+                # away and back, or restarting, finds the choice as it was left.
+                self.save()
         finally:
             self._busy.release()
 
@@ -1098,8 +1177,12 @@ class Session:
             # A breakpoint of its own, so that a compaction, which rewrites everything
             # after the system prompt, does not also make the tools and the system
             # prompt be written to the cache again.
+            # Written for an hour: the tools and this text are the same on every request,
+            # so a pause between turns longer than five minutes does not write them again.
+            # The hour marker comes first, as a longer lifetime must; the conversation's
+            # own marker below stays at five minutes.
             "system": [{"type": "text", "text": SYSTEM + _FIND_THE_REST if searching else SYSTEM,
-                        "cache_control": {"type": "ephemeral"}}],
+                        "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
             "tools": self._definitions,
             "messages": self.messages,
             # Caches up to the last block of each request, so the tool list (the bulk of
@@ -1112,7 +1195,7 @@ class Session:
             # a compaction block is only understood with the beta on.
             "context_management": {"edits": [{
                 "type": "compact_20260112",
-                "trigger": {"type": "input_tokens", "value": COMPACT_AT},
+                "trigger": {"type": "input_tokens", "value": compact_at(self.model)},
                 "instructions": _COMPACTION,
             }]},
             "betas": [COMPACTION_BETA],
@@ -1228,6 +1311,12 @@ class Session:
             emit({"type": "review_cost", "number": done, "cost": round(self._review_cost, 4),
                   "rough": self.usage.rough})
         return reason
+
+    @property
+    def last_review_cost(self) -> float | None:
+        """What the last review pass cost, for the page to show beside the review switch;
+        None before one has run."""
+        return round(self._review_cost, 4) if self._review_cost > 0 else None
 
     def _opening(self, text: str) -> tuple[Any, Callable[[], None]]:
         """What the model is sent for this message, and how to take that back.

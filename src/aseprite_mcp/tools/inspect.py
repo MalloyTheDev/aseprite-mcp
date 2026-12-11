@@ -46,8 +46,9 @@ def get_sprite_info(filename: str) -> dict:
 
 @mcp.tool()
 def render_preview(filename: str, frame: int = 1, scale: int = 8,
-                   views: list[str] | None = None) -> Image:
-    """Render a single frame to a PNG and return it as an image you can view.
+                   views: list[str] | None = None,
+                   frames: list[int] | None = None) -> Image:
+    """Render a frame, or several side by side, as an image you can view. Writes no file.
 
     Use this to *see* your work. frame is 1-based; scale enlarges small sprites
     (default 8x) so individual pixels are visible. A large sprite is shown at a lower
@@ -56,6 +57,12 @@ def render_preview(filename: str, frame: int = 1, scale: int = 8,
     another.
 
     Args:
+        frames: Several frames in one image, left to right in the order given, each
+            labelled with its number: `[1, 2, 3, 4]` shows a cycle at once, which is how
+            to look at an animation (do not export a sheet to look at it). Up to 16
+            frames; replaces `frame`. With `views`, each view is a row. A strip that
+            would pass 2048 px even at 1x is refused before anything is drawn; a list
+            of one frame is the same as `frame`.
         views: Show the frame several ways side by side, labelled, instead of in colour
             alone. Choose from "color"; "value", the frame in greys of each colour's own
             lightness, which shows whether the forms read without hue (a figure drawn in
@@ -67,11 +74,20 @@ def render_preview(filename: str, frame: int = 1, scale: int = 8,
     """
     if views is not None:
         views = _check_views(views)
+    if frames is not None:
+        frames = _check_frames(frames)
     src = resolve_path(filename)
     if not src.exists():
         raise AsepriteError(f"No such sprite: {src}")
     scale = max(1, min(int(scale), 32))
     head = asefile.read_header(src)
+    if frames is not None and len(frames) == 1:
+        # One frame is not a strip: it takes the single-frame route, so it is shown and
+        # sized (an oversized frame at 1x) exactly as `frame=` would show it.
+        frame, frames = frames[0], None
+    if frames is not None:
+        return Image(data=_frames_strip(src, head, frames, views or ["color"], scale),
+                     format="png")
     if head is not None:
         # Both from the header, so neither costs a launch. Aseprite renders frame 1 for a
         # frame range past the end, which showed the caller a frame it had not asked for.
@@ -126,6 +142,151 @@ def _check_views(views: list[str]) -> list[str]:
     if len(set(views)) != len(views):
         raise ValidationFailed(f"views names a view twice: {views}.")
     return list(views)
+
+
+MAX_PREVIEW_FRAMES = 16
+
+# Draws each asked-for frame as the whole sprite shows it (visible layers, blend modes and
+# opacity, as an export does) into its own image, and saves those to the given temporary
+# files. The sprite itself is never saved.
+_FRAMES_LUA = """
+local spr = open_sprite(ARG.src)
+for i, f in ipairs(ARG.frames) do
+  if f < 1 or f > #spr.frames then
+    error("frame " .. f .. " does not exist; the sprite has " .. #spr.frames .. " frame(s).", 0)
+  end
+  local image = Image(spr.spec)
+  image:drawSprite(spr, f)
+  image:saveAs{ filename = ARG.out[i], palette = spr.palettes[1] }
+end
+RESULT = { ok = true }
+"""
+
+
+def _check_frames(frames: list[int]) -> list[int]:
+    if not isinstance(frames, list) or not frames:
+        raise ValidationFailed("frames is empty; list the 1-based frames to show, such as [1, 2, 3].")
+    if len(frames) > MAX_PREVIEW_FRAMES:
+        raise ValidationFailed(
+            f"frames lists {len(frames)} frames; one preview shows at most {MAX_PREVIEW_FRAMES}. "
+            "Look at the rest in a second call.")
+    if any(isinstance(f, bool) or not isinstance(f, int) or f < 1 for f in frames):
+        raise ValidationFailed(f"frames must be whole frame numbers from 1; it was {frames}.")
+    return list(frames)
+
+
+def _frames_strip(src: Path, head, frames: list[int], views: list[str], scale: int) -> bytes:
+    """Several frames side by side, each labelled, in one launch and no file left behind."""
+    from PIL import Image as PILImage
+
+    if head is not None:
+        missing = [f for f in frames if f > head.frames]
+        if missing:
+            raise ValidationFailed(
+                f"frame(s) {missing} do not exist; the sprite has {head.frames} frame(s), "
+                f"numbered 1-{head.frames}.")
+        # Sized from the header before the launch: a strip refused only after it was
+        # drawn had every frame rendered first (16 frames of a 4096 px sprite is about
+        # a gigabyte of pixels) for nothing.
+        _grid_geometry(len(frames), head.width, head.height, views, scale,
+                       _label_width(_grid_labels(frames, views)))
+    folder = tempfile.mkdtemp(prefix="asemcp_frames_")
+    outs = [os.path.join(folder, f"f{n}.png") for n in range(len(frames))]
+    try:
+        run_lua(_FRAMES_LUA, {"src": lua_path(src), "frames": frames,
+                              "out": [lua_path(Path(o)) for o in outs]})
+        images = []
+        for out in outs:
+            with PILImage.open(out) as rendered:
+                images.append(rendered.convert("RGBA"))
+    finally:
+        for out in outs:
+            with contextlib.suppress(OSError):
+                os.unlink(out)
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+    return _grid_sheet(frames, images, views, scale)
+
+
+def _backed(panel):
+    """`panel` over a checkerboard, as an editor shows transparency."""
+    from PIL import Image as PILImage
+
+    backdrop = PILImage.new("RGBA", panel.size, _CHECKER[0])
+    cells = backdrop.load()
+    for py in range(panel.height):
+        for px in range(panel.width):
+            if (px // _CHECKER_CELL + py // _CHECKER_CELL) % 2:
+                cells[px, py] = _CHECKER[1]
+    backdrop.alpha_composite(panel)
+    return backdrop
+
+
+def _grid_labels(frames: list[int], views: list[str]) -> list[list[str]]:
+    several = len(views) > 1
+    return [[f"frame {f} {view}" if several else f"frame {f}" for view in views] for f in frames]
+
+
+def _label_width(labels: list[list[str]]) -> int:
+    from PIL import Image as PILImage
+    from PIL import ImageDraw
+
+    measure = ImageDraw.Draw(PILImage.new("RGB", (1, 1)))
+    return max(math.ceil(measure.textlength(t)) for row in labels for t in row)
+
+
+def _grid_geometry(n: int, w: int, h: int, views: list[str], scale: int, label_w: int):
+    """(scale, cell width, row heights, width, height) of a strip of `n` frames of w x h,
+    or a refusal when it cannot fit MAX_PREVIEW_EDGE even at 1x."""
+    scaled = [v for v in views if v != "actual"]
+    if scaled:
+        scale = min(scale,
+                    max(1, (MAX_PREVIEW_EDGE - _SHEET_GAP * (n + 1)) // (n * w)),
+                    max(1, (MAX_PREVIEW_EDGE - _SHEET_GAP * (len(views) + 1)
+                            - _LABEL_H * len(views) - h * (len(views) - len(scaled)))
+                        // (len(scaled) * h)))
+    cell_w = max(w * (scale if scaled else 1), label_w)
+    row_h = {v: _LABEL_H + h * (1 if v == "actual" else scale) for v in views}
+    width = _SHEET_GAP * (n + 1) + cell_w * n
+    height = _SHEET_GAP * (len(views) + 1) + sum(row_h.values())
+    if max(width, height) > MAX_PREVIEW_EDGE:
+        raise ValidationFailed(
+            f"{n} frames of {w}x{h} side by side come to {width}x{height} even at 1x, past "
+            f"the {MAX_PREVIEW_EDGE} px a preview may be. Ask for fewer frames or views.")
+    return scale, cell_w, row_h, width, height
+
+
+def _grid_sheet(frames: list[int], images: list, views: list[str], scale: int) -> bytes:
+    """Frames as columns and views as rows, labelled, within MAX_PREVIEW_EDGE.
+
+    Every scaled panel shares one scale, lowered until the sheet fits; "actual" is 1x. A
+    sheet that cannot fit even at 1x is refused rather than shrunk below 1x.
+    """
+    from PIL import Image as PILImage
+    from PIL import ImageDraw
+
+    w, h = images[0].size
+    labels = _grid_labels(frames, views)
+    scale, cell_w, row_h, width, height = _grid_geometry(
+        len(frames), w, h, views, scale, _label_width(labels))
+    columns = list(zip(frames, images, strict=True))
+    sheet = PILImage.new("RGB", (width, height), (244, 244, 244))
+    draw = ImageDraw.Draw(sheet)
+    y = _SHEET_GAP
+    for row, view in enumerate(views):
+        k = 1 if view == "actual" else scale
+        x = _SHEET_GAP
+        for col, (_name, frame) in enumerate(columns):
+            panel = _view_panel(frame, view).resize((w * k, h * k), PILImage.NEAREST)
+            if view != "silhouette":
+                panel = _backed(panel)
+            sheet.paste(panel.convert("RGB"), (x, y + _LABEL_H))
+            draw.text((x, y), labels[col][row], fill=(40, 36, 52))
+            x += cell_w + _SHEET_GAP
+        y += row_h[view] + _SHEET_GAP
+    out = io.BytesIO()
+    sheet.save(out, format="PNG")
+    return out.getvalue()
 
 
 def _grey(lum: float) -> int:
@@ -590,80 +751,51 @@ def assess_sprite(
 ) -> dict:
     """Measure the drawing itself and say what is worth fixing.
 
-    `get_sprite_info` says what a sprite contains and `render_preview` returns a picture
-    a text-only model cannot read. This answers the question in between: is the art any
-    good, in the ways that can be counted.
+    Reports the colours in use and roughly how many ramps they form; pixels with no
+    neighbour of their own colour above, below or beside them (noise; a diagonal dither
+    counts too, and `remove_stray_pixels` leaves it alone); jagged corners on diagonals
+    (which `normalize_edge_runs` may decline, as it does a sawtooth of one-pixel runs);
+    the drawn bounding box, how much of the canvas it fills, whether it is centred, and
+    how far the silhouette is from its own mirror. And five readings of *form*:
 
-    Reports how many colours are in use and roughly how many ramps they form, pixels with
-    no neighbour of their own colour above, below or to either side (noise, though a
-    diagonal dither counts too and `remove_stray_pixels` rightly leaves it alone), jagged
-    corners on diagonals (which `normalize_edge_runs` may decline, as it does a sawtooth
-    of consecutive one-pixel runs), the drawn bounding box, how much of the canvas it
-    fills, whether it sits centred, and how far the silhouette is from its own mirror.
+    * `row_structure`: drawn rows with background between two parts of the silhouette,
+      rows that are one run across most of the width, and the widest run.
+    * `edge_contact`: drawn pixels on the canvas border, where a silhouette is cut off.
+    * `tone_shares`: the most-used colour and its share; one tone over a large share is
+      a fill, not a form.
+    * `separator`: the share of the darkest colour and how dark it is (the keyline).
+    * `ramp_chroma`, with a `ramp`: its hue span, its saturation floor and how many steps
+      are too grey for hue to show. The floor is HLS saturation, the scale
+      `generate_ramp`'s `chroma` takes (#ff8080 reads 1.00, not HSV's 0.50).
 
-    It also reports five things about whether the drawing has *form*, which were added
-    because every measurement above passed on a figure that read as one grey slab:
+    Silhouette and form readings are withheld for art that fills its canvas and for art
+    of fewer than three colours.
 
-    * `row_structure`: how many drawn rows have background between two parts of the
-      silhouette, how many are a single run across most of the width, and the widest run.
-      A creature reads because air cuts between its limbs, and nothing else here notices
-      when it does not.
-    * `edge_contact`: drawn pixels sitting on the canvas border, where a silhouette is cut
-      off and cannot take an outline.
-    * `tone_shares`: the most-used colour and what share of the drawing it covers. One
-      tone over a large share of a surface is a fill, not a form.
-    * `separator`: what share of the drawing is its darkest colour, and how dark that is.
-      In this medium the dark keyline is structural rather than a fallback.
-    * `ramp_chroma`, when a `ramp` is declared: its hue span, its saturation floor, and
-      how many of its steps are below the chroma at which hue is visible at all. The
-      floor is an HLS saturation, the same scale `generate_ramp`'s `chroma` takes, and
-      not the HSV saturation a colour picker shows: #ff8080 reads 1.00 here and 0.50
-      there. A ramp
-      interpolated between two endpoints on opposite sides of the colour wheel routes
-      through the neutral axis, so it can rotate hue a long way and render as greys.
-
-    The silhouette and form readings are withheld for art that fills its canvas (a scene
-    has no silhouette) and for art using fewer than three colours (a flat shape is not a
-    surface without form), because a reading that cannot be acted on is noise.
-
-    Each measurement that is worth acting on comes back with a line saying why, so the
-    numbers do not have to be interpreted. Every line is in `readings`, and each is also
-    in exactly one of `defects` or `observations`, in the same order. A *defect* is a
-    reading that scored as a fault against sprites known to be good and bad (an absent
-    keyline on a figure of several masses, or a pixel off a declared ramp), and it is
-    what `export_game_asset_bundle` refuses on. Everything else, including the palette,
-    ramp, colour-vision and tiling notes, is an *observation*: worth a look, not a
-    verdict. Neither tier says the art is good.
+    Each reading worth acting on comes with a line saying why. Every line is in
+    `readings` and in exactly one of `defects` or `observations`, in the same order. A
+    *defect* (an absent keyline on a figure of several masses, a pixel off a declared
+    ramp) is what `export_game_asset_bundle` refuses on; everything else is an
+    *observation*, worth a look and not a verdict. Neither says the art is good.
 
     Args:
-        ramp: Declare the ramp the art should be on and the report adds palette
-            conformance: the fraction of drawn pixels sitting exactly on it. This is the
-            measurement that separates shading from filtering, and it is omitted rather
-            than reported as a meaningless 1.0 when no ramp is given. On an **indexed**
-            sprite the readings also say how much of the ramp the palette can actually
-            hold, because conformance cannot see a ramp step that collapsed onto its
-            neighbour: the colour it collapsed to is still on the ramp, so banded
-            shading still scores 1.0.
-        check_tiling: For a tile, also measure how much worse the wrapping edge looks
-            than the interior, per axis. Near 1.0 wraps; much above 1.0 has a seam.
+        ramp: The ramp the art should be on; adds the fraction of drawn pixels exactly
+            on it (omitted without a ramp). On an **indexed** sprite it also says how
+            much of the ramp the palette can hold: a step that collapsed onto its
+            neighbour still scores as on the ramp.
+        check_tiling: For a tile, how much worse the wrapping edge looks than the
+            interior, per axis. Near 1.0 wraps; well above 1.0 has a seam.
         layer: Measure one layer instead of the flattened frame.
-        standing: Say that the subject is a figure standing on its feet, and the report
-            adds whether its mass sits over them: the signed margin between the mass
-            centroid and the support base. There is no sensible answer for an item, a
-            tile or a scene, so this is asked for rather than guessed.
-        check_cvd: Also re-measure the drawing through red-green and blue-yellow colour
-            vision deficiency, and report where two colours that are distinct to most
-            viewers collapse into one. Off by default because it is the one measurement
-            here that costs about half again as much as everything else at the size cap.
-        subject: "character" (the default) or "prop". The limb and keyline readings
-            find several masses in a waist, which on a vase, a lantern or a bottle is the
-            object's shape; "prop" drops those readings, so an object is not told to
-            separate limbs it does not have or refused for a keyline between masses it
-            does not have. Everything else is judged the same, off-ramp pixels and
-            canvas-border contact included. Anything else is refused before launch.
+        standing: The subject is a figure standing on its feet: adds the signed margin
+            between its mass centroid and its support base.
+        check_cvd: Also measure through red-green and blue-yellow colour vision
+            deficiency and report colours that collapse into one. Off by default: it
+            costs about half again as much.
+        subject: "character" (the default) or "prop". "prop" drops the limb and keyline
+            readings, which would read a vase's waist as separate masses. Anything else
+            is refused.
 
-    Reads the whole frame in one Aseprite launch. None of the pixels are returned, only
-    the measurements, so this is cheap to call after every pass.
+    One Aseprite launch; returns measurements only, no pixels, so it is cheap after
+    every pass.
     """
     quality.check_subject(subject)
     if ramp:

@@ -325,6 +325,44 @@ def test_a_conversation_made_with_another_model_switches_to_it_and_says_so(deskt
     assert "switched to it" in session.events[-1]["text"]
 
 
+def test_each_conversation_keeps_its_own_model_and_effort(desktop, monkeypatch):
+    """A choice is saved when it is made, comes back when the conversation is opened
+    again, and comes back after a restart unless the restart named one at launch."""
+    monkeypatch.delenv("ASEPRITE_STUDIO_MODEL", raising=False)
+    monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    session, _, store = _session(desktop)
+    first = session.conversation_id
+    session.configure(model="claude-sonnet-5-5", effort="low")
+    assert store.load(first)["model"] == "claude-sonnet-5-5" and store.load(first)["effort"] == "low"
+
+    other = store.create("claude-opus-5-5", "high")
+    session.open_conversation(other)
+    assert (session.model, session.effort) == ("claude-opus-5-5", "high")
+    session.open_conversation(first)
+    assert (session.model, session.effort) == ("claude-sonnet-5-5", "low")
+
+    again = Session(lambda: None, tools=_Tools(), conversations=Conversations(desktop.studio),
+                    checkpoints=Checkpoints(desktop.scratch / "undo2"))
+    again._conversations.start()
+    again.restore()
+    assert (again.model, again.effort) == ("claude-sonnet-5-5", "low")
+
+    named = Session(lambda: None, tools=_Tools(), model="claude-fable-5-2", effort="max",
+                    conversations=Conversations(desktop.studio),
+                    checkpoints=Checkpoints(desktop.scratch / "undo3"))
+    named._conversations.start()
+    named.restore()
+    assert (named.model, named.effort) == ("claude-fable-5-2", "max"), "named at launch wins"
+
+
+def test_a_saved_choice_that_is_not_valid_is_not_taken(desktop):
+    session, _, store = _session(desktop)
+    model, effort = session.model, session.effort
+    bad = store.create("not a model id!", "turbo")
+    session.open_conversation(bad)
+    assert (session.model, session.effort) == (model, effort)
+
+
 def test_a_rename_is_kept_and_checked(desktop):
     session, _, store = _session(desktop)
     session.rename_conversation(session.conversation_id, "  Sword  ")
@@ -345,6 +383,88 @@ def test_restoring_under_a_new_prompt_keeps_the_transcript_and_says_so(desktop):
     assert session.restore() == "transcript"
     assert session.messages == [] and session.events[0] == {"type": "user", "text": "x"}
     assert "Claude does not remember it and starts fresh" in session.events[-1]["text"]
+
+
+def _saved_under(desktop, request, messages, *, reworded: bool):
+    store, _ = _store(desktop)
+    ident = store.create(None, None)
+    store.save(ident, {"title": "", "fingerprint": project.fingerprint(request),
+                       "wording": "old wording" if reworded else project.wording(request),
+                       "messages": messages, "events": [{"type": "user", "text": "draw"}]})
+    return store
+
+
+_THOUGHT = [
+    {"role": "user", "content": "draw"},
+    {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                                      {"type": "text", "text": "Drawn."}]},
+    {"role": "assistant", "content": [{"type": "redacted_thinking", "data": "d"}]},
+]
+
+
+def test_a_reworded_prompt_keeps_the_history_without_its_thinking(desktop):
+    """Wording is not what a history needs; a thinking block is bound to the exact request,
+    so those alone are left out, and an assistant turn that was only thinking goes too."""
+    probe = Session(lambda: None, tools=_Tools())
+    store = _saved_under(desktop, probe._request(), _THOUGHT, reworded=True)
+    session = Session(lambda: None, tools=_Tools(), conversations=store,
+                      checkpoints=Checkpoints(desktop.scratch / "undo"))
+
+    assert session.restore() == "all"
+    assert session.messages == [{"role": "user", "content": "draw"},
+                                {"role": "assistant", "content": [{"type": "text", "text": "Drawn."}]}]
+    assert not any(e.get("type") == "notice" for e in session.events)
+
+
+def test_the_same_wording_keeps_the_thinking_too(desktop):
+    probe = Session(lambda: None, tools=_Tools())
+    store = _saved_under(desktop, probe._request(), _THOUGHT, reworded=False)
+    session = Session(lambda: None, tools=_Tools(), conversations=store,
+                      checkpoints=Checkpoints(desktop.scratch / "undo"))
+
+    assert session.restore() == "all" and session.messages == _THOUGHT
+
+
+def test_what_the_fingerprint_covers():
+    """The model, the tools' names and schemas, and the history version change it; the
+    wording of the system prompt and of the descriptions does not."""
+    request = {"model": "m", "system": [{"type": "text", "text": "a"}],
+               "tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]}
+    same = project.fingerprint(request)
+    reworded = {**request, "system": [{"type": "text", "text": "b"}],
+                "tools": [{**request["tools"][0], "description": "e"}]}
+    assert project.fingerprint(reworded) == same
+    assert project.wording(reworded) != project.wording(request)
+    for changed in ({**request, "model": "n"},
+                    {**request, "tools": [{**request["tools"][0], "name": "u"}]},
+                    {**request, "tools": [{**request["tools"][0],
+                                           "input_schema": {"type": "object", "properties": {}}}]},
+                    {**request, "tools": [*request["tools"], {"name": "v", "input_schema": {}}]}):
+        assert project.fingerprint(changed) != same
+    assert project.HISTORY_VERSION == 2
+    deferred = {**request, "tools": [{**request["tools"][0], "defer_loading": True}]}
+    assert project.fingerprint(deferred) != same, "a tool moved out of the loaded set"
+
+
+def test_the_fingerprint_changes_with_the_history_version(monkeypatch):
+    request = {"model": "m", "system": [], "tools": [{"name": "t", "input_schema": {}}]}
+    same = project.fingerprint(request)
+    monkeypatch.setattr(project, "HISTORY_VERSION", project.HISTORY_VERSION + 1)
+    assert project.fingerprint(request) != same
+
+
+def test_the_single_file_store_keeps_the_wording_so_a_restart_keeps_the_thinking(desktop):
+    """Without the wording saved, every restart would look reworded and strip thinking."""
+    path = desktop.studio / "conversation.json"
+    first = Session(lambda: None, tools=_Tools(), store=ConversationFile(path))
+    first.messages[:] = _THOUGHT
+    first.events[:] = [{"type": "user", "text": "draw"}]
+    first.save()
+    saved = ConversationFile(path).load()
+    assert saved["wording"] == project.wording(first._request())
+
+    again = Session(lambda: None, tools=_Tools(), store=ConversationFile(path))
+    assert again.restore() == "all" and again.messages == _THOUGHT
 
 
 # --- the routes ------------------------------------------------------------------------

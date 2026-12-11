@@ -8,6 +8,37 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **`render_preview(frames=[...])`: several frames side by side.** Up to 16 frames, in the
+  order given, each labelled with its number, in one image and one Aseprite launch; with
+  `views`, each view is a row. It replaces `frame`, writes no file, and refuses an empty
+  list, a frame below 1, a list over 16 and a frame the sprite does not have, each by name,
+  and a strip that would pass the preview size cap even at 1x, before anything is drawn. A
+  list of one frame behaves as `frame=`. This is how an animation is looked at without exporting a sheet (issue 314).
+
+- **`paint_tile_pixels` takes a character map.** `rows` and `legend`, exactly as
+  `draw_pixel_map` takes them, in place of `pixels`; give one form or the other: `color` with a map, or `legend` with `pixels`, is refused.
+  The result
+  adds `pixels_written` (and `pixels_clipped` for any outside the tile) and, for a map, its
+  `map_width`, `map_height` and `pixels_transparent`.
+
+- **`apply_operations` accepts an operation written flat.** `{"op": "draw_line", "x1": 0,
+  ...}` is read as the tool's own arguments, as `args` was. Both at once is refused, naming
+  the extra keys, and a missing required argument on an operation with no arguments now says
+  to put them under `args`.
+
+- **Studio: what a piece costs, and what was done about it.** [What a studio
+  piece costs](docs/STUDIO_COSTS.md) gives nine recorded runs with their tokens and prices,
+  and the arithmetic is checked against the recordings. The model picker shows each model's
+  price against the default's. The model and effort are saved with each conversation and
+  come back with it; a model or effort named at launch wins for that run. What the last
+  review pass cost shows beside the review switch. A conversation is summarised at 300,000
+  tokens for every model but `claude-haiku-5-5`, which keeps 80,000 (its long-prompt price
+  starts at 100,000). The system block is cached for an hour and the meter counts that write
+  at twice the input rate. Tool results are kept in the conversation without the schema tag
+  and the suggested next steps, with workspace paths relative and on one line; the activity
+  log is unchanged. These are implemented and not yet measured; the default model and
+  effort are unchanged.
+
 - **Studio: replies in Markdown, a working line, and plain answers to billing errors.**
   Claude's replies show bold, italic, inline code, fenced code, numbered and bulleted lists
   and paragraphs, built from text only: headings, links, images, tables and HTML stay as
@@ -20,7 +51,7 @@ All notable changes to this project are documented here. The format is based on
   of the API tier and the reported "credit balance" refusal each get a fixed sentence:
   nothing the API wrote reaches the page, and the log keeps only the status, type and
   code. The studio's guidance to Claude says to leave no helper files and to view an
-  animation with `render_preview` per frame and `validate_loop`. Markdown in replies is read
+  animation with `render_preview(frames=[...])` and `validate_loop`. Markdown in replies is read
   in linear time, and a reply that is arriving draws only what is new. JSON the studio reads
   but did not write in this run (request bodies, the undo index, conversation files and
   index, `opened.json`) is refused past 64 levels of nesting, by rule and the same on every
@@ -320,6 +351,22 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **`apply_operations` refuses unknown keys.** An operation with unknown keys beside
+  `op` and `args` is refused, naming them; it used to ignore them.
+
+- **Studio: a review pass is at most 6 model steps, not 12.** A pass is a look, a fix or two
+  and a look back; one that would redraw is a turn of its own.
+
+- **Studio: a saved conversation is matched by the model and the tools, not the wording.**
+  A history is replayed when it was made with the same model and the same tool names and
+  argument schemas. A change only in the wording of the system prompt or of the tool
+  descriptions keeps the history, without its thinking blocks, which are tied to the
+  wording they were written under; a change of the tools starts fresh, as before. Every
+  conversation saved before this version resets once, as a transcript only.
+
+- **Tool descriptions are shorter.** `remove_stray_pixels`, among others, keeps its
+  behaviour and its arguments with a shorter docstring; `docs/TOOLS.md` is regenerated.
+
 - **Pattern exports: what they accept and write.** `export_frames`, `export_layers` and
   `export_tags` take only `{frame}` and `{tagframe}` (with digits), `{duration}`, `{layer}`,
   `{group}`, `{tag}`, `{innertag}`, `{outertag}`, `{title}`, `{name}` and `{extension}`.
@@ -431,6 +478,22 @@ All notable changes to this project are documented here. The format is based on
   file inside `.studio`.
 
 ### Fixed
+
+- **Studio: a write the server never answers held every write behind it (issue 304).** A call
+  now gives up after a little more than twice the time Aseprite is allowed for one run, and
+  counts as failed. One message says "The studio did not answer in time, so it may or may not have
+  been kept.", the line moves on, the frame is read from the file again when nothing else
+  is waiting and the write was to the frame on the stage, and an answer that comes in later
+  is ignored.
+
+- **Studio: a stroke drawn on top of a refused write was sent anyway (issue 306).** A stroke
+  worked out from pixels a waiting write was going to put there carries that write; if it is
+  refused, the stroke is not sent and the person is told to draw it again.
+
+- **Studio: the stage stood in for the layer of a sprite whose cels were not fully opaque
+  (issue 307).** For a large one-layer sprite the page now takes that shortcut only when the
+  server says, from the file, that every cel is at full opacity; anything else reads the
+  layer.
 
 - **Studio: a thin ellipse lost its top or bottom row.** The ellipse tool decided each
   pixel by the position of its centre, so a box such as 2 wide by 8 tall had an empty top

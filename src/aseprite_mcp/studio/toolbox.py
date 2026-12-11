@@ -10,6 +10,8 @@ repeat all three and would drift from the first.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import sys
 import traceback
 from dataclasses import dataclass, field
@@ -52,6 +54,9 @@ EVERYDAY = frozenset({
     "specular_highlight", "outline_smart", "remove_stray_pixels", "add_layer", "add_frame",
     "duplicate_frame", "set_frame_duration", "add_tag", "export_png", "export_gif",
     "export_spritesheet", "offset_cels", "apply_operations",
+    # How an animation is checked: the studio's guidance names it with render_preview's
+    # frames strip, and a search for it first was a round trip in most animation turns.
+    "validate_loop",
     # The route for a detailed subject from a reference, which the prompt names.
     "import_image", "quantize_palette", "normalize_edge_runs",
 })
@@ -96,6 +101,49 @@ def read_only_names() -> frozenset[str]:
     )
 
 
+# Keys a tool result carries for an MCP client that the studio's model has no use for, and
+# which every later request would otherwise pay for again: the manifest's schema tag and
+# its list of next steps, which the studio's own guidance covers.
+_NOT_FOR_HISTORY = ("schema_version", "suggested_next_actions")
+
+
+def _workspace_relative(value: Any, workspace: str) -> Any:
+    """`value` with every absolute path inside the workspace written relative to it."""
+    if isinstance(value, dict):
+        return {key: _workspace_relative(item, workspace) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_workspace_relative(item, workspace) for item in value]
+    if isinstance(value, str) and os.path.isabs(value):
+        try:
+            rel = os.path.relpath(value, workspace)
+        except ValueError:          # another drive
+            return value
+        if rel != ".." and not rel.startswith(".." + os.sep):
+            return rel.replace(os.sep, "/")
+    return value
+
+
+def for_history(text: str) -> str:
+    """A tool's JSON result as the studio keeps it in the conversation: workspace-relative
+    names and none of the keys in `_NOT_FOR_HISTORY`. Anything that is not a JSON object
+    is kept as it is. The person's activity log shows the result unchanged.
+
+    Never raises: `call` promises not to, and a trimming that fails (a result nested past
+    the recursion limit, a workspace that cannot be named) keeps the text as it was."""
+    try:
+        found = json.loads(text)
+        if not isinstance(found, dict):
+            return text
+        from ..core import config
+
+        found = {key: value for key, value in found.items() if key not in _NOT_FOR_HISTORY}
+        found = _workspace_relative(found, str(config.workspace()))
+        # One line: the indentation the MCP text carries is paid for on every later request.
+        return json.dumps(found, ensure_ascii=False, separators=(", ", ": "))
+    except Exception:
+        return text
+
+
 def _error(message: str) -> Outcome:
     return Outcome(content=[{"type": "text", "text": message}], is_error=True, text=message)
 
@@ -126,7 +174,7 @@ def call(name: str, arguments: Any) -> Outcome:
     for block in getattr(result, "content", None) or []:
         kind = getattr(block, "type", None)
         if kind == "text":
-            content.append({"type": "text", "text": block.text})
+            content.append({"type": "text", "text": for_history(block.text)})
             texts.append(block.text)
         elif kind == "image":
             source = {"type": "base64", "media_type": block.mime_type, "data": block.data}

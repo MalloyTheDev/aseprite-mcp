@@ -1010,6 +1010,7 @@ window.getSelection = () => "";
 const sprite = (w, h, layers) => {
   doc.file = "a.aseprite"; doc.frame = 1; doc.w = w; doc.h = h;
   doc.frames = [{ duration: 0.1 }]; doc.mode = "rgb";
+  doc.celsOpaque = true;       // as the server says of a sprite whose cels are all at full strength
   doc.layers = layers || [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }];
   doc.layer = doc.layers[doc.layers.length - 1].name;
   doc.buf = fakeCanvas(w, h);
@@ -1905,6 +1906,44 @@ return { edits: edits().length, reads: reads() };
 """.replace("SIZE", str(size))), tmp_path)
 
     assert seen == {"edits": first_edits, "reads": first_reads}
+
+
+@pytest.mark.parametrize("says", ["false", "undefined", "1", '"true"'])
+def test_the_picture_stands_in_for_a_large_layer_only_when_the_server_says_every_cel_is_opaque(
+        tmp_path, says):
+    # Issue 307: a cel below full strength is not in the layer's pixels the way the stage
+    # shows it, so anything but a plain `true` from the server is a no.
+    seen = _run(_canvas("""
+const canvas = sprite(300, 300);
+doc.celsOpaque = SAYS;
+canvas.ctx.fillStyle = "#808080"; canvas.ctx.fillRect(1, 1, 1, 1);
+canvas.ctx.fillStyle = "#404040"; canvas.ctx.fillRect(3, 3, 1, 1);
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels")).length;
+doc.used = ["#808080", "#404040"];
+doc.usedFor = doc.file + "|" + doc.frame + "|" + doc.version;
+pen.tool = "shade";
+fire("pointerdown", over(1, 1)); fire("pointerup", over(1, 1));
+await T.settle();
+return { edits: edits().length, reads: reads(), oneLayer: oneLayer() };
+""".replace("SAYS", says)), tmp_path)
+
+    assert seen == {"edits": 0, "reads": 0, "oneLayer": False}
+
+
+def test_a_sprite_read_from_the_server_takes_the_cels_opaque_answer_literally(tmp_path):
+    seen = _run(_canvas("""
+const answers = [];
+for (const said of [true, false, undefined, "true", 1]) {
+  T.route("/api/sprite?", () => ({ status: 200, body: { width: 8, height: 8, frames: [{ duration: 0.1 }],
+    layers: [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }], colorMode: "rgb",
+    palette: [], tags: [], cels_opaque: said } }));
+  await openFile("b.aseprite", false);
+  answers.push(doc.celsOpaque);
+}
+return answers;
+"""), tmp_path)
+
+    assert seen == [True, False, False, False, False]
 
 
 def test_a_zoom_step_skips_levels_that_would_look_the_same_on_this_screen(tmp_path):
@@ -5401,3 +5440,309 @@ def test_the_page_declares_no_top_level_name_that_a_browser_gives_its_window():
 
     assert len(declared) > 300, "the scan found the page's top level"
     assert sorted(set(declared) & _WINDOW_NAMES) == []
+
+
+# ---- a write the server never answers (issue 304) ------------------------------------------
+
+_BOUND = 2 * 90 * 1000 + 30 * 1000          # twice the default Aseprite timeout, and 30 s
+
+
+def test_a_call_that_is_never_answered_gives_up_after_the_stated_time_and_says_it_was_late(tmp_path):
+    seen = _run("""
+const never = T.deferred();
+T.route("/api/x", async () => { await never.promise; return { status: 200, body: { fine: true } }; });
+let result = "waiting";
+const asked = call("/api/x", {}).then((r) => { result = r; });
+await T.settle();
+const before = { result, timers: T.pending().filter((t) => t.ms === BOUND).length };
+await T.fire(T.pending().findIndex((t) => t.ms === BOUND));
+await T.settle();
+await asked;
+never.go();
+await T.settle();
+return { before, result, left: T.pending().filter((t) => t.ms === BOUND).length };
+""".replace("BOUND", str(_BOUND)), tmp_path)
+
+    assert seen["before"] == {"result": "waiting", "timers": 1}       # nothing is decided early
+    assert seen["result"]["ok"] is False and seen["result"]["late"] is True
+    assert "did not answer in time" in seen["result"]["error"]
+    assert seen["left"] == 0
+
+
+def test_a_call_that_is_answered_leaves_no_timer_behind_and_is_not_marked_late(tmp_path):
+    seen = _run("""
+T.route("/api/x", () => ({ status: 200, body: { fine: true } }));
+T.route("/api/y", () => ({ status: 409, body: { error: "no" } }));
+const good = await call("/api/x", {});
+const refused = await call("/api/y", {});
+return { good, refused, timers: T.pending().length };
+""", tmp_path)
+
+    assert seen["good"] == {"ok": True, "fine": True}
+    assert seen["refused"] == {"ok": False, "error": "no", "outside": False}
+    assert seen["timers"] == 0
+
+
+def test_a_call_that_fails_outright_still_says_the_studio_is_not_answering_and_clears_its_timer(tmp_path):
+    seen = _run("""
+T.route("/api/x", () => ({ reject: "connection refused" }));
+const got = await call("/api/x", {});
+return { got, timers: T.pending().length };
+""", tmp_path)
+
+    assert seen["got"]["ok"] is False and "late" not in seen["got"]
+    assert "not answering" in seen["got"]["error"]
+    assert seen["timers"] == 0
+
+
+def test_the_wait_follows_the_servers_own_timeout_and_ignores_what_is_not_a_positive_number(tmp_path):
+    seen = _run("""
+const bound = () => callBound() / 1000;
+const out = { start: bound() };
+takeServerTimeout(10); out.ten = bound();
+for (const bad of [0, -5, "soon", null, undefined, NaN, Infinity]) takeServerTimeout(bad);
+out.afterBad = bound();
+takeServerTimeout("20"); out.twenty = bound();
+return out;
+""", tmp_path)
+
+    assert seen == {"start": 210, "ten": 50, "afterBad": 50, "twenty": 70}
+
+
+def test_a_write_never_answered_counts_as_failed_the_line_moves_on_once_and_the_frame_is_read_again(tmp_path):
+    seen = _run(_canvas("""
+sprite(8, 8);
+pen.tool = "pencil"; pen.ink = "#ff0000"; pen.perfect = false;
+const said = []; toast = (text) => { said.push(text); };
+const hung = T.deferred();
+T.route("/api/edit", async (q) => {
+  if (q.body.pixels.some((p) => p.x === 3)) await hung.promise;
+  return { status: 200, body: {} };
+});
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/preview")).length;
+fire("pointerdown", over(3, 3)); fire("pointerup", over(3, 3));
+fire("pointerdown", over(5, 5)); fire("pointerup", over(5, 5));
+await T.settle();
+const stuck = { sent: edits().length, waiting, said: said.length };
+await T.fire(T.pending().findIndex((t) => t.ms === BOUND));
+await T.settle(); await saving; await T.settle();
+const moved = { sent: edits().length, waiting, said: said.slice(), unsaved: app.unsaved, reads: reads() };
+hung.go();
+await T.settle();
+const late = { sent: edits().length, waiting, said: said.length, reads: reads(), unsaved: app.unsaved };
+return { stuck, moved, late };
+""".replace("BOUND", str(_BOUND))), tmp_path)
+
+    assert seen["stuck"] == {"sent": 1, "waiting": 2, "said": 0}       # the second waits behind the first
+    moved = seen["moved"]
+    assert moved["sent"] == 2 and moved["waiting"] == 0 and moved["unsaved"] is True
+    assert len(moved["said"]) == 1, "one message for the one write that was given up on"
+    assert "was not saved" in moved["said"][0] and "did not answer in time" in moved["said"][0]
+    assert moved["reads"] >= 1, "the frame is read again rather than trusted either way"
+    # The answer that comes in afterwards changes nothing: no second message, no second read.
+    assert seen["late"] == {"sent": 2, "waiting": 0, "said": 1, "reads": moved["reads"], "unsaved": True}
+
+
+# ---- a stroke built on a write that was then refused (issue 306) ---------------------------
+
+_ON_TOP = _MODES + """
+const run306 = async (refuseWhich) => {
+  sprite(4, 1, LAYERS); doc.mode = "rgb";
+  lay.data = null; lay.target = null; lay.asking = ""; lay.token += 1;
+  const file = new Map([["1,0", "#ff0000ff"], ["2,0", "#ff0000ff"], ["3,0", "#ff0000ff"]]);
+  const row = () => [0, 1, 2, 3].map((x) => file.get(x + ",0") || "#00000000");
+  T.route("/api/pixels", () => ({ status: 200, body: { rows: [row()] } }));
+  const gate = T.deferred(); let n = 0;
+  T.route("/api/edit", async (q) => {
+    n += 1;
+    const mine = n;
+    if (mine === 1) await gate.promise;
+    if (refuseWhich.includes(mine)) return { status: 409, body: { error: "The file changed." } };
+    for (const p of q.body.pixels) file.set(p.x + "," + p.y, p.color + "ff");
+    return { status: 200, body: {} };
+  });
+  const said = []; toast = (text) => { said.push(text); };
+  T.requests.length = 0;
+  askLayer(); await settleAll();
+  commit(new Map([["0,0", "#fe0101"]]), targetNow());
+  commit(new Map([["3,0", "#010101"]]), targetNow());
+  await T.settle();
+  pen.tool = "fill"; pen.ink = "#00ff00"; pen.dither = false;
+  fire("pointerdown", over(0, 0)); fire("pointerup", over(0, 0));
+  await T.settle();
+  const sentWhileWaiting = edits().length;
+  gate.go();
+  await settleAll();
+  return { sentWhileWaiting, sent: edits().map((e) => e.body.pixels.map((p) => p.x + "=" + p.color).join()),
+           again: said.filter((s) => s.includes("Draw it again")).length, said: said.length,
+           waiting, unsaved: app.unsaved };
+};
+"""
+
+
+@pytest.mark.parametrize("refused, sends_third, again", [
+    ("[1]", False, 1),          # the write it was drawn on top of is refused
+    ("[2]", False, 1),          # so is any one of the writes it rests on
+    ("[]", True, 0),            # all kept: the stroke goes out
+    ("[3]", True, 0),           # the stroke's own refusal is the plain case, not this one
+])
+def test_a_stroke_worked_out_on_top_of_a_refused_write_is_not_sent_and_the_person_is_told(
+        tmp_path, refused, sends_third, again):
+    seen = _run(_canvas(_ON_TOP + "return await run306(" + refused + ");"), tmp_path)
+
+    assert seen["sentWhileWaiting"] == 1                    # the line is held on the first write
+    assert seen["waiting"] == 0
+    third = [s for s in seen["sent"] if s.startswith("0=#00ff00")]
+    assert (len(third) == 1) is sends_third, seen["sent"]
+    assert seen["again"] == again
+    if refused == "[3]":
+        # Refusing the stroke itself is the plain case: it was sent, and one message says so.
+        assert seen["said"] == 1
+    assert seen["unsaved"] is (refused != "[]")
+
+
+def test_a_stroke_worked_out_after_a_refusal_has_settled_does_not_inherit_it(tmp_path):
+    seen = _run(_canvas(_ON_TOP + """
+const first = await run306([1]);
+// Everything is through. The next stroke is drawn on the layer as it is read again.
+const before = edits().length;
+pen.tool = "fill"; pen.ink = "#0000ff"; pen.dither = false;
+doc.shown = { file: doc.file, frame: 1, w: 4, h: 1, version: doc.version };    // the frame was read again
+// (the first press waits for the layer the refusal dropped; the second fills)
+for (let press = 0; press < 2; press++) {
+  fire("pointerdown", over(1, 0)); fire("pointerup", over(1, 0)); await settleAll();
+}
+return { first: first.again, later: edits().length - before };
+"""), tmp_path)
+
+    assert seen == {"first": 1, "later": 1}
+
+
+# ---- the picker's prices, the review cost, and a conversation's own model and effort --------
+
+_PICKERS = """
+const selects = { model: makeElement("select"), effort: makeElement("select") };
+const plainById = document.getElementById;
+document.getElementById = (id) => selects[id] || plainById(id);
+const labels = (select) => select.kids.map((o) => [o.value, o.textContent]);
+const fullState = (over) => Object.assign({
+  models: ["opus-x", "sonnet-x", "haiku-x"], model: "sonnet-x",
+  model_prices: { "opus-x": "2x", "sonnet-x": "1x", "haiku-x": "1/3" },
+  efforts: ["low", "high"], effort: "high",
+  aseprite: { found: true }, workspace: "w", key: { source: "environment", check: "ok", can_store: false },
+  needs_key: false, busy: false, can_undo: false, can_redo: false, undo_next: null, redo_next: null,
+  review_passes: 2, last_review_cost: null, aseprite_timeout: 90, attached: [], usage: null,
+  conversation: { id: "c-aaaaaaaaaaaa", note: null }, undo_note: null,
+}, over || {});
+T.route("/api/state", () => ({ status: 200, body: STATE }));
+"""
+
+
+def test_the_model_picker_shows_each_models_price_beside_its_name(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState()") + """
+await refresh();
+return labels(selects.model);
+"""), tmp_path)
+
+    assert seen == [["opus-x", "opus-x (2x price)"], ["sonnet-x", "sonnet-x (1x price)"],
+                    ["haiku-x", "haiku-x (1/3 price)"]]
+
+
+def test_a_model_without_a_price_is_shown_by_its_name_alone_and_the_effort_list_has_no_prices(tmp_path):
+    state = "fullState({ model_prices: { 'opus-x': '', 'sonnet-x': 7 } })"
+    seen = _run(_chat(_PICKERS.replace("STATE", state) + """
+await refresh();
+return { models: labels(selects.model), efforts: labels(selects.effort) };
+"""), tmp_path)
+
+    # An empty note and one that is not text are both left out, as is a missing one.
+    assert seen["models"] == [["opus-x", "opus-x"], ["sonnet-x", "sonnet-x"], ["haiku-x", "haiku-x"]]
+    assert seen["efforts"] == [["low", "low"], ["high", "high"]]
+
+
+def test_the_state_with_no_prices_at_all_still_fills_the_picker(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState({ model_prices: undefined })") + """
+await refresh();
+return labels(selects.model);
+"""), tmp_path)
+
+    assert seen == [["opus-x", "opus-x"], ["sonnet-x", "sonnet-x"], ["haiku-x", "haiku-x"]]
+
+
+def test_the_picker_follows_the_model_and_effort_the_open_conversation_was_left_with(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "answers.shift()") + """
+const other = { id: "c-bbbbbbbbbbbb", note: null };
+const answers = [fullState(), fullState({ model: "haiku-x", effort: "low", conversation: other }),
+                 fullState({ model: "legacy-x", effort: "high" })];
+const shown = () => [selects.model.value, selects.effort.value];
+await refresh(); const first = shown();
+await refresh(); const second = shown();
+await refresh(); const third = shown();
+return { first, second, third, listed: labels(selects.model).map((l) => l[0]) };
+"""), tmp_path)
+
+    # Switching to another conversation gives its own choice back; a model the list does not
+    # have (an older conversation's) is added so the picker still says what is in use.
+    assert seen["first"] == ["sonnet-x", "high"]
+    assert seen["second"] == ["haiku-x", "low"]
+    assert seen["third"] == ["legacy-x", "high"]
+    assert seen["listed"] == ["opus-x", "sonnet-x", "haiku-x", "legacy-x"]
+
+
+def test_a_change_in_the_pickers_is_sent_to_the_studio_as_the_setting(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState()") + """
+T.route("/api/settings", () => ({ status: 200, body: {} }));
+await refresh();
+// The handlers were put on the page's own elements when it loaded.
+plainById("model").onchange({ target: { value: "haiku-x" } });
+plainById("effort").onchange({ target: { value: "low" } });
+await T.settle();
+return T.requests.filter((r) => r.method === "POST").map((r) => [r.path, r.body]);
+"""), tmp_path)
+
+    assert seen == [["/api/settings", {"model": "haiku-x"}], ["/api/settings", {"effort": "low"}]]
+
+
+@pytest.mark.parametrize("cost, shown", [
+    (0.1234, "last pass ~$0.12"), (2, "last pass ~$2.00"), (0.004, "last pass ~$0.00"),
+    ("0.5", "last pass ~$0.50"),
+    (None, ""), (0, ""), (-1, ""), ("soon", ""),
+])
+def test_the_cost_of_the_last_review_pass_shows_beside_the_switch_and_is_empty_when_there_is_none(
+        tmp_path, cost, shown):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState({ last_review_cost: COST })".replace(
+        "COST", json.dumps(cost))) + """
+await refresh();
+return $("reviewcost").textContent;
+"""), tmp_path)
+
+    assert seen == shown
+
+
+def test_a_review_pass_that_finishes_updates_the_cost_beside_the_switch_and_the_next_state_keeps_it(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState({ last_review_cost: 0.25 })") + """
+const out = {};
+render({ type: "review_cost", number: 1, cost: 0.0712, rough: false }, true);
+out.afterPass = $("reviewcost").textContent;
+out.note = logNode.children.map((n) => n.textContent);
+render({ type: "review_cost", number: 2, cost: 0.1, rough: true }, true);
+out.second = $("reviewcost").textContent;
+await refresh();
+out.fromState = $("reviewcost").textContent;
+return out;
+"""), tmp_path)
+
+    assert seen["afterPass"] == "last pass ~$0.07"
+    assert seen["note"] == ["Review pass 1 cost about $0.07 (an estimate)."]
+    assert seen["second"] == "last pass ~$0.10"
+    assert seen["fromState"] == "last pass ~$0.25"
+
+
+def test_the_wait_for_a_call_is_taken_from_the_state_the_studio_reports(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "fullState({ aseprite_timeout: 20 })") + """
+const before = callBound();
+await refresh();
+return { before, after: callBound() };
+"""), tmp_path)
+
+    assert seen == {"before": 210000, "after": 70000}

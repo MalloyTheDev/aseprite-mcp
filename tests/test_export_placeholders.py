@@ -428,7 +428,7 @@ def test_a_script_is_never_handed_a_path_with_a_brace(ws):
 def test_every_script_save_uses_a_path_it_was_handed():
     """A script that built a filename itself could put a brace in it. Every save in every
     tool's Lua saves to a path from ARG (which passed `lua_path`), the sprite's own file
-    (which did), or an item path from ARG."""
+    (which did), or an item path or a listed output from ARG."""
     root = Path(__file__).resolve().parents[1] / "src" / "aseprite_mcp"
     saves = []
     for source in root.rglob("*.py"):
@@ -436,7 +436,8 @@ def test_every_script_save_uses_a_path_it_was_handed():
         for match in re.finditer(r"\w+:(?:saveAs|saveCopyAs)\s*(\([^)]*\)|\{[^}]*\})", text):
             saves.append((source.name, match.group(1)[1:-1].strip()))
     assert len(saves) > 5, "found the saves"
-    allowed = re.compile(r"ARG\.\w+|spr\.filename|filename = item\.path, palette = spr\.palettes\[1\]")
+    allowed = re.compile(r"ARG\.\w+|spr\.filename"
+                         r"|filename = (?:item\.path|ARG\.out\[i\]), palette = spr\.palettes\[1\]")
     assert [s for s in saves if not allowed.fullmatch(s[1])] == []
 
 

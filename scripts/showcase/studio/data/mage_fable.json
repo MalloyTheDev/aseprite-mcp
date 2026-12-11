@@ -1,0 +1,1349 @@
+{
+ "piece": "mage_fable",
+ "file": "heroes/mage_fable.aseprite",
+ "prompt": "Make an animated fire mage as heroes/mage_fable.aseprite, 48x48, transparent background, side view facing right. Hooded robe in deep blue with a lighter trim, a wooden staff with a glowing orange crystal, visible hands and face in shadow under the hood. Two tagged animations: 'idle' (4 frames: gentle breathing, the robe hem and the crystal glow pulsing) and 'cast' (6 frames: staff raised, a fireball forming at the crystal, thrown forward, then recovering to the idle pose). Keep the body on one layer, the staff on its own layer, and the fire and glow on a separate top layer. Palette of at most 20 colours, one ramp per material, light from the top left with the fire as a second warm light during the cast, clean dark outline, feet on the same row in every frame. Check that both loops close. Leave no helper files.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "width": 48,
+    "height": 48
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "operations": [
+     {
+      "op": "rename_layer",
+      "args": {
+       "layer": "Layer 1",
+       "new_name": "staff"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "body"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "fx"
+      }
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "add_frame",
+      "args": {}
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 1,
+       "duration_ms": 220
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 2,
+       "duration_ms": 180
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 3,
+       "duration_ms": 220
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 4,
+       "duration_ms": 180
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 5,
+       "duration_ms": 110
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 6,
+       "duration_ms": 100
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 7,
+       "duration_ms": 130
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 8,
+       "duration_ms": 70
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 9,
+       "duration_ms": 90
+      }
+     },
+     {
+      "op": "set_frame_duration",
+      "args": {
+       "frame": 10,
+       "duration_ms": 160
+      }
+     },
+     {
+      "op": "add_tag",
+      "args": {
+       "name": "idle",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "add_tag",
+      "args": {
+       "name": "cast",
+       "from": 5,
+       "to": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frame": 1,
+    "x": 28,
+    "y": 7,
+    "legend": {
+     "o": "#16121f",
+     "w": "#3d2418",
+     "x": "#764628",
+     "y": "#b07a40",
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "..oo..",
+     ".onmo.",
+     "onmmgo",
+     "onmggo",
+     "omggro",
+     ".ogro.",
+     "oyyxwo",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oxwo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oxwo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oxwo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oyxo.",
+     ".oxwo.",
+     ".oooo."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 1,
+    "x": 10,
+    "y": 11,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "b": "#27378a",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2",
+     "f": "#3b2636",
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "u": "#33222e",
+     "v": "#6b4752"
+    },
+    "rows": [
+     "......ooooooo............",
+     "....ooddccccboo..........",
+     "...odddccccttttso........",
+     "..oddcccbbtffffso........",
+     "..odcccbbbtffffko........",
+     ".odccccbbbtffmfko........",
+     ".odccccbbbtffffko........",
+     ".occcbbbbasstffko........",
+     "..occbbbbaasstfko........",
+     "..ocbbbbbaaassttoo.......",
+     "...ocbbbbbaaasssto.......",
+     "..occcbbbbbaaaaoo........",
+     "..odccbbbbccccboooo......",
+     "..odccbbbccddcccccboo....",
+     "..odccbbbccccccccbstooo..",
+     "..odccbbbbbbbbbbbasthho..",
+     "..odccbbbaaaaaaaaasthko..",
+     "..occcbbbaaaaaaaaosskko..",
+     "..occcbbbbaooooooooooo...",
+     "..occcbbbbbaao...........",
+     "..occcbbbbbaao...........",
+     "..otttttttssso...........",
+     "..odccbbbbbbaao..........",
+     ".odccbbbbbbbbaao.........",
+     ".odccbcbbbbbbaao.........",
+     ".odccbcbbbbbabaao........",
+     ".odccbcbbbbbabaao........",
+     "odcccbcbbbbbabbaao.......",
+     "odcccbbcbbbbabbaao.......",
+     "odcccbbcbbbbbabbaao......",
+     "odcccbbcbbbbbabbaao......",
+     "occccbbbbbbbbbabaao......",
+     "otttttttttttsssssso......",
+     ".ooooooooooooooooo.......",
+     "....ovuuo..ovvuuo........",
+     "....ooooo..oooooo........"
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "operations": [
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 2
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 3
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 5
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 6
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 7
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 8
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 9
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "staff",
+       "from": 1,
+       "to": 10
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 1,
+       "to": 10
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 2,
+    "x": 10,
+    "y": 12,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "b": "#27378a",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2",
+     "f": "#3b2636",
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "u": "#33222e",
+     "v": "#6b4752"
+    },
+    "rows": [
+     "......ooooooo............",
+     "....ooddccccboo..........",
+     "...odddccccttttso........",
+     "..oddcccbbtffffso........",
+     "..odcccbbbtffffko........",
+     ".odccccbbbtffmfko........",
+     ".odccccbbbtffffko........",
+     ".occcbbbbasstffko........",
+     "..occbbbbaasstfko........",
+     "..ocbbbbbaaassttoo.......",
+     "...ocbbbbbaaasssto.......",
+     "..occcbbbbbaaaaoo........",
+     "..odccbbbbccccboooo......",
+     "..odccbbbccddcccccboo....",
+     "..odccbbbccccccccbstooo..",
+     "..odccbbbbbbbbbbbasthho..",
+     "..odccbbbaaaaaaaaasthko..",
+     "..occcbbbaaaaaaaaosskko..",
+     "..occcbbbbaooooooooooo...",
+     "..occcbbbbbaao...........",
+     "..otttttttssso...........",
+     "..odccbbbbbbaao..........",
+     ".odccbbbbbbbbaao.........",
+     ".odccbcbbbbbbaao.........",
+     ".odccbcbbbbbabaao........",
+     ".odccbcbbbbbabaao........",
+     "odcccbcbbbbbabbaao.......",
+     "odcccbbcbbbbabbaao.......",
+     "odcccbbcbbbbbabbaao......",
+     "odcccbbcbbbbbabbaao......",
+     "occccbbbbbbbbbabaao......",
+     "otttttttttttsssssso......",
+     ".ooooooooooooooooo.......",
+     "....ovuuo..ovvuuo........",
+     "....ooooo..oooooo........"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 5,
+    "x": 10,
+    "y": 11,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "b": "#27378a",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2",
+     "f": "#3b2636",
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "u": "#33222e",
+     "v": "#6b4752"
+    },
+    "rows": [
+     "......ooooooo............",
+     "....ooddccccboo..........",
+     "...odddccccttttso........",
+     "..oddcccbbtffffso........",
+     "..odcccbbbtffffko........",
+     ".odccccbbbtffmfko........",
+     ".odccccbbbtffffko........",
+     ".occcbbbbasstffko........",
+     "..occbbbbaasstfko........",
+     "..ocbbbbbaaassttoo.......",
+     "...ocbbbbbaaassstooo.....",
+     "..occcbbbbbaaaaoccstooo..",
+     "..odccbbbbcccdcccbsthho..",
+     "..odccbbbccdcccccbsthko..",
+     "..odccbbbcccccbbbasskko..",
+     "..odccbbbbbbbbaaaoooooo..",
+     "..odccbbbaaaaaaooo.......",
+     "..occcbbbaaaaoo..........",
+     "..occcbbbbbaao...........",
+     "..occcbbbbbaao...........",
+     "..occcbbbbbaao...........",
+     "..otttttttssso...........",
+     "..odccbbbbbbaao..........",
+     ".odccbbbbbbbbaao.........",
+     ".odccbcbbbbbbaao.........",
+     ".odccbcbbbbbabaao........",
+     ".odccbcbbbbbabaao........",
+     "odcccbcbbbbbabbaao.......",
+     "odcccbbcbbbbabbaao.......",
+     "odcccbbcbbbbbabbaao......",
+     "odcccbbcbbbbbabbaao......",
+     "occccbbbbbbbbbabaao......",
+     "otttttttttttsssssso......",
+     ".ooooooooooooooooo.......",
+     "....ovuuo..ovvuuo........",
+     "....ooooo..oooooo........"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 6,
+    "x": 10,
+    "y": 11,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "b": "#27378a",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2",
+     "f": "#3b2636",
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "u": "#33222e",
+     "v": "#6b4752",
+     "g": "#f2741c",
+     "p": "#8a3f6b"
+    },
+    "rows": [
+     "......ooooooo............",
+     "....ooddccccboo..........",
+     "...odddccccttttmo........",
+     "..oddcccbbtfffkmo........",
+     "..odcccbbbtfffkho........",
+     ".odccccbbbtffmkho........",
+     ".odccccbbbtfffkho........",
+     ".occcbbbbasstfkho........",
+     "..occbbbbaasstfko.oo.....",
+     "..ocbbbbbaaassttoostoo...",
+     "...ocbbbbbaaasocgcsthho..",
+     "..occcbbbbbaaocgccsthko..",
+     "..odccbbbbcccpccbbsskko..",
+     "..odccbbbcccccbbaoooooo..",
+     "..odccbbbcccbbapoo.......",
+     "..odccbbbbbbaapoo........",
+     "..odccbbbbbaapo..........",
+     "..occcbbbbbapo...........",
+     "..occcbbbbbapo...........",
+     "..occcbbbbbapo...........",
+     "..occcbbbbbapo...........",
+     "..otttttttssso...........",
+     "..odccbbbbbbapo..........",
+     ".odccbbbbbbbbapo.........",
+     ".odccbcbbbbbbapo.........",
+     ".odccbcbbbbbabapo........",
+     ".odccbcbbbbbabapo........",
+     "odcccbcbbbbbabbapo.......",
+     "odcccbbcbbbbabbapo.......",
+     "odcccbbcbbbbbabbapo......",
+     "odcccbbcbbbbbabbaao......",
+     "occccbbbbbbbbbabaao......",
+     "otttttttttttsssssso......",
+     ".ooooooooooooooooo.......",
+     "....ovuuo..ovvuuo........",
+     "....ooooo..oooooo........"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 9,
+    "x": 10,
+    "y": 11,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "b": "#27378a",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2",
+     "f": "#3b2636",
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "u": "#33222e",
+     "v": "#6b4752"
+    },
+    "rows": [
+     "......ooooooo............",
+     "....ooddccccboo..........",
+     "...odddccccttttso........",
+     "..oddcccbbtffffso........",
+     "..odcccbbbtffffko........",
+     ".odccccbbbtffmfko........",
+     ".odccccbbbtffffko........",
+     ".occcbbbbasstffko........",
+     "..occbbbbaasstfko........",
+     "..ocbbbbbaaassttoo.......",
+     "...ocbbbbbaaasssto.......",
+     "..occcbbbbbaaaaoo........",
+     "..odccbbbbccccbooooooooo.",
+     "..odccbbbccddcccccccsthho",
+     "..odccbbbcccccccccbbsthko",
+     "..odccbbbbbbbbbbaaaasskko",
+     "..odccbbbaaaaaaoooooooooo",
+     "..occcbbbaaaaoo..........",
+     "..occcbbbbbaao...........",
+     "..occcbbbbbaao...........",
+     "..occcbbbbbaao...........",
+     "..otttttttssso...........",
+     "..odccbbbbbbaao..........",
+     ".odccbbbbbbbbaao.........",
+     ".odccbcbbbbbbaao.........",
+     ".odccbcbbbbbabaao........",
+     ".odccbcbbbbbabaao........",
+     "odcccbcbbbbbabbaao.......",
+     "odcccbbcbbbbabbaao.......",
+     "odcccbbcbbbbbabbaao......",
+     "odcccbbcbbbbbabbaao......",
+     "occccbbbbbbbbbabaao......",
+     "otttttttttttsssssso......",
+     ".ooooooooooooooooo.......",
+     "....ovuuo..ovvuuo........",
+     "....ooooo..oooooo........"
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "operations": [
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 2,
+       "to": 3
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 6,
+       "to": 7
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 9,
+       "to": 8
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 3,
+    "x": 9,
+    "y": 42,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2"
+    },
+    "rows": [
+     "odc................ao",
+     "ott................so",
+     ".oo................o."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 4,
+    "x": 9,
+    "y": 42,
+    "legend": {
+     "o": "#16121f",
+     "a": "#1b2250",
+     "c": "#3859c0",
+     "d": "#5d8ae6",
+     "s": "#5fa0c8",
+     "t": "#b8e6f2"
+    },
+    "rows": [
+     "odc..................",
+     "ott..................",
+     ".oo.................."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 8,
+    "x": 10,
+    "y": 13,
+    "legend": {
+     "k": "#8a5548",
+     "h": "#dea27a",
+     "m": "#ffb833",
+     "g": "#f2741c",
+     "p": "#8a3f6b"
+    },
+    "rows": [
+     "...............m.........",
+     "..............km.........",
+     "..............kh.........",
+     "..............kh.........",
+     "..............kh.........",
+     "..............kh.........",
+     ".........................",
+     ".........................",
+     ".........................",
+     ".........................",
+     ".........................",
+     "...............pgggp....."
+    ]
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frames": [
+     1,
+     5
+    ],
+    "dy": -3
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frames": [
+     1,
+     6
+    ],
+    "dy": -5
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frames": [
+     1,
+     7
+    ],
+    "dy": -5
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frames": [
+     1,
+     8
+    ],
+    "dx": 2,
+    "dy": -2
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "staff",
+    "frames": [
+     1,
+     9
+    ],
+    "dx": 2,
+    "dy": -2
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 1,
+    "x": 26,
+    "y": 5,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "....g.....",
+     "..........",
+     "..........",
+     "..........",
+     "..........",
+     "g........g"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 2,
+    "x": 25,
+    "y": 4,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     ".....g......",
+     ".....m......",
+     "............",
+     "............",
+     "......n.....",
+     ".....n......",
+     "gm....m...mg",
+     ".....m......"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 3,
+    "x": 24,
+    "y": 3,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "......g.......",
+     "......m.......",
+     "......m.......",
+     "...g......g...",
+     "..............",
+     ".......n......",
+     "......nnm.....",
+     "gmm...nmm..mmg",
+     "......mmg.....",
+     ".......g......"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 4,
+    "x": 26,
+    "y": 5,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "....g.....",
+     ".g......g.",
+     "..........",
+     "..........",
+     "....n.....",
+     "g....m...g"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 5,
+    "x": 25,
+    "y": 1,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "......g.....",
+     ".....gm...g.",
+     ".g...mm.....",
+     ".....gm..m..",
+     "..m...n.....",
+     ".....nnm....",
+     "g....nmm...g",
+     ".....mmg....",
+     "......g....."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 6,
+    "x": 25,
+    "y": 1,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "....gmgg....",
+     "...gmmmmg..g",
+     "g.gmnnnmg...",
+     "..gmnnnmgr..",
+     "..gmnnmmgr..",
+     "..rgmmmgr...",
+     "...rgggr...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 7,
+    "x": 25,
+    "y": 1,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     ".....gggg.....",
+     "g...gmmmmg....",
+     "...gmnnnmmg..m",
+     "..gmnnnnnmgr..",
+     "..gmnnnnnmgr..",
+     "..gmnnnnmmgr..",
+     "..rgmmnmmgr..g",
+     ".g.rggmmgr....",
+     "....rrggr....."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 8,
+    "x": 31,
+    "y": 3,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     ".......gggg..",
+     "....gggmmmmg.",
+     "..ggmmmnnnmmg",
+     ".rgmmnnnnnnmg",
+     "..rgmmnnnnnmg",
+     "...rggmmnnmgr",
+     ".....rrgmmgr.",
+     ".......rrrr.."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 9,
+    "x": 32,
+    "y": 5,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     "...........g...",
+     ".n...r....gmgg.",
+     "n......g.gmnmmg",
+     ".m..g.r.gmnnnmg",
+     "m......grgmnnmg",
+     ".....r...rgmmgr",
+     "..........rrgr."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "fx",
+    "frame": 10,
+    "x": 29,
+    "y": 8,
+    "legend": {
+     "r": "#b8281c",
+     "g": "#f2741c",
+     "m": "#ffb833",
+     "n": "#fff0a0"
+    },
+    "rows": [
+     ".mg...............",
+     "m.g...............",
+     "mg.r....g.........",
+     "g.r............g..",
+     "............r.....",
+     "..................",
+     ".................r"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 5,
+    "color": "#dea27a",
+    "pixels": [
+     {
+      "x": 25,
+      "y": 15
+     },
+     {
+      "x": 25,
+      "y": 16
+     },
+     {
+      "x": 25,
+      "y": 17
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 9,
+    "color": "#dea27a",
+    "pixels": [
+     {
+      "x": 25,
+      "y": 15
+     },
+     {
+      "x": 25,
+      "y": 16
+     },
+     {
+      "x": 25,
+      "y": 17
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "layer": "body",
+    "frame": 7,
+    "pixels": [
+     {
+      "x": 22,
+      "y": 12,
+      "color": "#8a3f6b"
+     },
+     {
+      "x": 24,
+      "y": 13,
+      "color": "#ffb833"
+     },
+     {
+      "x": 24,
+      "y": 15,
+      "color": "#dea27a"
+     },
+     {
+      "x": 24,
+      "y": 16,
+      "color": "#dea27a"
+     },
+     {
+      "x": 25,
+      "y": 21,
+      "color": "#f2741c"
+     },
+     {
+      "x": 27,
+      "y": 21,
+      "color": "#f2741c"
+     },
+     {
+      "x": 31,
+      "y": 22,
+      "color": "#dea27a"
+     }
+    ]
+   }
+  },
+  {
+   "name": "extract_palette",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "set_as_palette": false,
+    "include_alpha": true,
+    "max_colors": 20
+   },
+   "refused": true
+  },
+  {
+   "name": "extract_palette",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "set_as_palette": false,
+    "include_alpha": true,
+    "max_colors": 64
+   }
+  },
+  {
+   "name": "set_palette",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "colors": [
+     "#16121f",
+     "#1b2250",
+     "#27378a",
+     "#3859c0",
+     "#5d8ae6",
+     "#5fa0c8",
+     "#b8e6f2",
+     "#3b2636",
+     "#8a5548",
+     "#dea27a",
+     "#33222e",
+     "#6b4752",
+     "#3d2418",
+     "#764628",
+     "#b07a40",
+     "#b8281c",
+     "#f2741c",
+     "#ffb833",
+     "#fff0a0",
+     "#8a3f6b"
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 1,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 2,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 3,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 4,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 5,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 6,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 7,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 8,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 9,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "body",
+       "frame": 10,
+       "from": "#33222e",
+       "to": "#3b2636",
+       "tolerance": 0
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "extract_palette",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "set_as_palette": false,
+    "include_alpha": true,
+    "max_colors": 64
+   }
+  },
+  {
+   "name": "set_palette",
+   "input": {
+    "filename": "heroes/mage_fable.aseprite",
+    "colors": [
+     "#00000000",
+     "#16121f",
+     "#1b2250",
+     "#27378a",
+     "#3859c0",
+     "#5d8ae6",
+     "#5fa0c8",
+     "#b8e6f2",
+     "#8a3f6b",
+     "#3b2636",
+     "#8a5548",
+     "#dea27a",
+     "#6b4752",
+     "#3d2418",
+     "#764628",
+     "#b07a40",
+     "#b8281c",
+     "#f2741c",
+     "#ffb833",
+     "#fff0a0"
+    ]
+   }
+  }
+ ]
+}

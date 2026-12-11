@@ -115,6 +115,46 @@ They need a real Aseprite, like the `--run-aseprite` tests do. `orb.py`, `zorder
 `dungeon.py` is the slowest by a distance, because its light falloff is one
 `shift_along_ramp` call per run of masonry and each call is its own Aseprite launch.
 
+## Studio pieces
+
+The pictures at the top of the README were drawn by Claude through Aseprite Studio, not by
+a generator in this directory. They are still rebuilt by script, with no model and no API
+key: [`studio/data/`](studio/data) holds the write calls of each recorded conversation, in
+order, with the prompt the person typed (no model text and no results, which hold the
+recording machine's paths), and [`studio/replay.py`](studio/replay.py) runs them through the
+same `toolbox.call` the studio uses, in a workspace of its own, and writes the image.
+
+```bash
+export ASEPRITE_MCP_WORKSPACE=/tmp/studio-showcase
+uv run --no-sync python scripts/showcase/studio/replay.py --all --out docs/assets/showcase
+uv run --no-sync python scripts/showcase/studio/replay.py chest knight
+```
+
+The images are `studio_<piece>.png` for one frame and `studio_<piece>.gif` for an animation,
+scaled by a whole number, nearest neighbour, to about 192 pixels high (the dungeon is wider
+and shown 224 high). The recorded calls include the ones the server refused (a map with a
+ragged row, an operation with a missing argument): they wrote nothing, and are marked in
+the data files and skipped by the replay.
+
+Read-only calls are dropped, and so are the two writes in the campfire run that made a
+helper sprite sheet. To check that this changes nothing, give `--compare` the folder of the
+recorded `.aseprite` files: every piece is then compared with its recording, frame by
+frame (size, colour mode, palette size, tags, layer names, frame durations and the pixels
+of each frame), and the run exits 1 if any differ. All nine are identical. The data files mark each call the recording shows as refused, and
+the replay skips those as a rule: the piece is what the run made, not what today's tools
+would make of a call that was refused then (`potion_sonnet`'s flat `replace_color` calls,
+which the tool now accepts, are the case that showed it).
+
+`studio/extract.py` rebuilds the data files from a studio workspace's saved conversations,
+and `studio/costs.py` computes the tables in [`docs/STUDIO_COSTS.md`](../../docs/STUDIO_COSTS.md)
+from the same files and can check that page against them. `docs/assets/showcase/studio.png` is
+a real screenshot of the studio, not a generated image: it cannot be rebuilt, and the
+workspace path in its status bar has been painted over.
+
+These are not run by `scripts/verify_showcase.py`, because that compares published files
+with the committed ones for the generators above, and the studio pieces need the recorded
+conversations to be checked.
+
 ## What these scripts assert
 
 `zorder.py`, `quantize.py`, `items.py` and `dungeon.py` are shaped differently from the
