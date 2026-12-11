@@ -3404,6 +3404,16 @@ hue shifting: cool shadows / warm highlights) and scaling saturation by
 Args:
     filename: If set with apply, write the ramp into that sprite's palette.
     apply: "none" (just return), "append" (add to palette), or "replace".
+    sat_curve: How saturation changes along the ramp. "linear" (the default) scales
+        it steadily from the dark end to the light end by `saturation_shift` percent.
+        "peak" holds the base saturation in the midtone and lets it fall toward both
+        ends, which is how a hand-built ramp reads: highlights desaturate toward the
+        light and deep shadows toward the ambient colour. Any other value is refused,
+        and the error names these two.
+    easing: How lightness is spaced. "linear" (the default) takes equal steps in HLS
+        lightness. "perceptual" bunches the dark steps, because equal HLS steps are
+        not equal steps to the eye and a linear ramp has a muddy shadow end. Any
+        other value is refused, and the error names these two.
     chroma: The saturation the ramp holds, 0 to 1, in place of the base colour's own.
         **HLS saturation**, which is what `colorsys.rgb_to_hls` reports and not the
         HSV saturation an eyedropper usually shows. The two part company at the light

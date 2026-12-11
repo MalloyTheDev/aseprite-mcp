@@ -435,6 +435,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **`generate_ramp` names its curve options** (#279). The description now says what
+  `sat_curve` does (`linear` scales saturation from end to end, `peak` holds it in the
+  midtone) and what `easing` does (`linear` steps HLS lightness evenly, `perceptual`
+  bunches the dark steps). An unrecognised value was already refused by name; the
+  colours a valid call returns are unchanged.
+
 - **`draw_pixel_map` and the `shade_facets` ramp route send the map as strings (issue
   254).** The map used to be expanded in Python into one table entry per pixel, 62 to 73
   bytes of script for each map character, which was most of the cost of a large map. The rows

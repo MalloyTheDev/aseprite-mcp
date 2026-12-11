@@ -222,3 +222,11 @@ def test_generate_ramp_rejects_unknown_curve_names():
         generate_ramp("#a03828", sat_curve="bell")
     with _pytest.raises(ValidationFailed, match="easing"):
         generate_ramp("#a03828", easing="cubic")
+
+
+def test_generate_ramp_documents_its_curve_options():
+    from aseprite_mcp.tools.palette import generate_ramp
+    doc = generate_ramp.__doc__
+    assert doc is not None
+    for name in ("sat_curve", "easing", "linear", "peak", "perceptual"):
+        assert name in doc
