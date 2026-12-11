@@ -211,7 +211,11 @@ def add_outline(
     its two widths empty.
 
     For an outline in colours taken from the artwork's own ramp rather than one flat
-    colour, see `outline_smart`, which varies hue instead of width.
+    colour, see `outline_smart`, which varies hue instead of width. Drawn after shading,
+    a flat colour that is not a step of that ramp drops palette conformance. This
+    keyline is not the filled silhouette `shade_region_by_light` measures, which has to
+    exist before the shade, and it is not `normalize_edge_runs`, which only tidies an
+    edge that is already there.
 
     A Background is refused, in either colour mode: every pixel on one is drawn, so an
     outline has no empty pixel to go into or grow from. Outline the art on its own layer;

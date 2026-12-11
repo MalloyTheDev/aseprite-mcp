@@ -1983,6 +1983,11 @@ Outline a shape in colours drawn from its own ramp, not one flat colour.
 Pixel artists vary the outline: darker where the form turns away from the light,
 and often dropped entirely on the lit side so the shape breathes.
 
+This is the keyline, drawn after shading, not the silhouette the shading pass needs
+in order to have a form. Its pixels come from `ramp`, so a conformance check that
+requires the ramp still passes. `add_outline` with a colour off that ramp does not.
+`normalize_edge_runs` is a separate cleanup of an edge that is already there.
+
 Args:
     ramp: Colours darkest first. Outline pixels come from here.
     mode: "colormatched" takes each outline pixel from the adjacent interior colour
@@ -2136,8 +2141,16 @@ from the light, and optional rim light. Every output pixel comes from `ramp`.
 
 Scope it to one material, with `base_color`, a selection first (`select_by_color`),
 or both: one pass over a sword turns steel, brass and leather into the same colours.
-It reads depth from the outline, so forms drawn as one flat shape (a head over a
-torso) shade as one mass; shade them as separate regions.
+It reads depth from the filled silhouette, so forms drawn as one flat shape (a head
+over a torso) shade as one mass; shade them as separate regions.
+
+"Outline" names three different operations. The silhouette, the filled shape this
+pass measures, has to exist before the shade. The keyline, a darker edge added for
+separation, comes afterwards (`outline_smart`, or `add_outline`).
+`normalize_edge_runs` only tidies an edge that already exists. A shading pass that
+runs after a keyline is on the sprite has to stay scoped with `base_color` or a
+selection: an unscoped pass treats the keyline as more of the fill and repaints it.
+A keyline whose colour is not on `ramp` then fails a palette-conformance check.
 
 Args:
     ramp: Colours darkest first, as from `generate_ramp`. Output uses only these.
@@ -2591,7 +2604,11 @@ that says whether a pass tapered or switched, since a switch leaves the entries 
 its two widths empty.
 
 For an outline in colours taken from the artwork's own ramp rather than one flat
-colour, see `outline_smart`, which varies hue instead of width.
+colour, see `outline_smart`, which varies hue instead of width. Drawn after shading,
+a flat colour that is not a step of that ramp drops palette conformance. This
+keyline is not the filled silhouette `shade_region_by_light` measures, which has to
+exist before the shade, and it is not `normalize_edge_runs`, which only tidies an
+edge that is already there.
 
 A Background is refused, in either colour mode: every pixel on one is drawn, so an
 outline has no empty pixel to go into or grow from. Outline the art on its own layer;

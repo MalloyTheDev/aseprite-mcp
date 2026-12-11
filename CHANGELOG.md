@@ -435,6 +435,14 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **The three things called an outline are named apart** (#258). The filled silhouette
+  has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
+  `add_outline`) comes after shading, and a later shade still has to be scoped or it
+  repaints that keyline. A keyline off the ramp fails palette conformance;
+  `outline_smart` takes its colours from the ramp. `normalize_edge_runs` only tidies an
+  edge that is already there. The server instructions and the shading showcase say the
+  same order. No tool's behaviour changed.
+
 - **`validate_sprite_for_game_export` describes each criterion** (#286). Every argument
   is named in the tool description, including the lowercase colour-mode strings
   (`rgb`, `gray`, `indexed`, `tilemap`), what a path is relative to, and what leaving
