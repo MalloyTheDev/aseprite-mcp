@@ -435,6 +435,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **`validate_sprite_for_game_export` describes each criterion** (#286). Every argument
+  is named in the tool description, including the lowercase colour-mode strings
+  (`rgb`, `gray`, `indexed`, `tilemap`), what a path is relative to, and what leaving
+  a criterion unset means (that check is not enforced). The checks themselves are
+  unchanged, and `validation.passed` is still the verdict.
+
 - **`generate_ramp` names its curve options** (#279). The description now says what
   `sat_curve` does (`linear` scales saturation from end to end, `peak` holds it in the
   midtone) and what `easing` does (`linear` steps HLS lightness evenly, `perceptual`

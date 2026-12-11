@@ -412,6 +412,39 @@ def validate_sprite_for_game_export(
     tags present, is the background transparent, is the palette within budget, do
     expected export files exist, and is sprite-sheet metadata readable, plus soft
     warnings for oversized canvases, missing tags, and default/blank layer names.
+    Those warnings run even when every criterion below is left unset.
+
+    Args:
+        filename: The sprite to check, as a path relative to the workspace.
+        expected_width: Canvas width in pixels. Enforced as an exact match. Omit it
+            and the width is not checked.
+        expected_height: Canvas height in pixels. Enforced as an exact match. Omit it
+            and the height is not checked.
+        tile_multiple: A positive pixel count. Both width and height must divide
+            evenly by it, the way a tile sheet does. Omit it and the check is skipped.
+            Zero is treated as omitted.
+        allowed_color_modes: Colour modes the sprite may use, matched exactly against
+            the lowercase names `get_sprite_info` reports: "rgb", "gray", "indexed"
+            or "tilemap". "RGB" does not match "rgb", and "grayscale" does not match
+            "gray". Omit it and any mode is allowed.
+        min_frames: Fewest frames the sprite may have, counting the frame it already
+            has, so 1 accepts a still. Omit it and there is no minimum.
+        max_frames: Most frames the sprite may have, inclusive. Omit it and there is
+            no maximum.
+        required_tags: Animation tag names that must all be present, matched exactly.
+            Omit it and no tag is required. A multi-frame sprite with no tags at all
+            still draws a warning, whether or not this is set.
+        require_transparent_background: When true, all four canvas corners must be
+            fully transparent (alpha 00). The default, false, does not check. If the
+            corners cannot be read, that is a warning and the sprite still passes.
+        max_palette_size: Most palette entries allowed, compared with the size the
+            sprite reports. Omit it and the palette is not budgeted.
+        expected_exports: Paths, relative to the workspace, of files that must
+            already exist, such as a PNG or GIF this sprite was meant to produce.
+            An empty list passes. Omit it and exports are not checked.
+        spritesheet_data: Path, relative to the workspace, of sprite-sheet JSON
+            metadata, such as the file `export_spritesheet` writes for `data_output`.
+            It must exist and parse as JSON. Omit it and metadata is not checked.
 
     All criteria are optional; only the ones you pass are enforced. Returns a
     ``workflow_manifest.v1`` manifest (kind "validation") with a `validation` section
