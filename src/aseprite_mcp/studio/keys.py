@@ -95,6 +95,34 @@ KEY_NOT_ALLOWED = "no_permission"
 KEY_NEEDS_WORKSPACE = "needs_workspace"
 KEY_UNREACHABLE = "no_network"
 KEY_UNKNOWN = "unknown"
+KEY_NO_CREDIT = "no_credit"
+
+# How an account with no prepaid credit left is told apart, in one place. A 402 is the
+# documented billing error (`anthropic.PaymentRequiredError`). An empty prepaid balance
+# is widely reported, but not documented, as a 400 `invalid_request_error` whose message
+# contains this phrase; it is matched lowered and never passed on. If the wording is
+# different, the match fails safe: the answer is KEY_UNKNOWN, as before.
+NO_CREDIT_PHRASE = "credit balance"
+
+
+def redacting_logger(name: str) -> logging.Logger:
+    """A logger whose records go through the key redactor before any handler sees them."""
+    logger = logging.getLogger(name)
+    if not any(isinstance(existing, _Redactor) for existing in logger.filters):
+        logger.addFilter(_Redactor())
+    return logger
+
+
+def error_shape(exc: BaseException) -> dict:
+    """What an API error is, in the API's fixed vocabulary only: the status, the error's
+    `type` and its `error_code`. Never the message, which is free text."""
+    shape = {"status": getattr(exc, "status_code", None), "type": getattr(exc, "type", None),
+             "code": getattr(exc, "error_code", None)}
+    return {name: value for name, value in shape.items()
+            if isinstance(value, int) or (isinstance(value, str) and _WORD.fullmatch(value))}
+
+
+_WORD = re.compile(r"[a-z0-9_]{1,64}")
 
 
 def check_key(key: str) -> str:
@@ -116,6 +144,8 @@ def check_key(key: str) -> str:
         return KEY_BAD
     except anthropic.PermissionDeniedError:
         return KEY_NOT_ALLOWED
+    except anthropic.PaymentRequiredError:
+        return KEY_NO_CREDIT
     except anthropic.BadRequestError as exc:
         # A key that is not scoped to one workspace needs a workspace header on every
         # request, which the studio does not send. Matched on the header's name rather
@@ -124,6 +154,8 @@ def check_key(key: str) -> str:
         said = str(getattr(exc, "message", "") or "").lower()
         if "anthropic-workspace-id" in said or "scoped to a workspace" in said:
             return KEY_NEEDS_WORKSPACE
+        if NO_CREDIT_PHRASE in said:
+            return KEY_NO_CREDIT
         return KEY_UNKNOWN
     except anthropic.APIConnectionError:
         return KEY_UNREACHABLE      # timeouts included: APITimeoutError is one of these

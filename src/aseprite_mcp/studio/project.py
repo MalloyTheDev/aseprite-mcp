@@ -46,18 +46,79 @@ MAX_BYTES = 64_000_000
 CONVERSATION_ID = re.compile(r"c-[0-9a-f]{12}")
 
 
-def read_json(raw: bytes | str) -> Any:
-    """Parse JSON read from the workspace. Raises ValueError for anything malformed.
+# How deep JSON the studio did not write itself may nest. Real data is a few levels deep
+# (a conversation's content blocks are the deepest, at about eight); this leaves room.
+MAX_JSON_DEPTH = 64
+class TooDeep(ValueError):
+    """JSON nested deeper than MAX_JSON_DEPTH."""
 
-    A workspace can come from someone else, and `json.loads` raises RecursionError, not
-    ValueError, on a document nested deeper than the interpreter's stack (200 KB of
-    brackets is enough). That would end the start-up instead of being refused like any
-    other damaged file, so it is turned into the error every caller already handles.
+
+def _as_scanned(raw: bytes | bytearray | str) -> bytes | str:
+    """Text to scan for depth: UTF-8 bytes as they are (no multi-byte UTF-8 sequence holds
+    an ASCII byte, so a bracket or quote byte is always that character; a BOM is not one
+    of them), anything else `json` would accept decoded once, the way `json.loads` would."""
+    if isinstance(raw, str):
+        return raw
+    encoding = json.detect_encoding(raw)
+    if encoding in ("utf-8", "utf-8-sig"):
+        return bytes(raw)
+    return bytes(raw).decode(encoding)          # UnicodeDecodeError is a ValueError
+
+
+def check_depth(raw: bytes | str, limit: int = MAX_JSON_DEPTH) -> None:
+    """Raise TooDeep if `raw` nests arrays and objects deeper than `limit`.
+
+    One loop along the text, looking at each character once, keeping only whether it is
+    inside a string, whether the last character was an escaping backslash, and the depth.
+    No recursion, no regular expression and no parsing, so it is decided the same way on
+    every platform whatever the interpreter's stack allows, a string that never closes
+    costs one pass like anything else, and it stops at the first level past the limit.
+    Brackets inside strings are not counted. Text that is not JSON is left for the parser
+    to refuse; a lone backslash or an unterminated string simply ends the loop.
+
+    Bytes are scanned as bytes when they are UTF-8 (no byte of a multi-byte UTF-8
+    sequence is an ASCII quote, backslash or bracket, and a BOM is none of them), and
+    decoded once otherwise, as `json.loads` would decode them."""
+    data = _as_scanned(raw)
+    if isinstance(data, bytes):
+        quote, backslash, opens, closes = 34, 92, (91, 123), (93, 125)
+    else:
+        quote, backslash, opens, closes = '"', "\\", ("[", "{"), ("]", "}")
+    depth, inside, escaped = 0, False, False
+    for ch in data:
+        if inside:
+            if escaped:
+                escaped = False
+            elif ch == backslash:
+                escaped = True
+            elif ch == quote:
+                inside = False
+        elif ch == quote:
+            inside = True
+        elif ch in opens:
+            depth += 1
+            if depth > limit:
+                raise TooDeep(f"the JSON is nested more than {limit} levels deep")
+        elif ch in closes:
+            depth -= 1
+
+
+def read_json(raw: bytes | str) -> Any:
+    """Parse JSON the studio did not write in this run. Raises ValueError for anything
+    malformed, and TooDeep (a ValueError) for nesting past MAX_JSON_DEPTH.
+
+    A workspace can come from someone else. The depth is bounded here by rule, before
+    parsing, because how deep `json.loads` can go before RecursionError depends on the
+    platform's stack and the Python version: the same document was refused for its depth
+    on one system and parsed on another. RecursionError is still caught, as a second line.
+    Bytes in UTF-16 or UTF-32 are decoded once here and parsed as that text.
     """
+    data = _as_scanned(raw)
+    check_depth(data)
     try:
-        return json.loads(raw)
+        return json.loads(data)
     except RecursionError:
-        raise ValueError("the JSON is nested too deeply") from None
+        raise TooDeep("the JSON is nested too deeply") from None
 
 
 def plain(value: Any) -> Any:

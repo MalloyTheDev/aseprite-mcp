@@ -468,13 +468,23 @@ def list_sprites() -> dict:
     # `realpath` before descending, which stops the disclosure and also stops a junction
     # aimed at C:\ from walking the whole drive; every file is re-checked too, because a
     # file symlink pointing outside is followed by `is_file()` and `stat()`.
+    #
+    # A folder the studio keeps for itself (its conversations, undo history) is not the
+    # user's work and no tool may reach it, so it is not listed either, nor anything a
+    # link elsewhere in the workspace leads to inside it.
+    reserved = config.reserved_roots()
+
+    def hidden(path: str | Path) -> bool:
+        return any(_within(r, path) for r in reserved)
+
     for dirpath, dirnames, filenames in os.walk(ws):
-        dirnames[:] = [d for d in dirnames if _within(root, os.path.join(dirpath, d))]
+        dirnames[:] = [d for d in dirnames if _within(root, os.path.join(dirpath, d))
+                       and not hidden(os.path.join(dirpath, d))]
         for name in filenames:
             p = Path(dirpath) / name
             if p.suffix.lower() not in exts or not p.is_file():
                 continue
-            if not _within(root, p):
+            if not _within(root, p) or hidden(p):
                 continue
             files.append({
                 "name": str(p.relative_to(ws)).replace("\\", "/"),

@@ -58,7 +58,7 @@ from . import launch
 from .agent import EFFORTS, MODELS, Busy, Session
 from .history import OutsideChange
 from .keys import KeyStore, check_shape, looks_like_key, redact
-from .project import FOLDER, OPENED, LastOpened
+from .project import FOLDER, MAX_JSON_DEPTH, OPENED, LastOpened, TooDeep, read_json
 
 HOST = "127.0.0.1"
 _MAX_BODY = 2_000_000
@@ -90,6 +90,10 @@ _KEY_UNCHECKED = {
     key_checks.KEY_UNKNOWN: (
         "The key is saved, but Anthropic did not give a clear answer when the studio "
         "checked it. If your first message fails, replace the key."),
+    # The key works; its account cannot pay. Kept, because replacing it would not help.
+    key_checks.KEY_NO_CREDIT: (
+        "The key is saved, but its account has no credit left for the Claude API. Add "
+        "credit in the Claude Console under Plans and Billing, then send your message."),
 }
 _VIEWS = ("color", "value", "silhouette", "actual")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?")
@@ -867,23 +871,45 @@ class _KeyChecks:
     run) is checked the first time the page asks for the state, on a thread of its own,
     so start-up and the request that asked do not wait on the network; until the answer
     comes the state says "checking", and offline it says the check could not be made,
-    which leaves the studio as usable as before. Keys are told apart by an HMAC-SHA256 mark
-    held in memory only, keyed with a secret made for this object, so a mark means nothing
-    outside this process; the key itself is not kept here, and nothing about it is logged.
+    which leaves the studio as usable as before.
+
+    Keys are told apart by a mark held in memory only: scrypt of the key (n=2**12, r=8,
+    p=1), salted with a random secret made for this object, so a mark means nothing outside
+    this process and is deliberately slow to test guesses against. The key itself is not
+    kept here, and nothing about it is logged. scrypt is in `hashlib` on every supported
+    Python: 3.10 and later require OpenSSL 1.1.1 or newer (PEP 644), which has it.
+
+    A mark costs about 40 ms, and the page asks for the state on every poll, so the last
+    mark is remembered beside `hash(key)`, the 64-bit number Python itself computes for a
+    string and keeps on the string object (randomised per process). That is no copy of the
+    key: it cannot be turned back into it, it is never logged or stored, and the string it
+    came from is already holding it. A different key with the same number (one chance in
+    2**64) would only be shown the earlier key's answer, never be sent anywhere.
     """
 
     def __init__(self, check: Any) -> None:
         self._check = check
         self._secret = secrets.token_bytes(32)
         self._found: dict[str, str] = {}
+        self._last: tuple[int, str] | None = None
         self._lock = threading.Lock()
 
     def _mark(self, key: str) -> str:
-        return hmac.new(self._secret, key.encode("utf-8"), "sha256").hexdigest()
+        quick = hash(key)
+        with self._lock:
+            last = self._last
+        if last is not None and last[0] == quick:
+            return last[1]
+        mark = hashlib.scrypt(key.encode("utf-8"), salt=self._secret, n=2**12, r=8, p=1,
+                              dklen=32).hex()
+        with self._lock:
+            self._last = (quick, mark)
+        return mark
 
     def record(self, key: str, found: str) -> None:
+        mark = self._mark(key)          # outside the lock: `_mark` takes it itself
         with self._lock:
-            self._found[self._mark(key)] = found
+            self._found[mark] = found
 
     def status(self, keys: KeyStore) -> str:
         try:
@@ -1089,8 +1115,12 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                                                              "studio accepts.")
                 return None
             try:
-                payload = json.loads(self.rfile.read(length) or b"{}")
-            except (ValueError, RecursionError):
+                payload = read_json(self.rfile.read(length) or b"{}")
+            except TooDeep:
+                self._refuse(400, f"That is not JSON the studio accepts: it nests more than "
+                                  f"{MAX_JSON_DEPTH} levels deep.")
+                return None
+            except ValueError:
                 self._refuse(400, "That is not JSON.")
                 return None
             if not isinstance(payload, dict):

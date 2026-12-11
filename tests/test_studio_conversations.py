@@ -436,7 +436,20 @@ def test_a_deeply_nested_file_is_treated_as_damaged_not_a_crash(desktop, where):
 def test_a_deeply_nested_request_body_is_refused_plainly(served):
     _, server, _ = served
     status, body, _ = _http(server, "/api/conversation/open", body=_DEEP.encode())
-    assert status == 400 and b"not JSON" in body
+    assert status == 400 and b"nests more than 64 levels deep" in body
+
+
+@pytest.mark.parametrize("body, nested", [
+    ('{"a": ' + "[" * 63 + "]" * 63 + "}", False),                 # 64 levels: accepted as JSON
+    ('{"a": ' + "[" * 64 + "]" * 64 + "}", True),                  # 65: refused by the rule
+    ('{"a": "' + "[" * 500 + '"}', False),                          # brackets inside a string
+    ('{"a": "\\" ' + "[" * 2 + '", "b": "\\"' + "[" * 500 + '"}', False),  # escaped quotes
+])
+def test_request_nesting_is_bounded_by_rule_not_by_the_stack(served, body, nested):
+    _, server, _ = served
+    status, said, _ = _http(server, "/api/conversation/open", body=body.encode())
+    assert (b"nests more than 64 levels deep" in said) is nested, said
+    assert status == 400 or not nested
 
 
 def test_an_old_file_is_renamed_beside_a_migrated_name_already_taken(desktop):

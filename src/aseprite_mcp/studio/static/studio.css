@@ -265,6 +265,13 @@ select.field { padding: 4px 6px; cursor: pointer; }
 #log { flex: 1; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
 .msg { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .msg code { font: 12.5px var(--mono); background: var(--night); border-radius: 3px; padding: 0 4px; }
+.msg.reply { white-space: normal; }
+.msg.reply p, .msg.reply .arriving { white-space: pre-wrap; margin: 0 0 0.6em; }
+.msg.reply ul, .msg.reply ol { margin: 0 0 0.6em; padding-left: 1.4em; }
+.msg.reply li { white-space: pre-wrap; margin: 0.15em 0; }
+.msg.reply pre { margin: 0 0 0.6em; padding: 6px 8px; background: var(--night); border-radius: 4px; overflow-x: auto; white-space: pre; }
+.msg.reply pre code { padding: 0; background: none; }
+.msg.reply > :last-child { margin-bottom: 0; }
 .msg.user { align-self: flex-end; background: #2a2b66; border: 1px solid #46439a; padding: 7px 11px;
             border-radius: var(--r-l) var(--r-l) 3px var(--r-l); max-width: 90%; }
 .msg.note { color: var(--haze); font-size: 12px; text-align: center; }

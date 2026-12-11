@@ -195,6 +195,18 @@ def _workspace(tmp_path_factory):
     yield ws
 
 
+@pytest.fixture(autouse=True)
+def _no_reserved_folders(monkeypatch):
+    """Undo any folder a studio Session reserved, after every test.
+
+    `config.reserve_folder` is process-wide by design (a running studio keeps its folder
+    from every tool), so a test that makes a Session would otherwise leave `.studio`
+    refused for every later test in the run, which then depends on test order."""
+    from aseprite_mcp.core import config as core_config
+
+    monkeypatch.setattr(core_config, "_RESERVED", frozenset())
+
+
 def pytest_collection_modifyitems(config, items):
     run_aseprite = config.getoption("--run-aseprite")
 

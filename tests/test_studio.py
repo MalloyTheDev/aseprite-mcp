@@ -3133,7 +3133,7 @@ def test_the_page_offers_every_transform_and_resets_the_stage_when_the_size_chan
     assert set(anchors) == set(web._ANCHORS)
     sprite = script[script.index("async function transformSprite("):]
     assert '"/api/transform"' in sprite and "manual(" in sprite and "reopen(target.file)" in sprite
-    opened = script[script.index("async function open("):script.index("async function redrawPixels(")]
+    opened = script[script.index("async function openFile("):script.index("async function redrawPixels(")]
     assert "const resized = same && (doc.w !== info.width || doc.h !== info.height)" in opened
     assert "if (resized) { sel.rect = null; sel.moving = null; }" in opened
     assert "if (!same || resized) fit();" in opened
@@ -3362,7 +3362,8 @@ def test_the_page_shows_what_the_key_check_found_beside_the_key_controls():
     words = script[script.index("const KEY_WORDS"):script.index("const keyPoll")]
     said = set(re.findall(r"^\s+(\w+): \[", words, re.M))
     outcomes = {keys.KEY_OK, keys.KEY_BAD, keys.KEY_NOT_ALLOWED, keys.KEY_NEEDS_WORKSPACE,
-                keys.KEY_UNREACHABLE, keys.KEY_UNKNOWN, web.KEY_CHECKING, web.KEY_MALFORMED}
+                keys.KEY_UNREACHABLE, keys.KEY_UNKNOWN, keys.KEY_NO_CREDIT, web.KEY_CHECKING,
+                web.KEY_MALFORMED}
     assert said == outcomes
     shown = script[script.index("function showKeyState("):script.index("async function setting(")]
     assert 'key.check === "checking"' in shown and "setTimeout(refresh" in shown, "asks again"
@@ -4974,7 +4975,7 @@ def test_the_consoles_spending_limit_is_not_called_a_malformed_request():
         "You have reached your specified API usage limits. You will regain access on 2027-01-01."))
 
     assert "spending limit set in the Anthropic console" in said and "malformed" not in said
-    assert "malformed" in agent.describe_api_error(_bad_request())
+    assert "refused the request as invalid" in agent.describe_api_error(_bad_request())
 
 
 def test_a_log_that_cannot_be_placed_leaves_the_start_to_carry_on(monkeypatch):
@@ -6244,9 +6245,9 @@ def test_the_transform_writes_once_and_reads_once_before_it():
         assert writing not in preview, writing
     assert "transformFits(t)" in _page_functions("buildCarry").split("changed(")[0], "the cap before building"
     rule = _page_functions("setTool") + _page_functions("setBusy") + _page_functions("stepBack") \
-        + _page_functions("open") + _page_functions("showFrame") + _page_functions("eraseSelection")
+        + _page_functions("openFile") + _page_functions("showFrame") + _page_functions("eraseSelection")
     assert "commitCarry(true)" in _page_functions("setTool")
-    for cancelled in ("setBusy", "stepBack", "open", "eraseSelection"):
+    for cancelled in ("setBusy", "stepBack", "openFile", "eraseSelection"):
         assert "dropCarry(" in _page_functions(cancelled), cancelled
     moving = _page_functions("moveTransform")
     assert "setCarry(c, t, c.fine, false);" in moving, "a move does not count"
@@ -6991,7 +6992,7 @@ doc.shown = { file: doc.file, frame: 1, w: doc.w, h: doc.h, version: doc.version
 press("ArrowRight"); await T.settle();
 began9.push(Boolean(carry));
 out.began9 = began9;
-open("b.aseprite"); out.fileChange = carry;
+openFile("b.aseprite"); out.fileChange = carry;
 await T.settle();
 return out;
 """
@@ -7480,7 +7481,7 @@ await T.settle();
 // a float: never silent, never two messages, no write.
 const droppers = {
   frame: () => press("."),
-  reread: () => { open(doc.file); },
+  reread: () => { openFile(doc.file); },
   claude: () => setBusy(true),
   selection: () => { sel.rect = { x: 0, y: 0, w: 2, h: 2 }; carrying(); },
   escape: () => press("Escape"),
@@ -7822,9 +7823,10 @@ def test_names_near_the_studio_folder_are_still_files(name):
     assert not names_studio_folder(PurePosixPath(name).parts[0])
 
 
-def test_a_key_is_marked_by_a_secret_of_this_run_not_by_a_plain_digest():
-    """The mark that tells keys apart is an HMAC with a secret made per `_KeyChecks`: the
-    same key marks the same within one, differently in another, and never as its SHA-256."""
+def test_a_key_is_marked_by_a_slow_salted_derivation_of_this_run():
+    """The mark that tells keys apart is scrypt with a random salt made per `_KeyChecks`:
+    the same key marks the same within one, differently in another, and never as a plain
+    digest; nothing kept holds the key."""
     import hashlib
 
     first, second = web._KeyChecks(lambda key: None), web._KeyChecks(lambda key: None)
@@ -7832,5 +7834,689 @@ def test_a_key_is_marked_by_a_secret_of_this_run_not_by_a_plain_digest():
     assert first._mark(key) == first._mark(key)
     assert first._mark(key) != second._mark(key)
     assert first._mark(key) != hashlib.sha256(key.encode("utf-8")).hexdigest()
+    assert first._mark(key) == hashlib.scrypt(key.encode("utf-8"), salt=first._secret, n=2**12, r=8,
+                                              p=1, dklen=32).hex()
     first.record(key, "ok")
     assert key not in repr(first._found) and list(first._found.values()) == ["ok"]
+    assert key not in repr(first._last) and "x" * 8 not in repr(vars(first))
+
+
+def test_a_poll_for_the_same_key_does_not_derive_its_mark_again(monkeypatch):
+    import hashlib
+    import time
+
+    checks = web._KeyChecks(lambda key: None)
+    key, other = "sk-ant-api03-" + "x" * 40, "sk-ant-api03-" + "y" * 40
+    derived = []
+    real = hashlib.scrypt
+    monkeypatch.setattr(web.hashlib, "scrypt", lambda *a, **k: derived.append(1) or real(*a, **k))
+
+    started = time.perf_counter()
+    first = checks._mark(key)
+    marks = [checks._mark(str(key)) for _ in range(50)]          # a fresh string each poll
+    per_call = (time.perf_counter() - started) / 51
+
+    assert marks == [first] * 50 and len(derived) == 1
+    assert per_call < 0.005, per_call
+    assert checks._mark(other) != first and len(derived) == 2, "a new key is derived again"
+    assert checks._mark(key) == first and len(derived) == 3
+
+
+_STAGE_PIXELS = r"""
+// s44: the sprite, its tiled copies, onion skins and the reference are painted as pattern
+// fills on whole device pixels, and what lands on the canvas is the sprite scaled by
+// `cell` exactly, at every zoom and screen ratio, panned so only part of it shows.
+// A small software canvas stands in for the browser: a pattern fill sets each device pixel
+// in the rectangle from the nearest source pixel under the pattern's transform, the way
+// the canvas spec samples a pattern with smoothing off; nothing else is recorded.
+const W = 13, H = 9;
+const pic = sprite(W, H);
+const colours = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff"];
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+  pic.ctx.fillStyle = colours[(x * 3 + y * 5 + x * y) % colours.length]; pic.ctx.fillRect(x, y, 1, 1);
+}
+const sourceOf = (p) => (p && typeof p.colour === "function" ? p : null);
+const software = () => {
+  const px = new Map(), log = { fills: 0, wholeRects: true, images: 0 };
+  const ctx = new Proxy({}, {
+    get(target, key) {
+      if (key in target) return target[key];
+      if (key === "createPattern") {
+        return (picture) => ({ picture, m: null, setTransform(m) { this.m = m; } });
+      }
+      if (key === "fillRect") return (x, y, w, h) => {
+        const p = target.fillStyle;
+        if (!p || !p.m || !sourceOf(p.picture)) return;
+        log.fills += 1;
+        if (![x, y, w, h].every(Number.isInteger)) log.wholeRects = false;
+        const x1 = Math.round(x + w), y1 = Math.round(y + h);
+        for (let j = Math.round(y); j < y1; j++) for (let i = Math.round(x); i < x1; i++) {
+          const sx = Math.floor((i + 0.5 - p.m.e) / p.m.a), sy = Math.floor((j + 0.5 - p.m.f) / p.m.d);
+          if (sx < 0 || sy < 0 || sx >= p.picture.width || sy >= p.picture.height) continue;
+          px.set(i + "," + j, (target.tag || "") + p.picture.colour(sx, sy));
+        }
+      };
+      if (key === "drawImage") return (picture) => { if (sourceOf(picture)) log.images += 1; };
+      return () => ({ addColorStop() {}, setTransform() {} });
+    },
+    set(target, key, value) { target[key] = value; return true; },
+  });
+  return { ctx, px, log };
+};
+// What the canvas should hold: every device pixel of the sprite's box that is on the
+// canvas, from the sprite pixel it covers.
+const expected = (L) => {
+  const want = new Map();
+  for (let j = Math.max(0, L.oy); j < Math.min(L.ch, L.oy + L.h); j++)
+    for (let i = Math.max(0, L.ox); i < Math.min(L.cw, L.ox + L.w); i++)
+      want.set(i + "," + j, pic.colour(Math.floor((i - L.ox) / L.cell), Math.floor((j - L.oy) / L.cell)));
+  return want;
+};
+const out = { cases: 0, mismatched: [], wholeRects: true, images: 0, outside: 0 };
+cam.tiled = "off"; doc.onion = []; ref.bitmap = null;
+for (const ratio of [1, 1.25, 1.5, 1.75, 2, 3]) {
+  window.devicePixelRatio = ratio;
+  for (const zoom of [1, 2, 3, 6, 8, 24]) {
+    for (const [panX, panY] of [[0, 0], [37, -21], [-200, 90], [5.4, 3.3]]) {
+      for (const [cw, ch] of [[120, 80], [61, 47]]) {
+        stageSize.device = [cw, ch];
+        cam.zoom = zoom; cam.x = panX; cam.y = panY;
+        const { ctx, px, log } = software();
+        paint(ctx);
+        const L = stageLayout(), want = expected(L);
+        out.cases += 1;
+        if (!log.wholeRects) out.wholeRects = false;
+        out.images += log.images;
+        let bad = 0;
+        for (const [k, v] of want) if (px.get(k) !== v) bad += 1;
+        for (const k of px.keys()) {                 // the browser clips at the canvas's edge
+          const [i, j] = k.split(",").map(Number);
+          if (i >= 0 && j >= 0 && i < L.cw && j < L.ch && !want.has(k)) { bad += 1; out.outside += 1; }
+        }
+        if (bad) out.mismatched.push({ ratio, zoom, panX, panY, cw, ch, bad, cell: L.cell });
+      }
+    }
+  }
+}
+// The tiled copies and the onion skins go the same way: a copy to the right is the sprite
+// again, one sprite width along.
+window.devicePixelRatio = 1.25; stageSize.device = [400, 200]; cam.zoom = 3; cam.x = 0; cam.y = 0;
+cam.tiled = "x";
+{
+  const { ctx, px, log } = software();
+  paint(ctx);
+  const L = stageLayout();
+  let bad = 0, seen = 0;
+  for (let j = Math.max(0, L.oy); j < Math.min(L.ch, L.oy + L.h); j++)
+    for (let i = L.ox + L.w; i < Math.min(L.cw, L.ox + 2 * L.w); i++) {
+      seen += 1;
+      const want = pic.colour(Math.floor((i - L.ox - L.w) / L.cell), Math.floor((j - L.oy) / L.cell));
+      if (px.get(i + "," + j) !== want) bad += 1;
+    }
+  out.tiled = { bad, seen, images: log.images, wholeRects: log.wholeRects };
+}
+cam.tiled = "off";
+{
+  const skin = fakeCanvas(W, H); skin.ctx.fillStyle = "#123456"; skin.ctx.fillRect(0, 0, W, H);
+  doc.onion = [{ alpha: 0.3, picture: skin }];
+  const { ctx, px, log } = software();
+  paint(ctx);
+  out.onion = { fills: log.fills, images: log.images, wholeRects: log.wholeRects };
+  doc.onion = [];
+}
+// The reference at a scale that is not whole: the box it fills is whole device pixels.
+{
+  const bitmap = fakeCanvas(7, 5); bitmap.ctx.fillStyle = "#abcdef"; bitmap.ctx.fillRect(0, 0, 7, 5);
+  ref.bitmap = bitmap; ref.shown = true; ref.opacity = 0.5; ref.scale = 0.7;
+  ref.x = 1.3; ref.y = 0.6; ref.above = true;
+  const { ctx, px, log } = software();
+  paint(ctx);
+  out.reference = { fills: log.fills, images: log.images, wholeRects: log.wholeRects,
+    painted: [...px.values()].filter((v) => v === "#abcdefff").length };
+  ref.bitmap = null;
+}
+return out;
+"""
+
+
+def test_the_stage_is_the_sprite_scaled_by_cell_exactly_painted_as_whole_pixel_fills(tmp_path):
+    """The sprite, a tiled copy, an onion skin and the reference are pattern fills over
+    rectangles on whole device pixels (no scaled drawImage, which a browser may draw as two
+    triangles with a seam on the diagonal), and every device pixel the sprite covers holds
+    the sprite pixel under it: every ratio and zoom tried, panned, and partly off the canvas."""
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_STAGE_PIXELS), tmp_path)
+
+    assert got["cases"] == 288 and got["mismatched"] == [] and got["outside"] == 0
+    assert got["wholeRects"] and got["images"] == 0
+    assert got["tiled"]["bad"] == 0 and got["tiled"]["seen"] > 0 and got["tiled"]["images"] == 0
+    assert got["onion"] == {"fills": 2, "images": 0, "wholeRects": True}
+    assert got["reference"]["images"] == 0 and got["reference"]["wholeRects"]
+    assert got["reference"]["painted"] > 0
+
+
+_MARKDOWN = r"""
+// s45: Claude's replies in a small, safe Markdown, read into plain objects and built with
+// textContent only; what is not recognised stays as text; a reply still arriving never
+// shows a finished block one way and then another.
+const read = (text) => JSON.parse(JSON.stringify(readMarkdown(text)));
+const out = {};
+out.bold = read("**What was wrong:** the outline was broken.");
+out.lists = read("1. one\n2. two\n   more of two\n\n- a\n* b");
+out.started = read("3. three\n4. four");
+out.code = read("Before\n```js\nlet x = 1; **not bold**\n```\nAfter");
+out.unclosedFence = read("```\nstill code");
+out.inlineCode = read("a `x*y*z` and `` a`b `` b");
+out.snake = read("set snake_case_name and __init__ and *");
+out.literal = read("# Heading\n[link](http://x) and <b>hi</b> and ![img](y) | a | b |");
+out.open = read("**open bold and *open italic and `open code");
+out.italic = read("*one* and _two_ and **bold *inner* bold**");
+out.mixed = read("Text\n- item");
+
+// While it arrives: the blocks shown as Markdown for any prefix are the first blocks of
+// the whole reply, unchanged; the rest is shown as it came.
+const reply = "**What was wrong:** the outline.\n\n1. The arm.\n2. The `leg`.\n\n"
+  + "```\ncode **x**\n\nmore\n```\n\nDone *now*.";
+const final = read(reply);
+let monotone = true, arriving = true;
+for (let n = 0; n <= reply.length; n++) {
+  const prefix = reply.slice(0, n), cut = finishedPart(prefix);
+  const shown = read(prefix.slice(0, cut));
+  if (JSON.stringify(shown) !== JSON.stringify(final.slice(0, shown.length))) monotone = false;
+  if (!reply.startsWith(prefix.slice(0, cut) + prefix.slice(cut))) arriving = false;
+}
+out.streaming = { monotone, arriving, insideCodeBlank: finishedPart("x\n\n```\na\n\nb") };
+
+// Built as nodes: only these tags, text only, and a list's start number as a property.
+const made = [];
+const realCreate = document.createElement;
+document.createElement = (tag) => { const node = realCreate(tag); made.push(tag); return node; };
+markdownNodes(readMarkdown("**b** *i* `c`\n\n3. x\n- y\n\n```\nz\n```"));
+document.createElement = realCreate;
+out.tags = [...new Set(made)].sort();
+return out;
+"""
+
+
+def test_replies_show_a_small_safe_markdown_and_a_reply_arriving_never_changes_a_finished_block(
+        tmp_path):
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_MARKDOWN), tmp_path)
+
+    assert got["bold"] == [{"t": "p", "c": [{"t": "strong", "c": ["What was wrong:"]},
+                                            " the outline was broken."]}]
+    assert got["lists"] == [{"t": "ol", "start": 1, "items": [["one"], ["two\nmore of two"]]},
+                            {"t": "ul", "start": 1, "items": [["a"], ["b"]]}]
+    assert got["started"][0]["start"] == 3
+    assert got["code"][1] == {"t": "pre", "text": "let x = 1; **not bold**"}
+    assert got["unclosedFence"] == [{"t": "pre", "text": "still code"}]
+    assert got["inlineCode"][0]["c"][1] == {"t": "code", "text": "x*y*z"}
+    assert got["inlineCode"][0]["c"][3] == {"t": "code", "text": "a`b"}
+    assert got["snake"][0]["c"][0] == "set snake_case_name and "
+    assert got["literal"] == [{"t": "p", "c": [
+        "# Heading\n[link](http://x) and <b>hi</b> and ![img](y) | a | b |"]}], "not recognised: as written"
+    assert got["open"] == [{"t": "p", "c": ["**open bold and *open italic and `open code"]}]
+    assert got["italic"][0]["c"][4] == {"t": "strong", "c": ["bold ", {"t": "em", "c": ["inner"]}, " bold"]}
+    assert got["mixed"] == [{"t": "p", "c": ["Text"]}, {"t": "ul", "start": 1, "items": [["item"]]}]
+    assert got["streaming"] == {"monotone": True, "arriving": True, "insideCodeBlank": 3}
+    assert got["tags"] == ["code", "em", "li", "ol", "p", "pre", "strong", "ul"]
+
+
+def test_the_markdown_is_built_from_text_only():
+    built = "".join(_page_functions(name) for name in (
+        "readMarkdown", "readInline", "inlineNodes", "markdownNodes", "showReply", "finishedPart"))
+    for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "DOMParser", "createContextualFragment",
+                   ".href", ".src", "setAttribute", "document.write"):
+        assert unsafe not in built, unsafe
+    assert '"msg reply"' in web.page().decode()
+
+
+def test_no_top_level_name_shadows_a_browser_global():
+    """A classic script's top-level function replaces the window's own of that name
+    (`open` did replace `window.open`)."""
+    import re
+
+    script = (pathlib.Path(web.__file__).parent / "static" / "studio.js").read_text(encoding="utf-8")
+    names = set(re.findall(r"^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)", script, re.M))
+    names |= set(re.findall(r"^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)", script, re.M))
+    browser = {"open", "close", "print", "alert", "confirm", "prompt", "stop", "focus", "blur", "find",
+               "name", "status", "scroll", "scrollTo", "scrollBy", "postMessage", "fetch", "event",
+               "length", "parent", "top", "self", "frames", "history", "location", "navigator",
+               "screen", "origin", "closed", "opener", "external", "toolbar", "menubar", "moveTo",
+               "resizeTo", "getSelection", "matchMedia", "requestAnimationFrame", "setTimeout",
+               "clearTimeout", "setInterval", "clearInterval", "queueMicrotask", "structuredClone",
+               "atob", "btoa", "crypto", "performance", "localStorage", "sessionStorage", "caches",
+               "indexedDB", "Image", "Option", "Audio", "URL", "Blob", "File", "Request", "Response",
+               "Headers", "Event", "Node", "Element", "Text", "Range", "Selection", "Path2D", "ImageData"}
+    assert names & browser == set()
+    assert {"openFile", "closeFile"} <= names
+
+
+@pytest.mark.parametrize("make, found", [
+    (("PaymentRequiredError", 402, "Payment required", None), keys.KEY_NO_CREDIT),
+    (("BadRequestError", 400, "Your credit balance is too low to access the Anthropic API.", None),
+     keys.KEY_NO_CREDIT),
+    (("BadRequestError", 400, "something else entirely", None), keys.KEY_UNKNOWN),
+])
+def test_a_key_whose_account_has_no_credit_is_told_apart(monkeypatch, make, found):
+    import anthropic
+
+    error = _api_error_with_body(*make)
+
+    class Models:
+        def list(self, **_):
+            raise error
+
+    class Client:
+        def __init__(self, **_):
+            self.models = Models()
+
+    monkeypatch.setattr(anthropic, "Anthropic", Client)
+    assert keys.check_key("sk-ant-api03-" + "x" * 40) == found
+    assert keys.NO_CREDIT_PHRASE == "credit balance"
+
+
+def _api_error_with_body(kind, status, message, code, error_type=None):
+    import anthropic
+    import httpx2
+
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    error = {"type": error_type or {400: "invalid_request_error", 402: "billing_error",
+                                    429: "rate_limit_error"}.get(status, "api_error"), "message": message}
+    if code:
+        error["details"] = {"error_code": code}
+    return getattr(anthropic, kind)(message, response=httpx2.Response(status, request=request),
+                                    body={"type": "error", "error": error})
+
+
+SECRET = "PRIVATE-API-TEXT sk-ant-api03-" + "q" * 40
+
+
+@pytest.mark.parametrize("make, says", [
+    (("PaymentRequiredError", 402, SECRET, None), "no credit left"),
+    (("APIStatusError", 402, SECRET, None), "no credit left"),
+    (("BadRequestError", 400, "Your credit balance is too low. " + SECRET, None), "no credit left"),
+    (("BadRequestError", 400, "You have reached your specified API usage limits. " + SECRET, None),
+     "spending limit set in the Anthropic console"),
+    (("EnforcedSpendLimitReachedError", 429, SECRET, "enforced_spend_limit_reached"),
+     "monthly spending cap"),
+    (("RateLimitError", 429, SECRET, "enforced_spend_limit_reached"), "monthly spending cap"),
+    (("RateLimitError", 429, SECRET, None), "Wait a minute"),
+    (("BadRequestError", 400, SECRET, None), "refused the request as invalid (400, invalid_request_error)"),
+    (("BadRequestError", 400, SECRET, "some_code"),
+     "refused the request as invalid (400, invalid_request_error, some_code)"),
+    (("PermissionDeniedError", 403, SECRET, None), "not allowed to do that"),
+    (("NotFoundError", 404, SECRET, None), "does not know that model"),
+])
+def test_an_api_error_is_described_in_fixed_sentences_and_logged_by_its_shape(make, says, caplog):
+    error = _api_error_with_body(*make)
+    with caplog.at_level("WARNING", logger="aseprite_mcp.studio.api"):
+        said = agent.describe_api_error(error)
+    assert says in said
+    assert "PRIVATE" not in said and "sk-ant" not in said and "malformed" not in said
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert str(make[1]) in logged and "PRIVATE" not in logged and "sk-ant" not in logged
+
+
+def test_the_shape_of_an_error_keeps_only_fixed_vocabulary():
+    error = _api_error_with_body("BadRequestError", 400, SECRET, "Has Spaces and " + SECRET,
+                                 error_type="invalid_request_error")
+    assert keys.error_shape(error) == {"status": 400, "type": "invalid_request_error"}
+
+
+def test_the_studio_tells_claude_how_to_erase_in_a_pixel_map():
+    assert '"#00000000"' in agent.SYSTEM and "do not erase it" in " ".join(agent.SYSTEM.split())
+
+
+class _StreamWithBlocks(_Stream):
+    """A stream that also sends the block starts and tool-input fragments the SDK sends."""
+
+    def __iter__(self):
+        yield NS(type="content_block_start", content_block=NS(type="thinking"))
+        yield NS(type="thinking", thinking="hmm")
+        for block in self._reply.content:
+            if block.type == "tool_use":
+                yield NS(type="content_block_start", content_block=NS(type="tool_use", name=block.name))
+                for _ in range(10):
+                    yield NS(type="input_json", partial_json="x" * 200)
+            elif block.type == "text":
+                yield NS(type="content_block_start", content_block=NS(type="text"))
+                yield NS(type="text", text=block.text)
+        yield NS(type="content_block_start", content_block=NS(type="tool_use", name="<b>odd name</b>"))
+
+
+def test_the_page_is_told_what_is_arriving_and_the_transcript_keeps_none_of_it(tmp_path):
+    session, claude = _session(tmp_path, _reply(_use("a", "paint", filename="hero.aseprite"),
+                                                stop="tool_use"), _reply(_text("Drawn.")))
+    plain = claude._stream
+    claude.beta = NS(messages=NS(stream=lambda **request: _StreamWithBlocks(plain(**request)._reply)))
+
+    _reason, events = _run(session)
+
+    arriving = [e for e in events if e["type"] == "arriving"]
+    assert {"type": "arriving", "what": "thinking"} in arriving
+    tool = [e for e in arriving if e["what"] == "tool" and e["name"] == "paint"]
+    assert [e["size"] for e in tool] == [0, 600, 1200, 1800], "a size at most once per 512 characters"
+    assert {"type": "arriving", "what": "text"} in arriving
+    odd = {"type": "arriving", "what": "tool", "name": None, "size": 0}
+    assert odd in arriving, "an odd name is not passed on"
+    assert all(e["type"] != "arriving" for e in session.events)
+    assert len(claude.requests) == 2, "nothing extra was asked of the API"
+
+
+_WORKING = r"""
+// s46: the working line beside Stop counts the turn's time each second and says what is
+// arriving, from the events the turn sends; it asks nothing of the server.
+let clock = 1000000;
+Date.now = () => clock;
+const out = { lines: [] };
+const line = () => $("working").textContent;
+const before = T.requests.length;
+setBusy(true);
+out.timers = T.pending().filter((t) => t.every && t.ms === 1000).length;
+out.lines.push(line());
+clock += 75 * 1000; showWorking();
+out.lines.push(line());
+render({ type: "thinking", text: "x".repeat(700) }, true);
+render({ type: "thinking", text: "x".repeat(600) }, true);
+out.lines.push(line());
+render({ type: "arriving", what: "tool", name: "draw_pixel_map", size: 0 }, true);
+out.lines.push(line());
+render({ type: "arriving", what: "tool", name: "draw_pixel_map", size: 4200 }, true);
+out.lines.push(line());
+render({ type: "tool_call", id: "t1", name: "draw_pixel_map", input: {} }, true);
+out.lines.push(line());
+render({ type: "tool_result", id: "t1", is_error: false, text: "ok", content: [] }, true);
+out.lines.push(line());
+render({ type: "arriving", what: "tool", name: null, size: 0 }, true);
+out.lines.push(line());
+render({ type: "arriving", what: "text" }, true);
+out.lines.push(line());
+clock += 3 * 1000; await T.fire(T.pending().findIndex((t) => t.every && t.ms === 1000));
+out.lines.push(line());
+out.stopShown = !$("stop").hidden;
+setBusy(false);
+out.after = line();
+const ticking = () => T.pending().filter((t) => t.every && t.ms === 1000).length;
+setBusy(true); setBusy(true);
+out.timersTwice = ticking();
+setBusy(false);
+out.timersAfter = ticking();
+render({ type: "arriving", what: "thinking" }, false);
+out.replayed = line();
+out.requests = T.requests.length - before;
+return out;
+"""
+
+
+def test_the_working_line_counts_the_turn_and_says_what_is_arriving(tmp_path):
+    import test_studio_js as js
+
+    got = js._run(js._canvas(_WORKING), tmp_path)
+
+    assert got["lines"] == [
+        "Working 0:00", "Working 1:15", "Working 1:15, thinking, 1.3k characters so far",
+        "Working 1:15, writing a call to draw_pixel_map",
+        "Working 1:15, writing a call to draw_pixel_map, 4.2k characters so far",
+        "Working 1:15, running draw_pixel_map", "Working 1:15, waiting for Claude",
+        "Working 1:15, writing a call to a tool", "Working 1:15, writing a reply",
+        "Working 1:18, writing a reply"]
+    assert got["timers"] == 1 and got["timersTwice"] == 1 and got["timersAfter"] == 0
+    assert got["stopShown"] and got["after"] == "" and got["replayed"] == ""
+    assert got["requests"] == 0
+
+
+def test_the_working_line_has_its_place_beside_stop():
+    page = web.page().decode()
+    assert '<span id="working"></span>' in page
+    assert page.index('id="working"') < page.index('id="stop"')
+
+
+def test_the_studio_says_how_to_look_at_an_animation_without_leaving_files():
+    said = " ".join(agent.SYSTEM.split())
+    assert "Leave no helper files in the workspace" in said
+    assert "`render_preview` each frame" in said and "do not export a sheet and import it back" in said
+    assert "every row must be exactly the map's width" in said
+
+
+def test_a_long_reply_streamed_in_small_pieces_costs_each_piece_its_own_length(tmp_path):
+    """Redrawn from the whole text on every piece, a 200 KB reply in 64-character pieces
+    was read about 3,200 times over (19 s of parsing alone); now each piece reads only the
+    lines it completed and the blocks they finished."""
+    import test_studio_js as js
+
+    got = js._run(js._chat(r"""
+const ordinary = "lorem **ipsum** `x` dolor _sit_ amet\n\n- one\n- two\n\n".repeat(4000);
+logNode.kids = [];
+const t0 = Date.now();
+for (let i = 0; i < ordinary.length; i += 64) render({ type: "text", text: ordinary.slice(i, i + 64) }, true);
+const ms = Date.now() - t0;
+const live = logNode.lastElementChild.children.length;
+render({ type: "done" }, false);
+const streamed = JSON.stringify(describe(logNode.lastElementChild));
+return { ms, live, same: streamed === JSON.stringify(describe(reply(ordinary))) };
+"""), tmp_path)
+
+    assert got["ms"] < 3000 and got["same"] and got["live"] == 8000
+
+
+@pytest.fixture
+def reserved(tmp_path, monkeypatch):
+    """A workspace with the studio's folder in it, and the reservation undone afterwards
+    so tests of the MCP server alone are not affected by a studio test that ran first."""
+    from aseprite_mcp.core import config as core_config
+
+    workspace = tmp_path / "ws"
+    (workspace / ".studio").mkdir(parents=True)
+    (workspace / ".studio" / "conversation.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(workspace))
+    monkeypatch.setattr(core_config, "_RESERVED", frozenset())
+    return workspace
+
+
+@pytest.mark.parametrize("name", [
+    ".studio/conversation.json", ".STUDIO/conversation.json", ".studio/undo/a.aseprite",
+    "./.studio/x.png",
+])
+def test_once_a_studio_session_exists_no_tool_path_reaches_its_folder(reserved, tmp_path, name):
+    from aseprite_mcp.core import config as core_config
+    from aseprite_mcp.core.errors import WorkspaceError
+
+    assert core_config.resolve("sprites/" + name.replace("/", "_")).parent.name == "sprites"
+    core_config.resolve(name)                       # the MCP server alone does not refuse it
+    _session(tmp_path)
+    with pytest.raises(WorkspaceError, match="folder the studio keeps for itself"):
+        core_config.resolve(name)
+    assert core_config.resolve("hero.aseprite") == reserved.resolve() / "hero.aseprite"
+    assert core_config.resolve("art/.studio/x.png").parent.name == ".studio", "only at the top"
+    for spelled in (".Studio./x.png", ".studio /x.png"):        # refused before, by Windows' rule
+        with pytest.raises(WorkspaceError):
+            core_config.resolve(spelled)
+
+
+def test_the_reserved_folder_is_matched_in_any_case(reserved):
+    """`_folder_key` folds case. On Windows the folder on disk keeps the case it was made
+    with and `resolve` returns that case, so a folder made as ".Studio" and asked for as
+    ".studio" (or the reverse) differs from the reserved spelling after resolving: without
+    the fold this is let through there. A folder not yet made keeps the caller's case on
+    every platform, so the first half bites everywhere."""
+    from aseprite_mcp.core import config as core_config
+    from aseprite_mcp.core.errors import WorkspaceError
+
+    core_config.reserve_folder(".studio")
+    assert core_config._folder_key(".STUDIO") == core_config._folder_key(".studio. ")
+    for name in (".STUDIO/new/x.png", ".Studio/x.png"):
+        with pytest.raises(WorkspaceError, match="keeps for itself"):
+            core_config.resolve(name)
+    (reserved / ".studio").rename(reserved / ".StUdIo")       # the case on disk differs
+    for name in (".studio/conversation.json", ".STUDIO/conversation.json"):
+        with pytest.raises(WorkspaceError, match="keeps for itself"):
+            core_config.resolve(name)
+
+
+def test_list_sprites_does_not_list_inside_the_studio_folder(reserved, tmp_path):
+    from aseprite_mcp.tools import inspect as inspect_tools
+
+    (reserved / ".studio" / "undo").mkdir()
+    (reserved / ".studio" / "undo" / "a.aseprite").write_bytes(b"x")
+    (reserved / "hero.png").write_bytes(b"x")
+    (reserved / "art").mkdir()
+    (reserved / "art" / "b.png").write_bytes(b"x")
+    linked = True
+    try:
+        (reserved / "innocent").symlink_to(reserved / ".studio", target_is_directory=True)
+    except OSError:
+        linked = False
+    names = [f["name"] for f in inspect_tools.list_sprites()["files"]]
+    assert ".studio/undo/a.aseprite" in names, "the MCP server alone lists it"
+    _session(tmp_path)
+    names = [f["name"] for f in inspect_tools.list_sprites()["files"]]
+    assert names == ["art/b.png", "hero.png"], names
+    if linked:
+        assert not any(n.startswith("innocent/") for n in names)
+
+
+def test_a_link_into_the_studio_folder_is_refused_as_the_folder_is(reserved, tmp_path):
+    from aseprite_mcp.core import config as core_config
+    from aseprite_mcp.core.errors import WorkspaceError
+
+    try:
+        (reserved / "innocent").symlink_to(reserved / ".studio", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account cannot make symbolic links")
+    _session(tmp_path)
+    with pytest.raises(WorkspaceError, match="keeps for itself"):
+        core_config.resolve("innocent/conversation.json")
+
+
+def test_the_model_and_every_page_route_are_refused_the_studio_folder(reserved, tmp_path, served):
+    """The model's tool calls and the page's routes all reach files through
+    `config.resolve`; with a real toolbox, each says the folder is the studio's own."""
+    session, _ = _session(tmp_path, tools=toolbox)
+    server = served(session)
+    called = toolbox.call("get_sprite_info", {"filename": ".studio/conversation.json"})
+    assert called.is_error and "keeps for itself" in called.text
+
+    for route in ("/api/sprite?file=.studio/conversation.json", "/api/preview?file=.studio/a.aseprite",
+                  "/api/pixels?file=.studio/a.aseprite&frame=1&layer=x&w=1&h=1",
+                  "/api/tileset?file=.studio/a.aseprite&layer=x",
+                  "/api/tilemap?file=.studio/a.aseprite&layer=x&frame=1&column=0&row=0"):
+        status, body, _ = _http(server, route)
+        assert status == 400 and b"keeps for itself" in body, (route, body)
+    for route, body in (("/api/assess", {"file": ".studio/a.aseprite", "frame": 1}),
+                        ("/api/frame", {"file": ".studio/a.aseprite", "action": "add", "frame": 1}),
+                        ("/api/export", {"file": ".studio/a.aseprite", "kind": "png", "frame": 1}),
+                        ("/api/opened", {"file": ".studio/conversation.json", "frame": 1})):
+        status, said, _ = _http(server, route, body=body)
+        assert status == 400, (route, said)
+        refused = b"not remembered" if route == "/api/opened" else b"keeps for itself"
+        assert refused in said, (route, said)
+    assert (reserved / ".studio" / "conversation.json").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize("raw, deep", [
+    ("[" * 64 + "]" * 64, False),
+    ("[" * 65 + "]" * 65, True),
+    ("[" * 100_000 + "]" * 100_000, True),
+    ("[" * 100_000, True),                                   # never closed: still refused by rule
+    ('{"a": "' + "{[" * 1000 + '"}', False),                 # brackets inside a string
+    ('["\\"' + "[" * 100 + '"]', False),                    # an escaped quote does not end it
+    ('["\\\\"' + ", [" * 70 + "]" * 70 + "]", True),         # an escaped backslash does
+    (b"[" * 65 + b"]" * 65, True),
+    ("", False),
+])
+def test_json_depth_is_bounded_by_one_scan_the_same_on_every_platform(raw, deep):
+    import time
+
+    started = time.perf_counter()
+    if deep:
+        with pytest.raises(project.TooDeep, match="more than 64 levels deep"):
+            project.check_depth(raw)
+        with pytest.raises(ValueError):
+            project.read_json(raw)
+    else:
+        project.check_depth(raw)
+    assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize("loader", ["conversation", "opened"])
+def test_a_saved_file_one_level_too_deep_is_treated_as_damaged(tmp_path, loader):
+    from aseprite_mcp.studio.project import ConversationFile, LastOpened
+
+    path = tmp_path / ".studio" / f"{loader}.json"
+    path.parent.mkdir()
+    path.write_text('{"version": 1, "x": ' + "[" * 64 + "]" * 64 + "}", encoding="utf-8")
+    kind = ConversationFile if loader == "conversation" else LastOpened
+    assert kind(path).load() is None
+
+
+_BACKSLASH = chr(92)
+_ESCAPED_QUOTES = '"' + (_BACKSLASH + '"') * 200_000          # opens, never closes
+
+
+@pytest.mark.parametrize("raw, deep, seconds", [
+    (_ESCAPED_QUOTES, False, 1),
+    (_ESCAPED_QUOTES.encode(), False, 1),
+    (_ESCAPED_QUOTES + '"' + "[" * 65, True, 1),             # closes, then goes too deep
+    ('["abc' + _BACKSLASH, False, 1),                          # a lone trailing backslash
+    ('[[["never closed [[[[[[[[', False, 1),                   # brackets in an open string
+    (("[" * 65 + "]" * 65).encode("utf-16"), True, 1),
+    (("[" * 64 + "]" * 64).encode("utf-16"), False, 1),
+    (b"\xef\xbb\xbf" + b"[" * 65 + b"]" * 65, True, 1),
+])
+def test_the_depth_scan_is_linear_on_strings_that_never_close(raw, deep, seconds):
+    import time
+
+    started = time.perf_counter()
+    if deep:
+        with pytest.raises(project.TooDeep):
+            project.check_depth(raw)
+    else:
+        project.check_depth(raw)
+    assert time.perf_counter() - started < seconds
+
+
+def test_64_mb_of_brackets_is_scanned_in_bounded_time():
+    """About 3.4 s here (one pass, a character at a time); 15 s leaves room for a slow CI
+    machine without hiding a return to a scan that is quadratic, which takes minutes on
+    far less."""
+    import time
+
+    for raw in ("[]" * 32_000_000, b"[]" * 32_000_000):
+        started = time.perf_counter()
+        project.check_depth(raw)
+        assert time.perf_counter() - started < 15
+
+
+def test_a_bom_and_utf_16_still_parse():
+    assert project.read_json(b"\xef\xbb\xbf" + b'{"a": [1]}') == {"a": [1]}
+    assert project.read_json('{"a": [1]}'.encode("utf-16")) == {"a": [1]}
+
+
+@pytest.mark.parametrize("ending", ["stopped", "error", "lost"])
+def test_a_turn_that_ends_without_done_still_finishes_its_reply(ending, tmp_path):
+    """The tail of a streamed reply is shown as it came until the turn ends. A turn ended
+    by Stop, by an error, or by a lost connection sends no `done`, and the tail stayed
+    unformatted; the page now draws every reply whole whenever it stops being busy."""
+    import test_studio_js as js
+
+    got = js._run(js._chat(r"""
+const source = "First paragraph.\n\nAnd **bold** with `code` at the end";
+logNode.kids = [];
+setBusy(true);
+for (const ch of source) render({ type: "text", text: ch }, true);
+const node = logNode.lastElementChild;
+const tailBefore = node.children.some((k) => k.className === "arriving");
+if (ENDING === "error") render({ type: "error", text: "The turn failed." }, true);
+setBusy(false);
+return {
+  tailBefore,
+  tailAfter: node.children.some((k) => k.className === "arriving"),
+  same: JSON.stringify(describe(node)) === JSON.stringify(describe(reply(source))),
+};
+""".replace("ENDING", json.dumps(ending))), tmp_path)
+
+    assert got["tailBefore"], "the scenario really leaves a tail"
+    assert not got["tailAfter"] and got["same"]

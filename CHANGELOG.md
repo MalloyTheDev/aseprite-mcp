@@ -8,6 +8,33 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: replies in Markdown, a working line, and plain answers to billing errors.**
+  Claude's replies show bold, italic, inline code, fenced code, numbered and bulleted lists
+  and paragraphs, built from text only: headings, links, images, tables and HTML stay as
+  the characters they were, no link is clickable and nothing is loaded from a reply, and
+  while a reply is arriving only its finished blocks are drawn as Markdown. Beside Stop, a
+  line shows the time the turn has run and what is arriving (thinking, writing a reply,
+  writing a call to a named tool with its size so far, running a tool); it is not kept in
+  the transcript. A key whose account has no credit is saved with a note saying so, and
+  the errors for no credit (402), the spending limit set in the console, the monthly cap
+  of the API tier and the reported "credit balance" refusal each get a fixed sentence:
+  nothing the API wrote reaches the page, and the log keeps only the status, type and
+  code. The studio's guidance to Claude says to leave no helper files and to view an
+  animation with `render_preview` per frame and `validate_loop`. Markdown in replies is read
+  in linear time, and a reply that is arriving draws only what is new. JSON the studio reads
+  but did not write in this run (request bodies, the undo index, conversation files and
+  index, `opened.json`) is refused past 64 levels of nesting, by rule and the same on every
+  platform, with a fixed message; the check is one pass over the text (about 3.4 seconds
+  for 64 MB). A reply is drawn whole on every way a turn ends. Keys are told apart by an in-memory scrypt mark with a
+  per-run random salt.
+
+- **`core.config.reserve_folder()`: a workspace folder closed to every tool.** After it is
+  called, `config.resolve` refuses any path inside the named top-level folder, in any
+  spelling (case, trailing dots and spaces) and through links that lead into it. The
+  studio's `Session` reserves `.studio`, so neither the model nor the page can read or
+  write its conversations and undo history; the MCP server alone reserves nothing and is
+  unchanged.
+
 - **Studio: what is happening to a stroke is shown.** A running pixel count in the status
   bar says how many pixels the stroke or shape under way will change, and turns red over
   the 20,000 one write can carry. **Saving** shows in the status bar while writes are on their
@@ -293,6 +320,39 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Pattern exports: what they accept and write.** `export_frames`, `export_layers` and
+  `export_tags` take only `{frame}` and `{tagframe}` (with digits), `{duration}`, `{layer}`,
+  `{group}`, `{tag}`, `{innertag}`, `{outertag}`, `{title}`, `{name}` and `{extension}`.
+  `{slice}`, offsets such as `{frame+1}`, `{path}`, `{fullname}`, unknown words, other
+  letter case and unbalanced braces are refused. One call writes at most 10,000 files, each
+  is checked for an existing file on its own (`overwrite=True` replaces them), two items
+  that would share a path are refused naming both, and the result lists `files` and
+  `count`.
+
+- **`{group}` in a layer export is the group the layer is in.** For a group layer it was
+  the group's own name; it is now the group that holds it, empty at the top level.
+
+- **`export_layers(include_hidden=True)` now exports hidden layers.** It left them out.
+
+- **`export_tags` on a sprite with no tags is refused**, with a message to add a tag,
+  instead of exporting every frame under an empty name.
+
+- **`draw_pixel_map`: the description and the refusal of a ragged map.** The description
+  now says first that a `.` or a legend value of `transparent` leaves the pixel alone, that
+  `#00000000` in the legend erases it, and that every row must be as long as the others. A
+  ragged map is still refused, never padded, but the message now names every bad row (at
+  most 12, then a count of the rest) with its length and whether it is long or short, and
+  measures them against the width most rows have, not the first row's. When widths tie, the
+  first row with one of the tied widths decides and the message says so; empty rows are
+  reported first, count and place, and never set the width, and a map of only empty rows
+  is refused.
+
+- **Studio: the stage is painted as whole-pixel fills.** The sprite, tiled copies, onion
+  skins and the reference image are each one pattern fill on whole device pixels instead of
+  a scaled image, which removes a faint diagonal seam seen where the browser drew the
+  image as two triangles. The page's own `open` and `close` are now `openFile` and
+  `closeFile`, so they no longer hide the browser's.
+
 - **Studio: the tool strip, the options bar and the status bar.** The tools sit in groups,
   with the shape tools and the selecting tools each sharing one place that shows the one
   used last and opens the others from a corner button. The tool options are one row at
@@ -341,6 +401,34 @@ All notable changes to this project are documented here. The format is based on
   looping; counts above one warn that the animation plays only once. On re-export,
   non-forward tags and finite repeats therefore produce different frame lists or loop
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
+
+### Security
+
+- **File names built from a sprite's content could leave the workspace or replace files.**
+  Aseprite filled placeholders such as `{layer}` and `{tag}` into the names of files it
+  saved, after the server had checked the path, so a layer, tag or slice name could carry
+  an export out of the folder named, out of the workspace, or into the studio's folder,
+  and offset forms such as `{frame+1}` replaced existing files without `overwrite=True`.
+  Affected: `export_layers`, `export_tags`, `export_frames`, `export_png`, `export_gif`,
+  `export_tag_gif` and `save_sprite_as`, all present in v0.11.0, so the released versions
+  that have them are affected. Fixed by never giving Aseprite a name with a brace. The
+  server expands a pattern itself into the full list of literal paths, each goes through
+  the sandbox and the no-clobber check, one script writes exactly those files, and the
+  files that appear are compared with the list afterwards. `lua_path` and every single-file
+  output refuse any `{` or `}`, and `run_cli` refuses one in every argument except a layer
+  or tag name given directly to a name flag (`--layer`, `--tag`, `--ignore-layer`,
+  `--frame-tag`, `--import-layer`), which Aseprite matches as written. So layer and tag
+  names that contain braces work with `export_layer`, `export_tag_gif` and
+  `export_spritesheet`. On Windows, `"<>|?*` and control characters are refused up front in
+  patterns, names and paths, naming where they came from. Nothing is created before the
+  checks pass, and empty folders made by an export that fails are removed. An export that
+  fails part way raises `ExportError` listing the files written and the files missing, and
+  a Lua error raised as a table now reads as text. **Behaviour change:** a sprite whose own
+  filename has a brace (such as `{tag}.aseprite`) can no longer be opened by the script
+  tools; rename the file. A layer, tag or group name that contains a path separator, a
+  brace or a NUL, or is `.` or `..`, is refused when it would be part of a name.
+  `list_sprites` and the no-clobber check also skip a reserved folder, so neither names a
+  file inside `.studio`.
 
 ### Fixed
 

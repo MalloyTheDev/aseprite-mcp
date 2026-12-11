@@ -50,6 +50,8 @@ from .checkpoints import Checkpoints, named_files
 from .project import (
     CONVERSATION_ID,
     FOLDER,
+    MAX_JSON_DEPTH,
+    TooDeep,
     _replace_with,
     file_hash,
     inside,
@@ -194,6 +196,8 @@ class DurableCheckpoints:
             raise Untrusted("its index is larger than the studio reads")
         try:
             saved = read_json(self._index.read_bytes().decode("utf-8"))
+        except TooDeep:
+            raise Untrusted(f"its index nests more than {MAX_JSON_DEPTH} levels deep") from None
         except (OSError, ValueError) as exc:
             raise Untrusted(f"its index could not be read ({type(exc).__name__})") from None
         if not isinstance(saved, dict) or saved.get("version") != VERSION:

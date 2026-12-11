@@ -529,6 +529,15 @@ def _decode_error(payload: str) -> str:
     return strip_script_location(text)
 
 
+# The flags whose value is a layer or tag name, matched as written: Aseprite does not fill
+# placeholders into these (measured with Aseprite 1.3.18, pinned by a live test).
+NAME_FLAGS = frozenset({"--layer", "--import-layer", "--ignore-layer", "--tag", "--frame-tag"})
+
+
+class CliName(str):
+    """A layer or tag name passed to a name flag: the one CLI argument allowed a brace."""
+
+
 def run_cli(cli_args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
     """Run a raw Aseprite CLI command (used for exports / rendering).
 
@@ -538,7 +547,29 @@ def run_cli(cli_args: list[str], timeout: float | None = None) -> subprocess.Com
     a different costume, since that list interleaves paths with flags and the values of
     flags, and a misread entry claims the wrong file. An export is also not where a
     batching client spends its time: the Lua tools are.
+
+    No filename may hold a brace. Aseprite fills placeholders ({layer}, {tag}, any word
+    starting with "frame") into any filename it saves to, so a brace there makes files
+    nobody named. Pattern exports expand their names in Python and write the literal
+    paths from a script (`core.exportplan`); this is the backstop for the CLI.
+
+    The rule is by position, not by guessing which arguments are paths: the only
+    argument that may hold a brace is a `CliName` (a layer or tag name, which Aseprite
+    matches as written and never expands), and a `CliName` is accepted only as the
+    value of a name flag (--layer, --tag, ...). Every other argument, a path above all,
+    is refused if it holds one, so a filename cannot be passed as a name to slip past.
     """
+    for index, arg in enumerate(cli_args):
+        if isinstance(arg, CliName):
+            if index == 0 or cli_args[index - 1] not in NAME_FLAGS:
+                raise AsepriteCLIError(
+                    f"Refused to run Aseprite: the name {str(arg)!r} is not the value of a "
+                    f"name flag ({', '.join(sorted(NAME_FLAGS))}).")
+            continue
+        if "{" in str(arg) or "}" in str(arg):
+            raise AsepriteCLIError(
+                f"Refused to run Aseprite with {str(arg)!r}: a brace in a filename is a "
+                "placeholder Aseprite would fill in.")
     exe = config.find_aseprite()
     try:
         proc = _run_bounded([exe, "-b", *cli_args], timeout or config.timeout(), keys=None)

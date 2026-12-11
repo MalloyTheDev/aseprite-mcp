@@ -1118,6 +1118,32 @@ entry.
 | `import_image` | Build an editable `.aseprite` from a flat image. |
 | `import_spritesheet` | Slice a sprite sheet image into frames, one per cell: a strip, a column or a grid. |
 
+#### Export patterns
+
+`export_frames`, `export_layers` and `export_tags` take a pattern such as
+`anim/{tag}_{frame}.png`. The server expands it itself into the full list of file names
+before anything is written, checks every one against the workspace and the no-clobber rule
+(`overwrite=True` replaces existing files), writes exactly those files, and returns them as
+`files` with a `count`. At most 10,000 files are written per call, and two items that would
+share a file are refused, naming both. Only these placeholders are accepted; anything else,
+including `{slice}`, offsets such as `{frame+1}`, `{path}` and `{fullname}`, is refused.
+
+- `{frame}`: The frame number from 0. `{frame1}` counts from 1 and `{frame001}` from 1 padded to three digits: the digits are the first number and their count the width. In an export split by tag it is the frame's place in the tag.
+- `{tagframe}`: The frame's place in its tag, with the same digits rule. Splits the export by tag.
+- `{duration}`: The frame's duration in milliseconds.
+- `{layer}`: The layer's name. Splits the export by layer: every visible layer, groups included; `include_hidden=True` on `export_layers` also exports hidden ones.
+- `{group}`: The group the layer is in, empty at the top level (for a group layer, the group it is in, not its own name).
+- `{tag}`, `{innertag}`, `{outertag}`: The tag being exported. Splits the export by tag; a frame outside every tag is not exported, and a split by tag on a sprite with no tags is refused.
+- `{title}`, `{name}`, `{extension}`: The source file's name without extension, its full name, and its extension.
+
+With no frame placeholder, an item of more than one frame gets its number, counted from 1,
+before the extension: `{layer}.png` on four frames is `body1.png` to `body4.png`. A layer,
+tag or group name that contains a path separator, a brace or a NUL, or is `.` or `..`, is
+refused when it would be part of a name; on Windows so is a pattern or name holding one of
+`"<>|?*` or a control character. Nothing is created on disk until every check has passed.
+If writing stops part-way, the error lists the files written and the files missing, and
+folders the call created that are still empty are removed.
+
 ### Minecraft resource packs
 | Tool | Description |
 | --- | --- |

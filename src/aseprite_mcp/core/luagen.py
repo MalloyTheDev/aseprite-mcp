@@ -280,6 +280,18 @@ local function json_encode(v)
   return "null"
 end
 
+-- An error value as text. Lua lets `error` raise any value, and some Aseprite calls
+-- raise a table: `tostring` of that is "table: 0000...", which tells the caller
+-- nothing, so a table is shown by its message field or else by its contents.
+local function err_text(e)
+  if type(e) ~= "table" then return tostring(e) end
+  local m = rawget(e, "message") or rawget(e, "msg") or rawget(e, "error")
+  if type(m) == "string" then return m end
+  local ok, text = pcall(json_encode, e)
+  if ok and text ~= "{}" and text ~= "[]" then return "error " .. text end
+  return "an error that carried no message"
+end
+
 -- ===== colour helpers =============================================
 local function color_hex(c)
   return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
@@ -1421,6 +1433,6 @@ def assemble_script(body: str, args: dict | None = None, *, nonce: str) -> str:
         "  end\n"
         f'  print("{result_prefix(nonce)}" .. json_encode(RESULT))\n'
         "else\n"
-        f'  print("{error_prefix(nonce)}" .. json_encode(tostring(_err)))\n'
+        f'  print("{error_prefix(nonce)}" .. json_encode(err_text(_err)))\n'
         "end\n"
     )

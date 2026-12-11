@@ -25,12 +25,14 @@ from typing import Any
 from .. import config
 from ..app import ART_HEADING, ART_NOTES, INTRO, WORKFLOW_NOTES
 from ..core import asefile
+from ..core import config as core_config
 from ..tools.common import resolve_path
 from . import toolbox as default_toolbox
 from .checkpoints import Checkpoints, named_files
-from .keys import redact
+from .keys import NO_CREDIT_PHRASE, error_shape, redact, redacting_logger
 from .project import (
     CONVERSATION_ID,
+    FOLDER,
     MAX_KNOWN_FILES,
     MAX_TITLE,
     file_hash,
@@ -165,6 +167,13 @@ In the studio:
   * A new drawing gets a new filename. Change an existing file only when they asked for
     that file to change.
   * Keep replies short: what you made, the filename, and anything you are unsure of.
+  * Leave no helper files in the workspace: you cannot delete a file, so make none only
+    to look at. To see an animation, `render_preview` each frame (`frame=`) and measure
+    it with `validate_loop`; do not export a sheet and import it back.
+  * In a map written with `draw_pixel_map`, every row must be exactly the map's width:
+    count each row before sending. `.` and "transparent" leave a pixel as it is; they do
+    not erase it. To erase pixels in the same write, give a character the colour
+    "#00000000".
   * Working at the grid. Up to 64 px a side, read the whole layer as a map and write
     whole rows back, so every change is seen in its place. Larger, take one region of
     at most 64x64 at a time. Keep one legend per sprite, passed back to `get_pixels` as
@@ -325,31 +334,98 @@ class Usage:
 
 
 def describe_api_error(exc: BaseException) -> str | None:
-    """A sentence for the page when `exc` is an API failure, or None when it is not."""
+    """A sentence for the page when `exc` is an API failure, or None when it is not.
+
+    Fixed sentences only: nothing the API said is passed on (its text is free and could
+    quote anything sent to it). What the error was is logged in the API's fixed
+    vocabulary (status, type, code) so the real shape of a new case is on record."""
     try:
         import anthropic
     except ImportError:
         return None
+    if isinstance(exc, anthropic.APIStatusError):
+        _api_log.warning("API error %s", error_shape(exc))
     if isinstance(exc, anthropic.AuthenticationError):
         return ("Claude did not accept the API key. Replace it in the studio (Forget key, "
                 "then add the right one), or fix ANTHROPIC_API_KEY if it is set there.")
     if isinstance(exc, anthropic.PermissionDeniedError):
-        return f"This API key is not allowed to do that: {exc.message}"
+        return ("This API key is not allowed to do that. Check the key's workspace and role "
+                "in the Claude Console.")
     if isinstance(exc, anthropic.NotFoundError):
-        return f"Claude does not know that model or endpoint: {exc.message}"
+        return "Claude does not know that model or endpoint. Choose another model and try again."
+    payment = getattr(anthropic, "PaymentRequiredError", None)
+    if (payment is not None and isinstance(exc, payment)) or getattr(exc, "status_code", None) == 402:
+        return _NO_CREDIT
     if isinstance(exc, anthropic.RateLimitError):
+        # The tier's monthly cap is a 429 too, but waiting a minute does not end it.
+        capped = getattr(anthropic, "EnforcedSpendLimitReachedError", None)
+        by_code = getattr(exc, "error_code", None) == "enforced_spend_limit_reached"
+        if (capped is not None and isinstance(exc, capped)) or by_code:
+            return ("This account has reached the monthly spending cap of its API tier. "
+                    "Raise the tier or the cap in the Claude Console, or wait for the next "
+                    "month; sending again will not help until then.")
         return "Claude is rate limiting this key. Wait a minute and send the message again."
     if isinstance(exc, anthropic.BadRequestError):
-        if "usage limits" in str(exc.message).lower() or "spend limit" in str(exc.message).lower():
+        said = str(getattr(exc, "message", "") or "").lower()
+        if "usage limits" in said or "spend limit" in said:
             # Not a malformed request: the limit the person set in the console.
             return ("This API key has reached the spending limit set in the Anthropic "
                     "console. Raise the limit there, or wait for its next period.")
-        return f"Claude refused the request as malformed: {exc.message}"
+        if NO_CREDIT_PHRASE in said:
+            return _NO_CREDIT
+        shape = error_shape(exc)
+        named = ", ".join(str(shape[k]) for k in ("status", "type", "code") if k in shape)
+        return f"Claude refused the request as invalid ({named or 400})."
     if isinstance(exc, anthropic.APIStatusError):
         return f"Claude returned an error ({exc.status_code}). Try again shortly."
     if isinstance(exc, anthropic.APIConnectionError):
         return "Could not reach Claude. Check the network connection and try again."
     return None
+
+
+class _Arriving:
+    """What part of a reply is arriving, for the page's working line, from stream events
+    the studio already receives: a block starting (thinking, text, or a tool call and its
+    tool) and how much of a tool call's input has come so far. A long first request can
+    stream for minutes before anything else shows, and this is how the page shows it is
+    alive. Input sizes are sent at most once per `_STEP` characters, so a large pixel map
+    costs a few dozen small events, not one per fragment."""
+
+    _STEP = 512
+    _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+    def __init__(self, emit: Emit):
+        self._emit = emit
+        self._size = 0
+        self._told = 0
+        self._name: str | None = None
+
+    def see(self, event: Any) -> None:
+        kind = getattr(event, "type", None)
+        if kind == "content_block_start":
+            block = getattr(event, "content_block", None)
+            what = getattr(block, "type", None)
+            self._size = self._told = 0
+            if what in ("tool_use", "server_tool_use"):
+                name = getattr(block, "name", None)
+                # Only a plain tool name is passed on; anything else is "a tool".
+                self._name = name if isinstance(name, str) and self._NAME.fullmatch(name) else None
+                self._emit({"type": "arriving", "what": "tool", "name": self._name, "size": 0})
+            elif what in ("thinking", "redacted_thinking"):
+                self._emit({"type": "arriving", "what": "thinking"})
+            elif what == "text":
+                self._emit({"type": "arriving", "what": "text"})
+        elif kind == "input_json":
+            part = getattr(event, "partial_json", "")
+            self._size += len(part) if isinstance(part, str) else 0
+            if self._size - self._told >= self._STEP:
+                self._told = self._size
+                self._emit({"type": "arriving", "what": "tool", "name": self._name, "size": self._size})
+
+
+_NO_CREDIT = ("This account has no credit left for the Claude API. Add credit in the Claude "
+              "Console under Plans and Billing, then send the message again.")
+_api_log = redacting_logger("aseprite_mcp.studio.api")
 
 
 # Tools that write to a sprite file without changing what it looks like. A turn that
@@ -471,6 +547,10 @@ class Session:
         conversations: Any = None,
         history_note: str | None = None,
     ) -> None:
+        # The one place the studio's folder is closed to every tool: the model's calls and
+        # every page route (edits, previews, pixels, exports) reach files through
+        # `config.resolve`, which from here on refuses any path inside `.studio`.
+        core_config.reserve_folder(FOLDER)
         self._client_factory = client_factory
         self._client: Any = None
         self.model = model or os.environ.get("ASEPRITE_STUDIO_MODEL") or DEFAULT_MODEL
@@ -1057,7 +1137,8 @@ class Session:
             # The last place text passes before it reaches the page and the transcript.
             if isinstance(event.get("text"), str) and event["type"] != "user":
                 event = {**event, "text": redact(event["text"])}
-            self._record(event)
+            if event["type"] != "arriving":     # only for the working line, never replayed
+                self._record(event)
             if heard[0] is None:
                 return
             try:
@@ -1267,6 +1348,7 @@ class Session:
             try:
                 with self._client.beta.messages.stream(**self._request()) as stream:
                     live = stream
+                    arriving = _Arriving(emit)
                     for event in stream:
                         if self._cancel.is_set():
                             break
@@ -1274,6 +1356,8 @@ class Session:
                             emit({"type": "text", "text": event.text})
                         elif event.type == "thinking":
                             emit({"type": "thinking", "text": event.thinking})
+                        else:
+                            arriving.see(event)
                     else:
                         response = stream.get_final_message()
             except UnicodeError:

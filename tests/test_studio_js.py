@@ -1145,7 +1145,7 @@ const counting = () => {
   const ctx = new Proxy({}, {
     get(target, prop) {
       if (prop in target) return target[prop];
-      if (prop === "createPattern") return () => ({});
+      if (prop === "createPattern") return () => ({ setTransform() {} });
       return count(prop);
     },
     set(target, prop, value) { target[prop] = value; return true; },
@@ -3139,7 +3139,7 @@ doc.thumbFor = thumbKey(doc.file, 1, doc.version);
 let reading = showFrame(1);
 await T.settle();
 const bCells = strip("b.aseprite");
-doc.loading += 1; doc.file = "b.aseprite"; doc.version += 1;       // as open() does
+doc.loading += 1; doc.file = "b.aseprite"; doc.version += 1;       // as openFile() does
 $("frames").children = bCells;
 gates.shift().go(); await T.settle(); await reading;
 out.other = { bFrame1: bCells[0].firstElementChild.srcs.slice(),
@@ -3619,10 +3619,10 @@ return out;
 
 
 _LOSES = {
-    "another file": 'open("b.aseprite")',
+    "another file": 'openFile("b.aseprite")',
     "another frame": "doc.frames = [{ duration: 0.1 }, { duration: 0.1 }]; showFrame(2)",
     "another layer": 'doc.layer = "Other"; key("Enter")',
-    "the sprite read again": "open(doc.file, true)",
+    "the sprite read again": "openFile(doc.file, true)",
     "Undo": 'press("z", { ctrlKey: true })',
     "Redo": 'press("y", { ctrlKey: true })',
     "Claude's turn starting": "setBusy(true)",
@@ -4577,8 +4577,8 @@ _QUEUED = {
     "the next frame by key": ('key(".")', "frame, layer or file changed"),
     "a frame cell": ("cellClick(2)", "frame, layer or file changed"),
     "another layer": ('doc.layer = "Other"; key("Enter")', "frame, layer or file changed"),
-    "another file": ('open("b.aseprite")', "sprite was read again"),
-    "the sprite read again": ("open(doc.file, true)", "sprite was read again"),
+    "another file": ('openFile("b.aseprite")', "sprite was read again"),
+    "the sprite read again": ("openFile(doc.file, true)", "sprite was read again"),
     "Claude's turn": ("setBusy(true)", "Claude started drawing"),
     "a replaced selection": ("sel.rect = { x: 0, y: 0, w: 2, h: 2 }", "selection changed"),
     "a failed lift read": ("failing = true", "The transform was not applied: boom"),
@@ -4822,3 +4822,582 @@ return out;
         "float": {"carrying": True, "dragging": False, "selected": True},
         "float mid-drag": {"carrying": True, "dragging": True, "selected": True},
     }
+
+
+# A page of real nodes for the conversation: the harness's stubs would hide what a reply is
+# built from. Every property a node is given, every attribute and every tag is recorded,
+# so a test can say what a reply may contain.
+_CHAT = r"""
+class TextNode { constructor(text) { this.nodeType = 3; this.textContent = text; } }
+const given = new Set(), attributes = [], tags = new Set();
+class Element {
+  constructor(tag) {
+    this.nodeType = 1; this.tag = tag; this.kids = []; this.dataset = {}; this.className = "";
+    this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; this.parent = null;
+    this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
+  }
+  querySelector(tag) {
+    for (const k of this.kids) {
+      if (k.nodeType !== 1) continue;
+      if (k.tag === tag) return k;
+      const deeper = k.querySelector(tag);
+      if (deeper) return deeper;
+    }
+    return null;
+  }
+  get textContent() { return this.kids.map((k) => k.textContent).join(""); }
+  set textContent(value) { this.kids = [new TextNode(String(value))]; }
+  get children() { return this.kids.filter((k) => k.nodeType === 1); }
+  get lastElementChild() { const c = this.children; return c.length ? c[c.length - 1] : null; }
+  get firstElementChild() { return this.children[0] || null; }
+  append(...items) {
+    for (const item of items) {
+      const node = typeof item === "string" ? new TextNode(item) : item;
+      if (node.nodeType === 1) node.parent = this;
+      this.kids.push(node);
+    }
+  }
+  replaceChildren(...items) { this.kids = []; this.append(...items); }
+  remove() { if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this); }
+  setAttribute(name, value) { attributes.push([name, String(value)]); }
+  querySelectorAll(selector) {
+    const wanted = selector.split(".").filter(Boolean), out = [];
+    const walk = (node) => node.kids.forEach((k) => {
+      if (k.nodeType !== 1) return;
+      if (wanted.every((w) => k.className.split(" ").includes(w))) out.push(k);
+      walk(k);
+    });
+    walk(this);
+    return out;
+  }
+}
+const makeElement = (tag) => {
+  tags.add(tag);
+  const mine = ["kids", "parent", "scrollTop", "scrollHeight", "clientHeight", "classList"];
+  return new Proxy(new Element(tag), {
+    set(t, k, v) { if (!mine.includes(k)) given.add(String(k)); t[k] = v; return true; },
+  });
+};
+document.createElement = makeElement;
+document.createTextNode = (text) => new TextNode(String(text));
+const logNode = makeElement("div");
+const realById = document.getElementById;
+document.getElementById = (id) => (id === "log" ? logNode : id === "starters" ? null : realById(id));
+// What a node is, as plain data: tags and classes down to the text.
+const describe = (node) => (node.nodeType === 3 ? node.textContent
+  : { t: node.tag, c: node.className, k: node.kids.map(describe) });
+const everyElement = (node, out = []) => {
+  for (const k of node.kids) if (k.nodeType === 1) { out.push(k); everyElement(k, out); }
+  return out;
+};
+// A reply as the page draws it once it is whole: a text event, then the turn's end.
+const reply = (text) => {
+  logNode.kids = [];
+  render({ type: "text", text }, false);
+  render({ type: "done" }, false);
+  return logNode.lastElementChild;
+};
+"""
+
+
+def _chat(body: str):
+    return _CHAT + body
+
+
+_ATTACKS = {
+    "an image that runs script": ("<img src=x onerror=alert(1)>", "<img src=x onerror=alert(1)>"),
+    "a script element": ("<script>alert(1)</script>", "<script>alert(1)</script>"),
+    "a javascript link": ("[x](javascript:alert(1))", "[x](javascript:alert(1))"),
+    "a remote image": ("![x](http://evil.example/x.png)", "![x](http://evil.example/x.png)"),
+    "an autolink": ("<http://evil.example/> and https://evil.example/", "<http://evil.example/> and https://evil.example/"),
+    "html entities": ("&lt;b&gt; &amp; &#60;script&#62; &quot;", "&lt;b&gt; &amp; &#60;script&#62; &quot;"),
+    "a heading": ("# Title\n## Smaller", "# Title\n## Smaller"),
+    "a table": ("| a | b |\n|---|---|\n| 1 | 2 |", "| a | b |\n|---|---|\n| 1 | 2 |"),
+    "markers inside code": ("`<b>**x**</b>` and **b**", "<b>**x**</b> and b"),
+    "an unclosed bold": ("**open and *nested", "**open and *nested"),
+    "nested markers": ("**bold *both* still** and _it *x* it_", "bold both still and it x it"),
+    "an unclosed fence": ("```\nconst a = 1;\nnever closed", "const a = 1;\nnever closed"),
+    "a fence with html inside": ("```\n<img src=x onerror=1>\n```", "<img src=x onerror=1>"),
+    "numbers out of order": ("3. c\n1. a\n2. b", "cab"),
+    "mixed lists": ("- a\n- b\n\n1. c\n2. d", "abcd"),
+    "carriage returns": ("one\r\n\r\ntwo **b**\r\nthree", "onetwo b\nthree"),
+    "snake_case names": ("use draw_pixel_map and get_pixels_now", "use draw_pixel_map and get_pixels_now"),
+    "stars that are not emphasis": ("2 * 3 * 4 and a ** b", "2 * 3 * 4 and a ** b"),
+    "a very long line": ("x" * 300000, "x" * 300000),
+}
+_ALLOWED_TAGS = ["code", "div", "em", "li", "ol", "p", "pre", "strong", "ul"]
+
+
+@pytest.mark.parametrize("name", list(_ATTACKS))
+def test_a_reply_builds_only_safe_nodes_whatever_it_says(name, tmp_path):
+    source, shown = _ATTACKS[name]
+    seen = _run(_chat("""
+const source = SOURCE;
+const root = reply(source);
+const nodes = everyElement(root);
+return {
+  tags: [...tags].sort(),
+  assigned: [...given].sort(),
+  attributes,
+  classes: [...new Set(nodes.map((n) => n.className))].sort(),
+  root: root.className,
+  text: root.textContent.replace(/\\r/g, ""),
+  hrefs: nodes.filter((n) => "href" in n || "src" in n).length,
+  logKids: logNode.children.length,
+};
+""".replace("SOURCE", json.dumps(source))), tmp_path)
+
+    assert set(seen["tags"]) <= set(_ALLOWED_TAGS) | {"div"}, "nothing but the allowed kinds of element"
+    # Nothing is set on a node but its class, its text and an ordered list's first number
+    # (and `raw`, the page's own note of a reply's text, which is no attribute).
+    assert set(seen["assigned"]) <= {"className", "textContent", "start", "raw"}
+    assert seen["attributes"] == []
+    assert set(seen["classes"]) <= {"", "msg reply"}, "no class but the reply's own"
+    assert seen["root"] == "msg reply" and seen["hrefs"] == 0 and seen["logKids"] == 1
+    assert seen["text"] == shown.replace("\r", "")
+
+
+def test_a_reply_is_read_by_what_it_says_and_never_as_markup(tmp_path):
+    seen = _run(_chat("""
+const out = {};
+const shape = (text) => describe(reply(text)).k;
+out.bold = shape("a **b** c");
+out.italic = shape("an *i* and _j_");
+out.code = shape("a `c` b");
+out.fence = shape("```\\nx = 1\\n```");
+out.ordered = shape("3. a\\n4. b");
+out.unordered = shape("- a\\n* b\\n+ c");
+out.link = shape("[x](http://e.example)");
+out.listStart = given.has("start");
+return out;
+"""), tmp_path)
+
+    def p(*kids):
+        return {"t": "p", "c": "", "k": list(kids)}
+
+    def tag(name, *kids):
+        return {"t": name, "c": "", "k": list(kids)}
+
+    assert seen["bold"] == [p("a ", tag("strong", "b"), " c")]
+    assert seen["italic"] == [p("an ", tag("em", "i"), " and ", tag("em", "j"))]
+    assert seen["code"] == [p("a ", tag("code", "c"), " b")]
+    assert seen["fence"] == [tag("pre", tag("code", "x = 1"))]
+    assert seen["ordered"] == [tag("ol", tag("li", "a"), tag("li", "b"))] and seen["listStart"] is True
+    assert seen["unordered"] == [tag("ul", tag("li", "a"), tag("li", "b"), tag("li", "c"))]
+    assert seen["link"] == [p("[x](http://e.example)")]
+
+
+def test_a_200_kb_reply_is_drawn_whole_and_quickly(tmp_path):
+    seen = _run(_chat("""
+const source = "lorem **ipsum** `x` dolor _sit_ amet\\n\\n- one\\n- two\\n\\n".repeat(4000);
+const t0 = Date.now();
+const root = reply(source);
+return { ms: Date.now() - t0, size: source.length, blocks: root.children.length,
+         text: root.textContent.length };
+"""), tmp_path)
+
+    assert seen["size"] > 190_000 and seen["blocks"] == 8000
+    assert seen["ms"] < 3000, "a long reply must not freeze the page"
+    expected = len("lorem ipsum x dolor sit amet" "onetwo") * 4000
+    assert seen["text"] == expected
+
+
+def test_a_reply_of_markers_that_never_close_does_not_freeze_the_page(tmp_path):
+    seen = _run(_chat("""
+const t0 = Date.now();
+const root = reply("**a ".repeat(25000));
+return { ms: Date.now() - t0, text: root.textContent.length };
+"""), tmp_path)
+
+    assert seen["text"] == 100_000 and seen["ms"] < 2000
+
+
+# Replies as they arrive: a few characters at a time, then the turn's end.
+_STREAMED = [
+    "Here is **bold** and `code` and _it_.\n\nSecond paragraph with *two* parts.\n\n- one\n- two\n\nDone.",
+    "Steps:\n\n1. first\n2. second\n\n```\nlet a = 1;\n\nlet b = 2;\n```\n\nThat is all.",
+    "**unclosed at the end and a `tick",
+    "a\n\n\n\nb\n\n- x\n  continues\n- y",
+]
+
+
+@pytest.mark.parametrize("which", range(len(_STREAMED)))
+def test_a_reply_arriving_in_pieces_never_loses_text_and_ends_as_the_whole_reply_draws(which, tmp_path):
+    seen = _run(_chat("""
+const source = SOURCE;
+const bare = (text) => text.replace(/[*_`\\s\\d.+-]/g, "");
+// Where the finished blocks end, worked out here: the last blank line outside a code fence.
+const finished = (text) => {
+  let open = false, cut = 0, at = 0;
+  for (const line of text.split("\\n")) {
+    const end = at + line.length + 1;
+    if (/^ {0,3}```/.test(line)) open = !open;
+    else if (!open && line.trim() === "" && end <= text.length) cut = end;
+    at = end;
+  }
+  return cut;
+};
+const out = { counts: [], lost: [], tails: [], wrongTail: 0 };
+logNode.kids = [];
+let shown = "";
+for (let n = 1; n <= source.length; n++) {
+  render({ type: "text", text: source[n - 1] }, true);
+  shown += source[n - 1];
+  const node = logNode.lastElementChild;
+  const arriving = node.children.filter((k) => k.className === "arriving");
+  out.counts.push(node.children.length - arriving.length);
+  if (bare(node.textContent) !== bare(shown)) out.lost.push(n);
+  const rest = shown.slice(finished(shown));
+  if ((arriving.length ? arriving[0].textContent : "") !== rest) out.wrongTail += 1;
+}
+render({ type: "done" }, false);
+out.final = JSON.stringify(describe(logNode.lastElementChild));
+out.once = JSON.stringify(describe(reply(source)));
+return out;
+""".replace("SOURCE", json.dumps(_STREAMED[which]))), tmp_path)
+
+    counts = seen["counts"]
+    steady = all(counts[i + 1] >= counts[i] for i in range(len(counts) - 1))
+    assert steady, "a finished block is never taken back"
+    assert seen["lost"] == [], "no text lost at any prefix"
+    assert seen["wrongTail"] == 0, "what is not finished shows as it came, and nothing else does"
+    assert seen["final"] == seen["once"], "the streamed reply ends as the one-shot reply"
+
+
+# The working line beside Stop. `ticking` counts the page's one-second timers; a stream is
+# fed to `send` a piece at a time, so a turn can be ended in any way.
+_WORKING = r"""
+const ticking = () => T.pending().filter((t) => t.every && t.ms === 1000).length;
+const line = () => $("working").textContent;
+$("working").textContent = "";                      // as the markup has it
+const clock = { now: 1000000 };
+Date.now = () => clock.now;
+// What follows a turn (reading the state and the files again) is not what is under test.
+refresh = async () => null;
+loadFiles = async () => [];
+const originalFetch = fetch;
+let pieces = null, readFails = false, hold = null;
+fetch = (path, options) => {
+  if (!String(path).startsWith("/api/chat") || !pieces) return originalFetch(path, options);
+  const queue = pieces;
+  return Promise.resolve({ ok: true, status: 200, json: async () => ({}), body: { getReader: () => ({
+    read: async () => {
+      if (queue.length) return { done: false, value: queue.shift() };
+      if (hold) await hold.promise;
+      if (readFails) throw new Error("cut off");
+      return { done: true };
+    } }) } });
+};
+TextDecoder = class { decode(value) { return typeof value === "string" ? value : ""; } };
+const sse = (event) => "data: " + JSON.stringify(event) + "\n\n";
+"""
+
+
+def _working(body: str):
+    return _chat(_WORKING + body)
+
+
+def test_the_working_line_counts_the_turns_time_and_says_what_is_arriving(tmp_path):
+    seen = _run(_working("""
+const out = { idle: line(), timers: [ticking()] };
+setBusy(true);
+out.timers.push(ticking());
+out.start = line();
+clock.now += 65000; showWorking(); out.minute = line();
+const says = (event) => { render(event, true); return line(); };
+out.thinking = says({ type: "arriving", what: "thinking" });
+out.thought = says({ type: "thinking", text: "12345" });
+out.thoughtMore = says({ type: "thinking", text: "678" });
+out.writing = says({ type: "arriving", what: "text" });
+out.text = says({ type: "text", text: "hello" });
+out.call = says({ type: "arriving", what: "tool", name: "draw_pixel_map", size: 0 });
+out.callSize = says({ type: "arriving", what: "tool", name: "draw_pixel_map", size: 1536 });
+out.callBig = says({ type: "arriving", what: "tool", name: "draw_pixel_map", size: 12000 });
+out.unnamed = says({ type: "arriving", what: "tool", name: null, size: 40 });
+out.hostile = says({ type: "arriving", what: "tool", name: "<b>x</b>", size: 1 });
+out.running = says({ type: "tool_call", name: "draw_line", input: {} });
+out.waiting = says({ type: "tool_result", name: "draw_line", text: "ok" });
+setBusy(false);
+out.after = line(); out.timers.push(ticking());
+return out;
+"""), tmp_path)
+
+    assert seen["idle"] == "" and seen["timers"] == [0, 1, 0] and seen["after"] == ""
+    assert seen["start"] == "Working 0:00" and seen["minute"] == "Working 1:05"
+    assert seen["thinking"] == "Working 1:05, thinking"
+    assert seen["thought"] == "Working 1:05, thinking, 5 characters so far"
+    assert seen["thoughtMore"] == "Working 1:05, thinking, 8 characters so far"
+    assert seen["writing"] == seen["text"] == "Working 1:05, writing a reply"
+    assert seen["call"] == "Working 1:05, writing a call to draw_pixel_map"
+    assert seen["callSize"] == "Working 1:05, writing a call to draw_pixel_map, 1.5k characters so far"
+    assert seen["callBig"].endswith("12.0k characters so far")
+    assert seen["unnamed"] == "Working 1:05, writing a call to a tool, 40 characters so far"
+    assert seen["hostile"] == "Working 1:05, writing a call to <b>x</b>, 1 characters so far", "as text"
+    assert seen["running"] == "Working 1:05, running draw_line"
+    assert seen["waiting"] == "Working 1:05, waiting for Claude"
+
+
+_ENDINGS = {
+    "the stream ends": ("", False),
+    "the connection is cut": ("", True),
+    "the studio refuses": ("refuse", False),
+    "the studio is not answering": ("down", False),
+}
+
+
+@pytest.mark.parametrize("how", list(_ENDINGS))
+def test_the_working_timer_is_cleared_whichever_way_a_turn_ends(how, tmp_path):
+    mode, cut = _ENDINGS[how]
+    seen = _run(_working("""
+const mode = MODE;
+readFails = CUT;
+hold = T.deferred();
+pieces = [sse({ type: "arriving", what: "text" }), sse({ type: "text", text: "hi" })];
+if (mode === "refuse") {
+  T.route("/api/chat", () => ({ status: 500, body: { error: "no" } }));
+  pieces = null;
+}
+if (mode === "down") { T.route("/api/chat", () => ({ reject: "down" })); pieces = null; }
+const out = {};
+const turn = send("draw a cat");
+await T.settle();
+out.during = [ticking(), app.busy, line()];
+hold.go();
+await turn;
+await T.settle();
+out.after = [ticking(), app.busy, line()];
+// A second turn starts clean: one timer, and the line begins again.
+clock.now += 90000;
+hold = T.deferred(); readFails = false;
+T.route("/api/chat", () => ({ status: 200, body: {} }));
+pieces = [sse({ type: "arriving", what: "thinking" })];
+const again = send("again");
+await T.settle();
+out.second = [ticking(), line()];
+hold.go();
+await again;
+await T.settle();
+out.end = [ticking(), app.busy, line()];
+return out;
+""".replace("MODE", json.dumps(mode)).replace("CUT", "true" if cut else "false")), tmp_path)
+
+    if how in ("the stream ends", "the connection is cut"):
+        assert seen["during"] == [1, True, "Working 0:00, writing a reply"]
+        assert seen["second"] == [1, "Working 0:00, thinking"], "a new turn counts from its own start"
+    else:
+        assert seen["during"][1] is False, "refused before it began"
+    assert seen["after"] == [0, False, ""], "no timer, not busy, no line"
+    assert seen["end"] == [0, False, ""]
+
+
+def test_one_timer_at_most_across_turns_stop_and_a_file_switch(tmp_path):
+    seen = _run(_working("""
+const out = [];
+const note = (what) => out.push([what, ticking()]);
+setBusy(true); note("start");
+setBusy(true); note("start again");
+await openFile("b.aseprite"); note("a file opened mid-turn");
+doc.file = "c.aseprite"; note("another file");
+setBusy(false); note("stopped");
+setBusy(false); note("stopped again");
+setBusy(true); note("a second turn");
+setBusy(false); note("its end");
+return out;
+"""), tmp_path)
+
+    assert seen == [["start", 1], ["start again", 1], ["a file opened mid-turn", 1], ["another file", 1],
+                    ["stopped", 0], ["stopped again", 0], ["a second turn", 1], ["its end", 0]]
+
+
+def test_arriving_events_after_the_turn_ended_or_replayed_do_not_start_the_working_line(tmp_path):
+    seen = _run(_working("""
+const out = {};
+// Not busy: a late event from a turn that is over.
+for (const event of [{ type: "arriving", what: "tool", name: "draw_line", size: 5 },
+                     { type: "thinking", text: "abc" }, { type: "text", text: "x" },
+                     { type: "tool_call", name: "draw_line", input: {} },
+                     { type: "tool_result", name: "t", text: "" }]) {
+  render(event, true);
+}
+out.late = [line(), ticking(), working.what];
+// Replayed from the transcript (live is false), even while a turn is on.
+setBusy(true);
+const before = JSON.stringify(working);
+for (const event of [{ type: "thinking", text: "abc" }, { type: "tool_call", name: "draw_line", input: {} },
+                     { type: "arriving", what: "tool", name: "x", size: 3 }]) {
+  render(event, false);
+}
+out.replayed = [JSON.stringify(working) === before, line()];
+setBusy(false);
+out.ended = [line(), ticking()];
+return out;
+"""), tmp_path)
+
+    assert seen["late"] == ["", 0, ""] and seen["ended"] == ["", 0]
+    assert seen["replayed"] == [True, "Working 0:00"]
+
+
+def test_the_sprite_is_filled_as_whole_pixel_patterns_at_every_zoom_ratio_and_pan(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(32, 24); block(pic); await settle();
+const realBox = () => ({ width: 640, height: 480, left: 0, top: 0, right: 640, bottom: 480 });
+view.getBoundingClientRect = realBox;
+// A drawing context that keeps what was filled with a pattern, and what the pattern was.
+const record = () => {
+  const fills = [], target = {};
+  const ctx = new Proxy(target, {
+    get(t, k) {
+      if (k in t) return t[k];
+      if (k === "createPattern") {
+        return (picture) => {
+          const p = { picture, transform: null, setTransform(m) { p.transform = m; } };
+          return p;
+        };
+      }
+      if (k === "fillRect") {
+        return (x, y, w, h) => {
+          const style = t.fillStyle;
+          if (style && style.picture) fills.push({ picture: style.picture, m: style.transform, x, y, w, h });
+        };
+      }
+      if (k === "measureText") return () => ({ width: 10 });
+      return () => {};
+    },
+    set(t, k, v) { t[k] = v; return true; } });
+  return { ctx, fills };
+};
+const out = { runs: 0, partly: 0, whole: 0, bad: [] };
+const pans = [[0, 0], [0.37, -0.61], [11.5, 7.25], [-20.3, 30.9], [400, 300]];
+for (const zoom of ZOOMS) for (const ratio of [1, 1.25, 1.5, 2]) for (const [px, py] of pans) {
+  cam.zoom = zoom; cam.x = px; cam.y = py; window.devicePixelRatio = ratio;
+  const L = stageLayout(), { ctx, fills } = record();
+  paint(ctx);
+  const mine = fills.filter((f) => f.picture === doc.buf);
+  out.runs += 1;
+  const tag = [zoom, ratio, px, py].join(" ");
+  const sees = L.ox < L.cw && L.ox + doc.w * L.cell > 0 && L.oy < L.ch && L.oy + doc.h * L.cell > 0;
+  if (L.cell < 1 || !sees) {
+    if (mine.length) out.bad.push(["filled when it should not", tag]);
+    continue;
+  }
+  if (mine.length !== 1) { out.bad.push(["fills", mine.length, tag]); continue; }
+  const f = mine[0], m = f.m;
+  const isWhole = [m.e, m.f, m.a, m.d, f.x, f.y, f.w, f.h].every(Number.isInteger);
+  if (!isWhole) out.bad.push(["not whole device pixels", tag, m.e, m.f, m.a, f.x, f.y, f.w, f.h]);
+  // The picture's corner is the sprite's corner, scaled by the layout's own cell.
+  if (m.e !== L.ox || m.f !== L.oy || m.a !== L.cell || m.d !== L.cell || m.b !== 0 || m.c !== 0) {
+    out.bad.push(["pattern not at the sprite's corner", tag, m.e, m.f, m.a, L.ox, L.oy, L.cell]);
+  }
+  // The rectangle is whole sprite pixels covering what is on the canvas, and no more than one
+  // pixel past it on any side.
+  const left = Math.max(0, L.ox), top = Math.max(0, L.oy);
+  const right = Math.min(L.cw, L.ox + doc.w * L.cell), bottom = Math.min(L.ch, L.oy + doc.h * L.cell);
+  const aligned = (f.x - L.ox) % L.cell === 0 && (f.y - L.oy) % L.cell === 0
+    && f.w % L.cell === 0 && f.h % L.cell === 0;
+  const covers = f.x <= left && f.x > left - L.cell && f.y <= top && f.y > top - L.cell
+    && f.x + f.w >= right && f.x + f.w < right + L.cell && f.y + f.h >= bottom && f.y + f.h < bottom + L.cell;
+  if (!aligned || !covers) out.bad.push(["rectangle", tag, f.x, f.y, f.w, f.h, L.ox, L.oy, L.cell]);
+  if (f.x < 0 || f.y < 0 || f.x + f.w > L.cw || f.y + f.h > L.ch) out.partly += 1; else out.whole += 1;
+}
+return out;
+"""), tmp_path)
+
+    assert seen["bad"] == []
+    assert seen["runs"] == 15 * 4 * 5
+    assert seen["partly"] > 50 and seen["whole"] > 50, "both a sprite that fits and one cut by the edge"
+
+
+def test_the_tiled_copies_and_the_reference_are_filled_on_whole_pixels_too(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(32, 24); block(pic); await settle();
+view.getBoundingClientRect = () => ({ width: 640, height: 480, left: 0, top: 0, right: 640, bottom: 480 });
+const bitmap = { width: 20, height: 10 };
+const record = () => {
+  const fills = [], target = {};
+  const ctx = new Proxy(target, {
+    get(t, k) {
+      if (k in t) return t[k];
+      if (k === "createPattern") {
+        return (picture) => {
+          const p = { picture, transform: null, setTransform(m) { p.transform = m; } };
+          return p;
+        };
+      }
+      if (k === "fillRect") {
+        return (x, y, w, h) => {
+          const style = t.fillStyle;
+          if (style && style.picture) fills.push({ picture: style.picture, m: style.transform, x, y, w, h });
+        };
+      }
+      if (k === "measureText") return () => ({ width: 10 });
+      return () => {};
+    },
+    set(t, k, v) { t[k] = v; return true; } });
+  return { ctx, fills };
+};
+const out = { bad: [], tiles: 0, refs: 0 };
+cam.tiled = "both";
+Object.assign(ref, { bitmap, shown: true, above: true, x: 3.5, y: -2.25, scale: 1.5 });
+const pans = [[0, 0], [0.37, -0.61], [-20.3, 30.9]];
+const zooms = [1, 2, 3, 6, 8, 12, 24, 64];
+for (const zoom of zooms) for (const ratio of [1, 1.25, 1.5, 2]) for (const [px, py] of pans) {
+  cam.zoom = zoom; cam.x = px; cam.y = py; window.devicePixelRatio = ratio;
+  const L = stageLayout(), { ctx, fills } = record();
+  paint(ctx);
+  const tag = [zoom, ratio, px, py].join(" ");
+  const copies = fills.filter((f) => f.picture === doc.buf);
+  for (const f of copies) {
+    out.tiles += 1;
+    const m = f.m, w = doc.w * L.cell, h = doc.h * L.cell;
+    const whole = [m.e, m.f, m.a, m.d, f.x, f.y, f.w, f.h].every(Number.isInteger);
+    const onGrid = (m.e - L.ox) % w === 0 && (m.f - L.oy) % h === 0 && m.a === L.cell && m.d === L.cell;
+    if (!whole || !onGrid) out.bad.push(["tile", tag, m.e, m.f, L.ox, L.oy, w, h]);
+  }
+  for (const f of fills.filter((f) => f.picture === bitmap)) {
+    out.refs += 1;
+    const m = f.m, step = ref.scale * L.cell, ax = L.ox + ref.x * L.cell, ay = L.oy + ref.y * L.cell;
+    const whole = [f.x, f.y, f.w, f.h].every(Number.isInteger);
+    const exact = m.e === ax && m.f === ay && m.a === step && m.d === step;
+    const boxed = f.x === Math.round(ax) && f.y === Math.round(ay)
+      && f.x + f.w === Math.round(ax + bitmap.width * step)
+      && f.y + f.h === Math.round(ay + bitmap.height * step);
+    if (!whole || !exact || !boxed) out.bad.push(["reference", tag, m.e, m.f, ax, ay, f.x, f.y, f.w, f.h]);
+  }
+}
+return out;
+"""), tmp_path)
+
+    assert seen["bad"] == [] and seen["tiles"] > 100 and seen["refs"] == 8 * 4 * 3
+
+
+# Names the page declares at the top level, which are also names a browser gives its window:
+# a function or a constant of the same name replaces or hides the browser's own, so the page
+# calls its own version where it meant the browser's (`open(file)` once was one of these).
+_WINDOW_NAMES = {
+    "alert", "atob", "blur", "btoa", "caches", "cancelAnimationFrame", "clearInterval", "clearTimeout",
+    "close", "closed", "confirm", "crypto", "customElements", "devicePixelRatio", "document", "event",
+    "external", "fetch", "find", "focus", "frameElement", "frames", "getComputedStyle", "getSelection",
+    "history", "indexedDB", "innerHeight", "innerWidth", "isSecureContext", "length", "localStorage",
+    "location", "locationbar", "matchMedia", "menubar", "moveBy", "moveTo", "name", "navigator", "open",
+    "opener", "origin", "outerHeight", "outerWidth", "pageXOffset", "pageYOffset", "parent", "performance",
+    "personalbar", "postMessage", "print", "prompt", "queueMicrotask", "reportError", "requestAnimationFrame",
+    "resizeBy", "resizeTo", "screen", "screenLeft", "screenTop", "screenX", "screenY", "scroll", "scrollBy",
+    "scrollTo", "scrollX", "scrollY", "scrollbars", "self", "sessionStorage", "setInterval", "setTimeout",
+    "speechSynthesis", "status", "statusbar", "stop", "structuredClone", "toolbar", "top", "visualViewport",
+    "window", "Image", "Option", "Audio", "Text", "Range", "Selection", "Event", "Node", "Element",
+    "Document", "Request", "Response", "Headers", "Blob", "File", "URL", "Map", "Set", "Date", "Promise",
+    "Error", "Symbol", "Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "Function",
+}
+
+
+def test_the_page_declares_no_top_level_name_that_a_browser_gives_its_window():
+    import re
+
+    page = pathlib.Path(os.environ.get("STUDIO_JS_UNDER_TEST") or _PAGE).read_text(encoding="utf-8")
+    declared = re.findall(r"^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(", page, re.M)
+    declared += re.findall(r"^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)", page, re.M)
+    for names in re.findall(r"^(?:const|let|var)\s+\{([^}]*)\}", page, re.M):
+        declared += [n.split(":")[-1].strip() for n in names.split(",") if n.strip()]
+
+    assert len(declared) > 300, "the scan found the page's top level"
+    assert sorted(set(declared) & _WINDOW_NAMES) == []

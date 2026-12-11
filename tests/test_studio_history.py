@@ -566,7 +566,23 @@ def test_a_deeply_nested_index_falls_back_instead_of_crashing(desktop):
     undo.mkdir()
     (undo / "index.json").write_text(_DEEP, encoding="utf-8")
     chosen, note = open_history(desktop.workspace, claimed=True)
-    assert isinstance(chosen, Checkpoints) and "could not be read" in note
+    assert isinstance(chosen, Checkpoints) and "nests more than 64 levels deep" in note
+    chosen.close()
+
+
+@pytest.mark.parametrize("depth, refused", [(64, False), (65, True), (100_000, True)])
+def test_an_index_is_refused_for_its_depth_by_rule_at_any_depth(desktop, depth, refused):
+    import time
+
+    undo = desktop.workspace / ".studio" / "undo"
+    undo.mkdir()
+    (undo / "index.json").write_text("[" * depth + "]" * depth, encoding="utf-8")
+    started = time.perf_counter()
+    chosen, note = open_history(desktop.workspace, claimed=True)
+    assert time.perf_counter() - started < 5
+    assert ("nests more than 64 levels deep" in note) is refused, note
+    if not refused:
+        assert "not one this studio writes" in note
     chosen.close()
 
 

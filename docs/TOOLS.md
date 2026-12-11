@@ -1526,42 +1526,35 @@ against what you asked for rather than trusting ok.
 
 ### `draw_pixel_map`
 
-Draw from a character grid, one character per pixel: the way pixel art is authored.
+Draw from a character grid, one character per pixel. Every row must be exactly as
+long as the others: count each row's characters before sending.
 
-This is the write side of `get_pixels(format="map")` and takes exactly the shape that
-returns, a `legend` plus one string per row, so a read, an edit and a write
-round-trip. Until this existed the server could *show* a caller per-pixel intent and
-could not receive it: the only way to author a figure was a list of
-`{"x", "y", "color"}` dictionaries, one per pixel.
+A cell whose character is `"."`, or whose legend value is `"transparent"`, is **left
+alone, not erased**: whatever is already on the layer there stays. To erase pixels in
+a map, give a character the colour `"#00000000"` (zero alpha); those cells are set to
+transparent. To start from nothing, clear the layer first (`clear_layer`).
 
-That asymmetry shaped the art it produced, which is the real reason this is here. A
-caller reaching for a thousand-entry dictionary list does not write a thousand
-considered pixels, it writes a formula that emits them, and a formula produces smooth
-monotone surfaces. Hand-placed pixel art is the opposite of that: a highlight nudged
-two pixels off the geometric centre, an outline that thickens on the shadow side,
-three pixels clustered to imply a chip in the stone. A grid is the notation those
-decisions can be written in, and it is about a tenth the size: a 16x16 of three
-colours is roughly 3,400 characters as dictionaries and 350 as a map.
+It takes exactly the shape `get_pixels(format="map")` returns, a `legend` plus one
+string per row, so a read, an edit and a write round-trip. A grid is the place to
+write hand-placed decisions (a nudged highlight, an outline thicker on the shadow
+side) that a formula or a coordinate list would smooth away.
 
 Args:
     rows: One string per row, one character per pixel, **every row the same length**.
         A ragged map is refused rather than padded, because padding would shift every
-        pixel after the short row.
-    legend: Symbol to colour, as `{"a": "#1b2b4a", "b": "red"}`. `"."` means leave
-        that pixel alone and needs no entry; any other character can say the same
-        with the value `"transparent"`, which is what the read side emits. A
-        character the legend does not define is **refused**, not skipped: a typo in a
-        grid would otherwise paint nothing and report success.
+        pixel after the short row; the refusal names every row that is long or short.
+    legend: Symbol to colour, as `{"a": "#1b2b4a", "b": "red", "x": "#00000000"}`.
+        `"."` needs no entry and leaves its pixel alone, as does any character given
+        `"transparent"` (what the read side emits); `"#00000000"` erases. A character
+        the legend does not define is **refused**, not skipped: a typo in a grid
+        would otherwise paint nothing and report success.
     x, y: Where the map's top-left corner lands on the canvas. Defaults to the
         canvas origin.
     layer: Target layer name or 1-based index (default: top layer).
     frame: Target frame, 1-based (default 1).
 
-Transparent cells are left untouched rather than erased, so a map can be stamped over
-existing art; clear the layer first if you want the map to be the whole of it.
-
 Returns the usual write counters plus `map_width`, `map_height`,
-`pixels_transparent` (cells deliberately left alone) and `colors_used`.
+`pixels_transparent` (cells left alone) and `colors_used`.
 
 Coordinates: (0, 0) is the top-left pixel. x grows right, y grows DOWN. A span given as
 position plus size covers x .. x + width - 1, so width is a count of pixels, not an
@@ -3898,10 +3891,14 @@ Rotate the entire sprite by 90, 180, or 270 degrees (clockwise).
 
 Export each frame to its own image file.
 
-output_pattern must contain "{frame}" (and optionally "{tag}", "{layer}"),
-e.g. "frames/walk_{frame}.png". Aseprite substitutes the values.
+output_pattern must contain a frame number: "{frame}" (from 0), "{frame1}" (from 1)
+or "{frame001}" (from 1, three digits), e.g. "frames/walk_{frame}.png". "{layer}" in
+it exports each visible layer's frames separately; "{tag}" exports each tag's frames
+(numbered within the tag) and skips frames outside every tag. The server works out
+every filename itself and returns them in "files".
 
-overwrite: Replace files the pattern would expand onto (default False = no-clobber).
+overwrite: Replace files the export would write that already exist (default False =
+no-clobber).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
@@ -3958,12 +3955,18 @@ overwrite: Replace `output` if it already exists (default False = no-clobber).
 
 Export each layer to its own image file.
 
-output_pattern must contain "{layer}" (e.g. "layers/{layer}.png"); add
-"{frame}" too for animations. include_hidden also exports hidden layers.
+output_pattern must contain "{layer}" (e.g. "layers/{layer}.png"); add "{frame}" too
+for animations, or each layer's frames are numbered from 1 before the extension
+("body1.png", "body2.png"). A group layer is exported too, as its layers drawn
+together; "{group}" is the group a layer is in, empty at the top. include_hidden also
+exports hidden layers, each drawn as if every layer were visible.
 
-overwrite: Replace files the pattern would expand onto (default False =
-no-clobber). Aseprite expands the placeholders, so the check refuses when any
-file matching the pattern already exists.
+The server works out every filename itself, checks each one, and returns them in
+"files". A layer whose name has a path separator is refused, as are two layers that
+would make the same file.
+
+overwrite: Replace files the export would write that already exist (default False =
+no-clobber: any one existing refuses the whole export).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |
@@ -4158,10 +4161,13 @@ overwrite: Replace `output` if it already exists (default False = no-clobber).
 
 Export each animation tag's frames to their own files.
 
-output_pattern must contain "{tag}" (and usually "{frame}"),
-e.g. "anim/{tag}_{frame}.png".
+output_pattern must contain "{tag}" (and usually "{frame}"), e.g.
+"anim/{tag}_{frame}.png". "{frame}" counts each tag's frames from 0; with no frame
+placeholder they are numbered from 1 before the extension. A sprite with no tags is
+refused, and so are two tags of the same name.
 
-overwrite: Replace files the pattern would expand onto (default False = no-clobber).
+overwrite: Replace files the export would write that already exist (default False =
+no-clobber).
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |

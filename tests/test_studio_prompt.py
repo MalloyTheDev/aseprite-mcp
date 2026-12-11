@@ -31,7 +31,8 @@ _INSTRUCTIONS_SHA256 = "e4c76c8ffb512e3ce9008c95a87663d0d0d7e43b12d6b076d0dd4abb
 _SIZE_BUDGET = 80_000
 # Tools the prompt names that are deliberately left deferred: each is for a step most
 # turns never reach, and the prompt tells the model to search for what it cannot see.
-_DEFERRED_ON_PURPOSE = {"export_game_asset_bundle", "import_spritesheet", "export_motion_trail"}
+_DEFERRED_ON_PURPOSE = {"export_game_asset_bundle", "import_spritesheet", "export_motion_trail",
+                        "validate_loop"}
 
 
 @pytest.fixture(autouse=True)

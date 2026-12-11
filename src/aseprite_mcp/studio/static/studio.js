@@ -499,7 +499,7 @@ function leaves(layers, nested) {       // every layer that can be drawn on, gro
 // frame, size or palette. Then the sprite's description (two Aseprite launches) is not
 // asked for again, and only those frames are rendered again. `how.frame` is the frame to
 // show, for a sprite that is not on the stage yet.
-async function open(file, keep, how) {
+async function openFile(file, keep, how) {
   how = how || {};
   if (how.pixels && file === doc.file && doc.buf) return redrawPixels(how.pixels);
   stopPlaying();
@@ -558,8 +558,8 @@ async function redrawPixels(frames) {
 }
 // After a change the sprite is read again, but only if it is still the one on the stage:
 // the change was made to the file it was asked for, whatever the stage shows now.
-async function reopen(file) { if (doc.file === file) await open(file, true); }
-function close(message) {
+async function reopen(file) { if (doc.file === file) await openFile(file, true); }
+function closeFile(message) {
   doc.file = null; doc.buf = null; doc.shown = null;
   showStageNote("");
   $("deck").hidden = true;
@@ -600,7 +600,7 @@ function showFiles() {
     const where = file.name.includes("/") ? file.name.slice(0, file.name.lastIndexOf("/")) + "  " : "";
     text.append(el("span", "info", where + (file.width ? file.width + "x" + file.height + ", " + file.frames + "f" : Math.max(1, Math.round(file.bytes / 1024)) + " KB")));
     row.append(thumb, text);
-    row.onclick = () => open(file.name);
+    row.onclick = () => openFile(file.name);
     list.append(row);
   }
 }
@@ -971,10 +971,10 @@ function paint(ctx) {
   ctx.restore();
   // Only the part of the sprite on the canvas is drawn, pixel for pixel. A picture of
   // another size (a frame that could not be read after a resize) is drawn whole.
-  const part = shownIsCurrent() && cell >= 1 ? visiblePart(L, doc.w, doc.h) : null;
+  const scaled = shownIsCurrent() && cell >= 1, part = scaled ? visiblePart(L, doc.w, doc.h) : null;
   const blit = (picture) => {
-    if (part) ctx.drawImage(picture, part.x, part.y, part.w, part.h, ox + part.x * cell, oy + part.y * cell, part.w * cell, part.h * cell);
-    else ctx.drawImage(picture, ox, oy, w, h);
+    if (!scaled) ctx.drawImage(picture, ox, oy, w, h);
+    else if (part) paintScaled(ctx, picture, ox, oy, cell, part);   // none of it on the canvas: nothing
   };
   // The tiled preview: the sprite again around itself, dimmed, from the same picture, so a
   // stroke near an edge shows in the copies as it is drawn. Each copy only where it is on
@@ -983,7 +983,7 @@ function paint(ctx) {
     ctx.globalAlpha = 0.55;
     for (const [i, j] of tileCopies(cam.tiled)) {
       const cx = ox + i * w, cy = oy + j * h, seen = visiblePart({ ox: cx, oy: cy, cell, cw: L.cw, ch: L.ch }, doc.w, doc.h);
-      if (seen) ctx.drawImage(doc.buf, seen.x, seen.y, seen.w, seen.h, cx + seen.x * cell, cy + seen.y * cell, seen.w * cell, seen.h * cell);
+      if (seen) paintScaled(ctx, doc.buf, cx, cy, cell, seen);
     }
     ctx.globalAlpha = 1;
   }
@@ -999,8 +999,31 @@ function paint(ctx) {
 function paintReference(ctx, L) {
   if (!ref.bitmap || !ref.shown) return;
   ctx.globalAlpha = ref.opacity;
-  ctx.drawImage(ref.bitmap, L.ox + ref.x * L.cell, L.oy + ref.y * L.cell, ref.bitmap.width * ref.scale * L.cell, ref.bitmap.height * ref.scale * L.cell);
+  // Its own scale need not be whole, so the box it fills is rounded to whole device
+  // pixels; the picture inside is placed and scaled exactly.
+  const step = ref.scale * L.cell, ax = L.ox + ref.x * L.cell, ay = L.oy + ref.y * L.cell;
+  const x0 = Math.round(ax), y0 = Math.round(ay);
+  const x1 = Math.round(ax + ref.bitmap.width * step), y1 = Math.round(ay + ref.bitmap.height * step);
+  const pattern = ctx.createPattern(ref.bitmap, "no-repeat");
+  if (pattern && x1 > x0 && y1 > y0) {
+    pattern.setTransform({ a: step, b: 0, c: 0, d: step, e: ax, f: ay });
+    ctx.fillStyle = pattern;
+    ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+  }
   ctx.globalAlpha = 1;
+}
+// A picture the size of the sprite, scaled by a whole `cell` with its corner at the whole
+// device pixel (ax, ay), and only the sprite pixels in `part` painted. Drawn as a pattern
+// filling one rectangle on whole device pixels rather than as a scaled drawImage: the
+// browser may draw a scaled image as two triangles, and where their edges meet on the
+// diagonal it can leave faint gaps that show what is underneath. A rectangle fill has no
+// such seam, and each device pixel takes the nearest sprite pixel (smoothing is off).
+function paintScaled(ctx, picture, ax, ay, cell, part) {
+  const pattern = ctx.createPattern(picture, "no-repeat");
+  if (!pattern) return;
+  pattern.setTransform({ a: cell, b: 0, c: 0, d: cell, e: ax, f: ay });
+  ctx.fillStyle = pattern;
+  ctx.fillRect(ax + part.x * cell, ay + part.y * cell, part.w * cell, part.h * cell);
 }
 // The small preview: the frame on the stage, strokes under way included, at 1x or 2x; a
 // sprite too large for that is shown smaller, so it costs no more than a 512 pixel square.
@@ -4276,16 +4299,236 @@ function brief(input) {
   }
   return parts.join("  ");
 }
-function withCode(node) {          // `like this` becomes a code span, built as nodes
-  const text = node.textContent;
-  if (!text.includes("`")) return;
-  const parts = text.split("`");
-  if (parts.length % 2 === 0) return;
-  node.replaceChildren(...parts.map((part, index) => index % 2 ? el("code", "", part) : document.createTextNode(part)));
+// ---- Claude's replies: a small, safe part of Markdown -----------------------------------
+// Bold, italic, inline code, fenced code blocks, ordered and unordered lists and
+// paragraphs. The text is parsed into plain objects (`readMarkdown`), and those are built
+// into nodes with textContent only (`markdownNodes`): nothing is ever parsed as HTML, no
+// link is made clickable and no image is loaded. Anything not recognised (a heading, a
+// link, a table, a marker left open) stays as the text it was.
+const FENCE = /^ {0,3}```/;
+const BULLET = /^\s*[-*+]\s+(.*)$/;
+const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+// While a reply is still arriving, only the blocks that are finished (up to the last blank
+// line outside a code block) are read as Markdown; the rest shows as plain text until its
+// block is done, so a marker that has half arrived is never drawn and then taken back.
+function finishedPart(text) {
+  let open = false, cut = 0, at = 0;
+  for (const line of text.split("\n")) {
+    const end = at + line.length + 1;
+    if (FENCE.test(line)) open = !open;
+    else if (!open && !line.trim() && end <= text.length) cut = end;
+    at = end;
+  }
+  return cut;
+}
+function readMarkdown(text) {
+  const lines = text.split("\n"), blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    if (FENCE.test(line)) {                      // to the closing fence, or to the end
+      const body = [];
+      for (i += 1; i < lines.length && !FENCE.test(lines[i]); i += 1) body.push(lines[i]);
+      i += 1;
+      blocks.push({ t: "pre", text: body.join("\n") });
+      continue;
+    }
+    const kind = BULLET.test(line) ? "ul" : NUMBERED.test(line) ? "ol" : null;
+    if (kind) {
+      const list = { t: kind, start: kind === "ol" ? Number(NUMBERED.exec(line)[1]) : 1, items: [] };
+      let item = null;
+      for (; i < lines.length && lines[i].trim(); i += 1) {
+        const bullet = BULLET.exec(lines[i]), numbered = NUMBERED.exec(lines[i]);
+        const next = kind === "ul" ? bullet : numbered;
+        if (next) { item = [kind === "ul" ? next[1] : next[2]]; list.items.push(item); continue; }
+        if (bullet || numbered || FENCE.test(lines[i])) break;     // a list of the other kind
+        item.push(lines[i].trim());                                // the item goes on
+      }
+      list.items = list.items.map((parts) => readInline(parts.join("\n")));
+      blocks.push(list);
+      continue;
+    }
+    const para = [];
+    for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !BULLET.test(lines[i]) && !NUMBERED.test(lines[i]); i += 1) para.push(lines[i]);
+    blocks.push({ t: "p", c: readInline(para.join("\n")) });
+  }
+  return blocks;
+}
+// Code first (nothing inside it is read), then bold, then italic. A marker counts only
+// when it closes with something other than space just inside it; `_` only at word edges,
+// so snake_case names stay as they are.
+//
+// The rules are those of one regular expression, scanned left to right:
+//   (`+)([^`\n](?:[\s\S]*?[^`])?)\1 | \*\*(?=\S)([\s\S]*?\S)\*\* | __(?=\S)([\s\S]*?\S)__(?!\w)
+//   | \*(?=[^\s*])([\s\S]*?[^\s*])\* | (?<!\w)_(?=[^\s_])([\s\S]*?[^\s_])_(?!\w)
+// but read in one pass rather than by that expression, which looks for a closer from every
+// opener again and so took seconds on a reply of markers that never close. Here, for each
+// kind of marker, the nearest closer at or after every position is worked out once, from
+// the end backwards; an opener then finds its closer in one lookup. A closer depends only
+// on the characters around it, never on its opener, so the nearest one is the one the
+// expression's shortest match would reach.
+const WORD = /[A-Za-z0-9_]/, SPACE = /\s/;
+function nearestCloser(n, is) {        // next[i]: the first j >= i where is(j), else -1
+  const next = new Int32Array(n + 2).fill(-1);
+  for (let j = n - 1; j >= 0; j--) next[j] = is(j) ? j : next[j + 1];
+  return next;
+}
+function readInline(text, depth = 0) {
+  const n = text.length, out = [];
+  if (!/[`*_]/.test(text)) return n ? [text] : [];
+  const at = (i) => (i >= 0 && i < n ? text[i] : "");
+  const space = new Uint8Array(n);
+  for (let i = 0; i < n; i++) space[i] = SPACE.test(text[i]) ? 1 : 0;
+  const shown = (i) => i >= 0 && i < n && !space[i];                 // \S
+  const word = (i) => i >= 0 && i < n && WORD.test(text[i]);         // \w
+  const bold = nearestCloser(n, (j) => text[j] === "*" && at(j + 1) === "*" && shown(j - 1));
+  const under2 = nearestCloser(n, (j) => text[j] === "_" && at(j + 1) === "_" && shown(j - 1) && !word(j + 2));
+  const star = nearestCloser(n, (j) => text[j] === "*" && shown(j - 1) && text[j - 1] !== "*");
+  const under = nearestCloser(n, (j) => text[j] === "_" && shown(j - 1) && text[j - 1] !== "_" && !word(j + 1));
+  // Inline code: an opener of k backticks closes at a later run of at least k, and the
+  // content may not start with a newline. The expression prefers content of two or more
+  // characters, so a run straight after one character closes it only when no later run
+  // does. Worked out from the right: best[k] is the nearest run start to the right with
+  // at least k backticks, and nearest[] keeps that for every opener before it is moved on.
+  const runEnd = new Int32Array(n), nearest = new Int32Array(n).fill(-1);
+  const codeClose = new Int32Array(n).fill(-1), best = [];
+  for (let i = n - 1; i >= 0; i--) {
+    if (text[i] !== "`") continue;
+    let s = i;
+    while (s > 0 && text[s - 1] === "`") s--;
+    const length = i - s + 1, open = i + 1;
+    for (let k = 1; k <= length; k++) {
+      const p = i - k + 1, first = best[k] === undefined ? -1 : best[k];
+      runEnd[p] = open;
+      nearest[p] = first;
+      let close = first;
+      if (first === open + 1) {          // one character of content: only if nothing later
+        const later = nearest[runEnd[first] - k];
+        if (later >= 0) close = later;
+      }
+      codeClose[p] = close;
+    }
+    for (let k = 1; k <= length; k++) best[k] = s;
+    i = s;
+  }
+  let from = 0, i = 0;
+  const take = (end, part) => {
+    if (i > from) out.push(text.slice(from, i));
+    out.push(part);
+    from = i = end;
+  };
+  while (i < n) {
+    const c = text[i];
+    if (c === "`") {
+      const open = runEnd[i], k = open - i, close = codeClose[i];
+      if (open < n && text[open] !== "\n" && close >= 0) {
+        const inner = text.slice(open, close);
+        take(close + k, { t: "code", text: inner.length > 2 && inner.startsWith(" ") && inner.endsWith(" ") ? inner.slice(1, -1) : inner });
+        continue;
+      }
+    } else if (c === "*" || c === "_") {
+      let end = -1, inner = null, kind = null;
+      if (at(i + 1) === c && shown(i + 2)) {
+        const j = (c === "*" ? bold : under2)[i + 3];
+        if (j >= 0) { end = j + 2; inner = text.slice(i + 2, j); kind = "strong"; }
+      }
+      if (end < 0 && at(i + 1) !== c && shown(i + 1) && (c === "*" || !word(i - 1))) {
+        const j = (c === "*" ? star : under)[i + 2];
+        if (j >= 0) { end = j + 1; inner = text.slice(i + 1, j); kind = "em"; }
+      }
+      if (end >= 0) {
+        take(end, depth > 3 ? text.slice(i, end) : { t: kind, c: readInline(inner, depth + 1) });
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (from < n) out.push(text.slice(from));
+  return out;
+}
+function inlineNodes(parts) {
+  return parts.map((part) => {
+    if (typeof part === "string") return document.createTextNode(part);
+    if (part.t === "code") return el("code", "", part.text);
+    const node = el(part.t);
+    node.append(...inlineNodes(part.c));
+    return node;
+  });
+}
+function markdownNodes(blocks) {
+  return blocks.map((block) => {
+    if (block.t === "pre") { const pre = el("pre"); pre.append(el("code", "", block.text)); return pre; }
+    if (block.t === "p") { const p = el("p"); p.append(...inlineNodes(block.c)); return p; }
+    const list = el(block.t);
+    if (block.t === "ol" && block.start !== 1) list.start = block.start;
+    for (const item of block.items) { const li = el("li"); li.append(...inlineNodes(item)); list.append(li); }
+    return list;
+  });
+}
+// A reply's node, drawn from its text so far. `node.raw` holds the text as it came; `live`
+// while it is still arriving.
+//
+// A finished block never changes (it ends at a blank line outside a code block, where
+// reading starts afresh), so while a reply arrives only what is new is read: the lines
+// that completed since the last piece, once each, and the blocks they finished, once
+// each. The rest is the tail, shown as it came, and each piece is appended to it. So a
+// piece costs about its own length plus the blocks it finished, not the whole reply.
+// When the reply is whole it is read once more from the start, which is how it is drawn
+// on a reload too.
+const replyReads = new WeakMap();     // node -> how far its text has been read
+// Every reply drawn whole. A turn can end without `done` (stopped, refused, an error, the
+// connection lost part way, or a turn that ended while the page was reconnecting), and
+// a reply left as it was streamed keeps its last lines unformatted; so this runs on
+// `done` and again whenever the page stops being busy. A reply already whole is skipped.
+function finishReplies() {
+  for (const node of $("log").querySelectorAll(".msg.reply")) showReply(node, false);
+}
+function showReply(node, live) {
+  const text = node.raw;
+  let read = replyReads.get(node);
+  if (!live) {
+    if (read && read.whole === text.length) return;          // already drawn whole
+    node.replaceChildren(...markdownNodes(readMarkdown(text)));
+    replyReads.set(node, { whole: text.length });
+    return;
+  }
+  if (!read || read.whole !== undefined || read.shown > text.length) {
+    read = { at: 0, open: false, cut: 0, shown: 0, tail: null };
+    node.replaceChildren();
+    replyReads.set(node, read);
+  }
+  let cut = read.cut;
+  for (let end = text.indexOf("\n", read.at); end >= 0; end = text.indexOf("\n", read.at)) {
+    const line = text.slice(read.at, end);             // a whole line, as finishedPart reads it
+    if (FENCE.test(line)) read.open = !read.open;
+    else if (!read.open && !line.trim()) cut = end + 1;
+    read.at = end + 1;
+  }
+  if (cut > read.cut) {
+    if (read.tail) read.tail.remove();
+    node.append(...markdownNodes(readMarkdown(text.slice(read.cut, cut))));
+    read.cut = cut;
+    read.tail = null;
+    read.shown = cut;
+  }
+  if (text.length > read.shown) {
+    if (!read.tail) { read.tail = el("div", "arriving"); node.append(read.tail); }
+    read.tail.append(text.slice(read.shown));
+    read.shown = text.length;
+  }
 }
 function render(event, live) {
   const log = $("log");
   const stick = nearBottom(log);
+  if (live && app.busy) {
+    if (event.type === "arriving") noteWorking(event.what, event.what === "tool" ? event.name || null : null, event.size);
+    else if (event.type === "thinking" || event.type === "text") {
+      const before = working.what === event.type ? working.size : 0;
+      noteWorking(event.type, null, before + String(event.text || "").length);
+    } else if (event.type === "tool_call") noteWorking("running", event.name || null);
+    else if (event.type === "tool_result") noteWorking("waiting", null);
+  }
   switch (event.type) {
     case "user": {
       const bubble = add(el("div", "msg user", event.text), "user");
@@ -4307,7 +4550,12 @@ function render(event, live) {
       }
       break;
     }
-    case "text": { const node = tail("text") || add(el("div", "msg"), "text"); node.textContent += event.text; if (!live) withCode(node); break; }
+    case "text": {
+      const node = tail("text") || add(el("div", "msg reply"), "text");
+      node.raw = (node.raw || "") + event.text;
+      showReply(node, live);
+      break;
+    }
     case "thinking": {
       let node = tail("thinking");
       if (!node) {
@@ -4350,7 +4598,7 @@ function render(event, live) {
     case "error": add(el("div", "msg error", event.text), "error"); break;
     case "usage": showSpend(event); break;
     case "review_cost": add(el("div", "msg note", "Review pass " + event.number + " cost about $" + Number(event.cost || 0).toFixed(2) + (event.rough ? " or more" : "") + " (an estimate)."), "note"); break;
-    case "done": for (const node of log.querySelectorAll(".msg:not(.user):not(.note):not(.error)")) withCode(node); break;
+    case "done": finishReplies(); break;
   }
   if (stick) log.scrollTop = log.scrollHeight;
 }
@@ -4409,8 +4657,44 @@ function setBusy(busy) {
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
   $("stage").classList.toggle("busy", busy);
+  clearInterval(working.timer);
+  working.timer = 0;
+  if (busy) {
+    Object.assign(working, { since: Date.now(), what: "", name: null, size: 0 });
+    working.timer = setInterval(showWorking, 1000);
+  } else finishReplies();
+  showWorking();
   for (const id of ["undo", "redo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo)) || (id === "redo" && !(app.state && app.state.can_redo));
   showFrameButtons();
+}
+// ---- the working line -------------------------------------------------------------------
+// A long request can stream for minutes before a tool runs, so beside Stop the page says
+// how long the turn has run, counted here each second, and what is arriving, from the
+// events the turn already sends. Nothing is asked of the server for it.
+const working = { since: 0, timer: 0, what: "", name: null, size: 0 };
+function noteWorking(what, name, size) {
+  if (what !== working.what || name !== working.name) Object.assign(working, { what, name, size: 0 });
+  if (size != null) working.size = size;
+  showWorking();
+}
+function workingWords() {
+  const n = working.size, size = n >= 1000 ? (n / 1000).toFixed(1) + "k characters" : n + " characters";
+  const tool = working.name || "a tool";
+  switch (working.what) {
+    case "thinking": return n ? "thinking, " + size + " so far" : "thinking";
+    case "text": return "writing a reply";
+    case "tool": return "writing a call to " + tool + (n ? ", " + size + " so far" : "");
+    case "running": return "running " + tool;
+    case "waiting": return "waiting for Claude";
+    default: return "";
+  }
+}
+function showWorking() {
+  const line = $("working");
+  if (!app.busy) { line.textContent = ""; return; }
+  const seconds = Math.max(0, Math.floor((Date.now() - working.since) / 1000));
+  const words = workingWords();
+  line.textContent = "Working " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") + (words ? ", " + words : "");
 }
 // ---- following Claude while it draws ----------------------------------------------------
 // Every tool call that writes sends a `files` event. Answering each with a full reload
@@ -4444,7 +4728,7 @@ async function catchUp() {
       // A file the list has not seen yet is one this turn made: list it so it can be opened.
       if (!app.files.some((entry) => entry.name === next.file)) await loadFiles();
       const full = following.owed.has(next.file);
-      await open(next.file, true, { pixels: full ? null : next.pixels });
+      await openFile(next.file, true, { pixels: full ? null : next.pixels });
       if (full && doc.file === next.file) following.owed.delete(next.file);
       // The frame pictures under the stage are renders too, and count as part of this
       // refresh: the next one does not start until they are in.
@@ -4500,7 +4784,7 @@ async function send(text) {
   await refresh();
   await loadFiles();
   // In full, whatever the turn did: anything skipped while it ran is caught up here.
-  if (last) await open(last, true);
+  if (last) await openFile(last, true);
   $("input").focus();
 }
 
@@ -4588,6 +4872,7 @@ const KEY_WORDS = {
   needs_workspace: ["This key is not scoped to a workspace", "bad"],
   no_network: ["Key not checked: Anthropic could not be reached", ""],
   unknown: ["Key not checked: no clear answer from Anthropic", ""],
+  no_credit: ["Key accepted, but its account has no credit", "bad"],
   malformed: ["The key in ANTHROPIC_API_KEY is not a usable key", "bad"],
 };
 const keyPoll = { timer: 0 };
@@ -4698,13 +4983,13 @@ async function stepBack(kind) {
   const count = moved.restored.length + moved.removed.length;
   toast(kind === "undo" ? (count ? "Undone" : "Nothing to undo") : (count ? "Redone" : "Nothing to redo"));
   const files = await loadFiles();
-  if (doc.file && !files.some((file) => file.name === doc.file)) close(kind === "undo" ? "That sprite was made by the change you undid." : "That sprite was taken away by the change you redid.");
-  else if (doc.file) await open(doc.file, true);
+  if (doc.file && !files.some((file) => file.name === doc.file)) closeFile(kind === "undo" ? "That sprite was made by the change you undid." : "That sprite was taken away by the change you redid.");
+  else if (doc.file) await openFile(doc.file, true);
   else if (kind === "redo" && moved.restored.length) {
     // A redo can bring back the sprite an undo took off the stage.
     const root = app.state ? app.state.workspace.replace(/\\/g, "/").replace(/\/$/, "") + "/" : "";
     const back = files.find((file) => moved.restored.some((path) => path.replace(/\\/g, "/") === root + file.name));
-    if (back) await open(back.name);
+    if (back) await openFile(back.name);
   }
   await refresh();
 }
@@ -5232,7 +5517,7 @@ $("deltag").onclick = () => {
 
 // ---- transforms ------------------------------------------------------------------------
 // The whole sprite, every frame and layer, one tool call each. Most change the canvas
-// size; open() sees that, drops the selection and fits the view again. A flip or a turn
+// size; openFile() sees that, drops the selection and fits the view again. A flip or a turn
 // of the same size moves the art out from under the selection all the same, so it goes.
 async function transformSprite(change, done, file) {
   const target = { file: file || doc.file };
@@ -5396,7 +5681,7 @@ $("newdlg").onclose = async () => {
   if ($("newdlg").returnValue !== "ok") return;
   const name = $("newname").value.trim();
   const made = await manual("/api/sprite/new", { name, width: Number($("neww").value), height: Number($("newh").value) }, "Sprite created");
-  if (made) { await loadFiles(); await open(made.file || name); }
+  if (made) { await loadFiles(); await openFile(made.file || name); }
 };
 $("addframe").onclick = async () => {
   if (!doc.file) return;
@@ -5607,13 +5892,13 @@ function closePage(text) { document.body.replaceChildren(el("p", "empty", text))
   const again = last && files.find((file) => file.name === last.file);
   if (again) kept.said = JSON.stringify({ file: last.file, frame: last.frame });
   const first = again || files.find((file) => file.width);
-  if (first) await open(first.name, false, again ? { frame: last.frame } : {});
+  if (first) await openFile(first.name, false, again ? { frame: last.frame } : {});
   if (state.busy) {      // a turn survived a reload: follow it until it ends
     setBusy(true);
     const timer = setInterval(async () => {
       const now = await refresh();
       await replay();
-      if (now && !now.busy) { clearInterval(timer); setBusy(false); await loadFiles(); if (doc.file) await open(doc.file, true); }
+      if (now && !now.busy) { clearInterval(timer); setBusy(false); await loadFiles(); if (doc.file) await openFile(doc.file, true); }
     }, 1500);
   }
 })();

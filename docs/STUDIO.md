@@ -137,7 +137,18 @@ That matters for a workspace you were sent or cloned: delete the link and start 
 - **Conversation**, on the right: what you asked, what Claude said, and every tool call
   as it runs. A call opens to show its arguments and its result. A refused call is
   marked red and shows the refusal, which is also what Claude reads to correct itself.
-  A picture in the conversation is one Claude rendered to look at.
+  A picture in the conversation is one Claude rendered to look at. Claude's replies show
+  a small, safe part of Markdown: **bold**, *italic*, `inline code`, fenced code blocks,
+  numbered and bulleted lists, and paragraphs. Anything else stays as the characters it
+  was written in: headings, links, images, tables and HTML are shown as plain text, a
+  link is not clickable and no picture is loaded from an address in a reply. A marker
+  that is never closed stays as written. While a reply is still arriving, only the
+  blocks that are finished (up to the last blank line outside a code block) are shown as
+  Markdown, and the rest shows as plain text until its block is done, so nothing is drawn
+  and then taken back. Whichever way a turn ends (finished, stopped, an error, a cut
+  connection), every reply is then drawn whole. A reply is read in time proportional to its length, and as it
+  arrives only what is new is read and drawn, so a very long reply does not slow the page
+  down piece by piece.
 - **Inspect**, beside the conversation: the sprite's size and frames; its layers, which
   you can add, hide, reorder, rename, duplicate, clear and delete (choose one to draw on
   it); its [palette](#the-palette); its [animation tags](#frames-and-tags); replacing one
@@ -673,6 +684,23 @@ is no API key (add one in the key box, or, where this computer has no keychain t
 can use, set `ANTHROPIC_API_KEY` and start it again). The message box stays open, so
 what you type before the key is saved is still there afterwards.
 
+### When a request fails
+
+The page says what went wrong in a sentence of its own. Nothing the API wrote is shown
+(its text is free and could quote anything that was sent), and the studio's log keeps only
+the error's status, type and code.
+
+| What happened | What the window says |
+| --- | --- |
+| The key was not accepted (401) | Replace the key: Forget key, then add the right one. |
+| The key may not do that (403) | Check the key's workspace and role in the Claude Console. |
+| The account has no credit left (402, or the reported "credit balance" 400) | Add credit in the Console under Plans and Billing, then send again. |
+| The key reached the spending limit set in the Console | Raise the limit there, or wait for its next period. |
+| The account reached its API tier's monthly cap | Raise the tier or the cap, or wait for the next month; sending again will not help. |
+| Rate limited (429) | Wait a minute and send again. |
+| Any other refused request (400) | "Claude refused the request as invalid", with the status, type and code. |
+| Anthropic could not be reached | Check the network connection and try again. |
+
 ### Getting better drawings from Claude
 
 - **Attach a reference.** Use **Attach image**, or paste or drop a picture on the message
@@ -696,6 +724,10 @@ what you type before the key is saved is still there afterwards.
   the review and keeps the turn. Each pass is a further round, which can be several
   requests, so it costs more and usually draws better. If what is left under the spending
   limit is less than the last pass cost, the next pass is skipped and a notice says so.
+- **Where Claude is guided.** The studio tells Claude to leave no helper files in the
+  workspace (it cannot delete one), and to look at an animation by rendering each frame
+  with `render_preview` and measuring the loop with `validate_loop`, not by exporting a
+  sheet and importing it back.
 - **House style.** **Style** opens notes that Claude is given at the start of every
   conversation in the workspace: palette, outline, light, mood. Four presets are there
   to start from. The notes are kept in `studio-style.txt` beside your sprites, so they
@@ -705,6 +737,14 @@ what you type before the key is saved is still there afterwards.
 
 **Stop** ends a turn at the next safe point: a tool that has started is allowed to
 finish, and anything Claude asked for after it is not run.
+
+While a turn runs, a line beside Stop says how long it has run and what is arriving:
+**Working 1:05, thinking** (with how many characters so far), **writing a reply**,
+**writing a call to** a named tool (with the size of the call so far, which is how a large
+pixel map shows it is on its way), **running** a tool, or **waiting for Claude**. The time
+is counted by the page each second and the line goes when the turn ends, however it ends.
+It is a sign of life, not a measurement: it is not kept in the conversation, and opening a
+conversation again does not show it.
 
 **Undo** puts back every file the last change touched and takes away the files it
 created, and **Redo** reverses that. Nothing is deleted: a file that is taken away is
@@ -857,6 +897,9 @@ What happens next depends on the answer:
 - When the check cannot be made, because you are offline or Anthropic did not give a
   clear answer, the key **is stored**, and the window says it could not be checked. If
   your first message then fails, replace the key.
+- A key that works but whose account has **no credit left** is **stored**, and the window
+  says so ("Key accepted, but its account has no credit"): replacing the key would not
+  help, adding credit in the Claude Console does.
 - If this machine has no usable keychain, the window says so before anything is sent
   anywhere.
 
@@ -969,6 +1012,22 @@ What the studio keeps in the workspace, under `.studio`:
   therefore keeps copies of earlier pictures and of whole transcripts: if you share or
   publish the workspace folder, share it without `.studio` unless you mean to include
   them. Delete `.studio/undo` (with the studio closed) to forget the history.
+
+The studio's own folder is closed to every tool. Once the studio is running, the model's
+tool calls and every route the page uses (edits, previews, pixels, exports) refuse any
+path inside `.studio`, whatever its spelling (other capitals, trailing dots or spaces) and
+whether it is named directly or through a link elsewhere in the workspace that leads into
+it. The file list and the check for a file in the way skip it as well. That keeps Claude, and anything it reads, from reading or rewriting your conversations
+and undo history. The refusal says the folder is kept by the studio and to use a path
+elsewhere. The MCP server on its own has no such folder and is not affected.
+
+JSON that the studio reads but did not write in this run (a request from the page, the
+undo index, the conversation files and their index, `.studio/opened.json`) may nest at
+most 64 levels deep. That is decided by counting, before it is parsed, so it is the same on
+every platform and Python version. A request that nests deeper is answered with a fixed
+sentence naming the limit; a conversation file or `opened.json` that does is ignored, and
+an undo index that does is refused as not one to trust, like any other it cannot read.
+Real files nest about eight levels.
 
 These files are read as untrusted input, because a workspace can come from someone else:
 an index that is too large, names a path outside the workspace, or points at a copy that

@@ -377,6 +377,20 @@ accepts it and the second silently replaces the first. One test paints the stage
 every zoom step and device pixel ratio of 1, 1.25, 1.5 and 2, with each view aid on,
 for a selection, a lasso, a float and a float mid-drag, on a stage of a real size.
 
+The conversation tests (`_CHAT`) replace the stub elements with a small recording DOM:
+`document.createElement` and `createTextNode` return real nodes with children, and every
+tag made, every property given to a node and every `setAttribute` call is recorded. A test
+can then say what a reply may be built from (a fixed list of tags, no attribute, no `href`
+or `src`, no `innerHTML`) and compare the text and structure of a reply with the source
+it was made from, whole or one character at a time. The working-line tests (`_WORKING`)
+fix `Date.now`, make the page's one-second timer countable (`ticking()`), and feed `send`
+a scripted stream that can be held open, cut off, or refused, so a turn can be ended in
+each way. The paint sweep adds a recording context that keeps each pattern fill with its
+transform and rectangle, so the sprite, tiled copies and reference can be checked to lie
+on whole device pixels at every zoom and ratio, partly off the stage and panned by a
+fraction. A scan of the page's top-level names refuses any that a browser also gives its
+window (`open` and `close` once hid the browser's own).
+
 The tests are in the pure tier but need `node` on the PATH, and skip
 without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
 the same tests against it, which is how to show a test fails when the behaviour it guards
