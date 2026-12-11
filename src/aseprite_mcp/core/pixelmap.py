@@ -63,6 +63,39 @@ def _check_legend(legend: dict) -> dict[str, str | None]:
     return resolved
 
 
+# How many bad rows a refusal names one by one; past that it says how many more.
+_ROWS_NAMED = 12
+
+
+def _expected_width(lines: list[str]) -> tuple[int, str]:
+    """The width a ragged map was meant to have, and how it was chosen, in words.
+
+    The length most rows share. Not the sprite's width, because a map may be narrower than
+    the sprite or hang off its edge on purpose; and not simply rows[0]'s, because when the
+    first row is the one miscounted that would name every other row as wrong. An empty
+    row never sets the width (a map has no width of 0); when two or more widths are
+    shared by equally many rows, the first row in the map with one of them decides.
+    Returns (0, "") when every row is empty."""
+    counts: dict[int, int] = {}
+    for line in lines:
+        if line:
+            counts[len(line)] = counts.get(len(line), 0) + 1
+    if not counts:
+        return 0, ""
+    if len(counts) == 1:
+        return next(iter(counts)), "the width of every row that is not empty"
+    top = max(counts.values())
+    tied = [length for length, count in counts.items() if count == top]   # in row order
+    width = tied[0]
+    if len(tied) > 1:
+        first = next(index for index, line in enumerate(lines) if len(line) == width)
+        return width, (f"the width of rows[{first}]: {len(tied)} widths are each shared by "
+                       f"{top} row{'s' if top > 1 else ''}, and it is the first row with one")
+    if top * 2 > len(lines):
+        return width, "the width most rows have"
+    return width, f"the width more rows have than any other ({top} of {len(lines)})"
+
+
 def read_rows(rows) -> tuple[list[str], int, int]:
     """A character grid checked for being a grid, as `(lines, width, height)`.
 
@@ -85,18 +118,35 @@ def read_rows(rows) -> tuple[list[str], int, int]:
             )
         lines.append(row)
 
-    width = len(lines[0])
+    width, chosen = _expected_width(lines)
     if width == 0:
-        raise ValidationFailed("rows[0] is empty, so the map has no width.")
-    for index, row in enumerate(lines):
-        if len(row) != width:
-            # Named precisely because this is the mistake a hand-written grid actually
-            # makes, and a ragged map that was silently padded would shift every pixel
-            # after the short row.
-            raise ValidationFailed(
-                f"rows[{index}] is {len(row)} characters and rows[0] is {width}. Every "
-                "row of a map has to be the same length, or the grid is not a grid."
-            )
+        raise ValidationFailed(
+            f"Every row of the map is empty ({len(lines)} row{'s' if len(lines) > 1 else ''}), "
+            "so it has no width. Send one character per pixel.")
+    off = [(index, len(row)) for index, row in enumerate(lines) if len(row) != width]
+    if off:
+        # Refused, never padded or cut: a ragged map that was silently fixed would shift
+        # every pixel after the bad row. Every bad row is named with its length and which
+        # way it is wrong, so the caller can fix those rows rather than recount the map.
+        # Empty rows lead: a row with no pixels is a different mistake from a miscount
+        # (a stray line break, a row left out), and it is the one to see first.
+        empty = [index for index, length in off if not length]
+        wrong = [(index, length) for index, length in off if length]
+        said = []
+        if empty:
+            shown = ", ".join(f"rows[{i}]" for i in empty[:_ROWS_NAMED])
+            extra = f" and {len(empty) - _ROWS_NAMED} more" if len(empty) > _ROWS_NAMED else ""
+            said.append(f"{len(empty)} of {len(lines)} rows {'is' if len(empty) == 1 else 'are'} "
+                        f"empty: {shown}{extra}.")
+        said.append(f"Every row of a map must be {width} characters, {chosen}.")
+        if wrong:
+            named = "; ".join(
+                f"rows[{index}] is {length} ({'long' if length > width else 'short'} by "
+                f"{abs(length - width)})" for index, length in wrong[:_ROWS_NAMED])
+            more = f"; and {len(wrong) - _ROWS_NAMED} more rows" if len(wrong) > _ROWS_NAMED else ""
+            said.append(f"{len(wrong)} of {len(lines)} rows {'is' if len(wrong) == 1 else 'are'} "
+                        f"not: {named}{more}.")
+        raise ValidationFailed(" ".join(said) + " Fix those rows and send the map again.")
 
     height = len(lines)
     if width > MAX_CANVAS_DIMENSION or height > MAX_CANVAS_DIMENSION:

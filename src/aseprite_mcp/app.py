@@ -25,11 +25,17 @@ from mcp.types import ToolAnnotations
 from . import __version__
 from .core.errors import AsepriteMCPError, UnknownArgumentError
 
-INSTRUCTIONS = """\
+# The server's instructions, in parts, so the studio can reuse them with one bullet
+# swapped (`studio.agent` puts its own in place of ART_ROUTE). INSTRUCTIONS joins them
+# in order and is what an MCP client is sent, byte for byte as before the split.
+INTRO = """\
 This server drives Aseprite (a pixel-art / sprite editor) headlessly to create and
 edit sprite files (.aseprite/.ase), draw pixel art, build animations, manage
 palettes, and export to PNG/GIF/sprite sheets.
 
+"""
+
+WORKFLOW_NOTES = """\
 Workflow notes:
   * Filenames are relative to the server's workspace directory. Absolute paths and
     paths that escape the workspace (via "..") are rejected by default; the operator
@@ -48,13 +54,23 @@ Workflow notes:
     `import_spritesheet` (a strip or grid of frames). `export_motion_trail` shows a
     whole motion in one image, which is how to judge its arcs and spacing.
 
+"""
+
+ART_HEADING = """\
 Making art that holds up, learned from this server's own output:
+"""
+
+# The one bullet that recommends a converter, which only an MCP client may have.
+ART_ROUTE = """\
   * Pick the route by subject. Detailed subjects (a full character, a scene) are where
     hand-placed output has been weakest; when a source image exists, convert it with a
     pixel-art converter such as PixelPrep, bring it in with `import_image` and limit
     it with `quantize_palette`; a sprite on transparency then cleans up with
     `remove_stray_pixels` and `normalize_edge_runs`. Icons, props and small sprites
     draw well by hand, as below.
+"""
+
+ART_NOTES = """\
   * Plan colour first: one ramp per material from `generate_ramp` (set `chroma`, or
     its greys go neutral), and an outline colour darker than every ramp.
   * Block in the silhouette with shapes (`draw_ellipse_in_box`, `draw_rectangle`),
@@ -73,6 +89,8 @@ Making art that holds up, learned from this server's own output:
     finished sprite, and only the preview can say that. `export_game_asset_bundle`
     refuses art with a measured defect.
 """
+
+INSTRUCTIONS = INTRO + WORKFLOW_NOTES + ART_HEADING + ART_ROUTE + ART_NOTES
 
 # ---------------------------------------------------------------------------
 # Wire form of the input schemas
@@ -219,6 +237,9 @@ READ_ONLY_TOOLS = frozenset({
     "get_selection",
     "get_sprite_info",
     "get_tilemap",
+    # Reads the tiles back as text and makes the PNG in Python: no file is written, and
+    # the sprite it opened is never saved.
+    "get_tileset",
     "gui_available",
     "health_check",
     # Counts which palette indices the art draws with and never saves, which is what

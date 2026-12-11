@@ -6,11 +6,14 @@ same workspace rules as everything else.
 
 from __future__ import annotations
 
+import contextlib
 import math
+import os
+import re
 
 from ..app import mcp
-from ..core import asefile, gifmeta
-from ..core.errors import ExportError, ValidationFailed
+from ..core import asefile, config, exportplan, gifmeta
+from ..core.errors import ExportError, ValidationFailed, WorkspaceError
 from ..core.limits import (
     MAX_CANVAS_DIMENSION,
     MAX_CANVAS_PIXELS,
@@ -24,13 +27,221 @@ from ..core.models import FRAME_GUARD_LUA, FrameRef
 from ..core.paths import (
     discard_selection_sidecar,
     ensure_output_path,
-    ensure_output_pattern,
 )
-from ..core.runner import run_cli, run_lua
+from ..core.runner import CliName, run_cli, run_lua
 from .common import lua_path, resolve_path
 from .image import check_image_dimensions
 
 _SHEET_TYPES = {"horizontal", "vertical", "rows", "columns", "packed"}
+
+_READ_LUA = """
+local spr = open_sprite(ARG.src)
+local layers = {}
+local function walk(list, parent)
+  for _, layer in ipairs(list) do
+    layers[#layers + 1] = { name = layer.name, parent = parent, visible = layer.isVisible }
+    if layer.isGroup then walk(layer.layers, #layers) end
+  end
+end
+walk(spr.layers, 0)
+local tags, durations = {}, {}
+for _, tag in ipairs(spr.tags) do
+  tags[#tags + 1] = { name = tag.name, from = tag.fromFrame.frameNumber, to = tag.toFrame.frameNumber }
+end
+for _, frame in ipairs(spr.frames) do durations[#durations + 1] = math.floor(frame.duration * 1000 + 0.5) end
+RESULT = { layers = layers, tags = tags, durations = durations }
+"""
+
+# Draws exactly the listed files and nothing else. Layers are walked in the order the
+# reader walked them, so an index means the same layer to both. For a layer, it and the
+# groups it is in are shown and every other layer hidden; what is inside a group keeps its
+# own visibility unless every layer is to be drawn (include_hidden). The sprite is scaled
+# in memory, as --scale does, and never saved. Each path passed `lua_path` (no brace) and
+# the sandbox before this ran; the script builds no filename of its own.
+_WRITE_LUA = """
+local spr = open_sprite(ARG.src)
+local list, parent = {}, {}
+local function walk(layers, p)
+  for _, layer in ipairs(layers) do
+    list[#list + 1] = layer
+    parent[#list] = p
+    if layer.isGroup then walk(layer.layers, #list) end
+  end
+end
+walk(spr.layers, 0)
+local original = {}
+for i, layer in ipairs(list) do original[i] = layer.isVisible end
+if ARG.scale > 1 then spr:resize(spr.width * ARG.scale, spr.height * ARG.scale) end
+local function within(i, root)
+  while i ~= 0 do
+    if i == root then return true end
+    i = parent[i]
+  end
+  return false
+end
+local function show(root)
+  for i, layer in ipairs(list) do
+    local on
+    if root == 0 then on = original[i] or ARG.all
+    elseif i == root or within(root, i) then on = true
+    elseif within(i, root) then on = original[i] or ARG.all
+    else on = false end
+    layer.isVisible = on
+  end
+end
+local current = -1
+for _, item in ipairs(ARG.items) do
+  if item.layer ~= current then show(item.layer); current = item.layer end
+  local image = Image(spr.spec)
+  image:drawSprite(spr, item.frame)
+  image:saveAs{ filename = item.path, palette = spr.palettes[1] }
+end
+RESULT = { written = #ARG.items }
+"""
+
+
+def _lua_list(found) -> list:
+    """A Lua list as JSON: an empty one arrives as an object."""
+    return found if isinstance(found, list) else []
+
+
+def _read_sprite(src) -> exportplan.Sprite:
+    found = run_lua(_READ_LUA, {"src": lua_path(src)})
+    return exportplan.Sprite(
+        layers=[exportplan.Layer(str(r["name"]), int(r["parent"]) - 1, bool(r["visible"]))
+                for r in _lua_list(found.get("layers"))],
+        tags=[(str(r["name"]), int(r["from"]), int(r["to"])) for r in _lua_list(found.get("tags"))],
+        durations=[int(d) for d in _lua_list(found.get("durations"))] or [100],
+    )
+
+
+def _listing(folder) -> set[str]:
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return set()
+
+
+def _export_pattern(filename: str, output_pattern: str, scale: int, overwrite: bool, *,
+                    split_layers: bool = False, split_tags: bool = False,
+                    include_hidden: bool = False) -> dict:
+    """The one way a pattern export runs: expand in Python, check every literal path,
+    write exactly those from one script, then confirm nothing else appeared.
+
+    1. Read the sprite's layers, tags and frame durations (one launch).
+    2. `exportplan.plan` lists every file by the documented rule.
+    3. Each path goes through `config.resolve` (the workspace, links resolved for real,
+       the reserved folder, Windows' names); two items on one path are refused naming
+       both; an existing file is refused unless `overwrite`.
+    4. One script draws each item to its literal path.
+    5. The folders written into are listed before and after: a file that appeared and is
+       not on the list, or a listed file that is missing, is an error naming them.
+    """
+    src = resolve_path(filename)
+    scaled = _require_scale(scale, src)
+    exportplan.words(str(output_pattern).replace("\\", "/"))   # refused before any launch
+    sprite = _read_sprite(src)
+    items = exportplan.plan(output_pattern, sprite, source_name=src.name,
+                            split_layers=split_layers, split_tags=split_tags,
+                            include_hidden=include_hidden)
+    if not items:
+        raise ExportError("That export has nothing to write: no layer or frame matched.")
+
+    targets: list = []
+    seen: dict[str, exportplan.Item] = {}
+    existing: list[str] = []
+    for item in items:
+        try:
+            path = config.resolve(item.path)
+        except WorkspaceError as exc:
+            raise WorkspaceError(f"For {item.said}, the pattern makes {item.path!r}, which is "
+                                 f"refused: {exc} Nothing was exported.") from None
+        key = os.path.normcase(str(path))
+        if os.name == "nt":
+            key = key.rstrip(". ")
+        if key in seen:
+            raise ExportError(
+                f"{seen[key].said} and {item.said} would both be written to {item.path!r}, "
+                "one replacing the other. Nothing was exported. Rename one of them, or add "
+                "a placeholder that tells them apart.")
+        seen[key] = item
+        if path.exists() and not overwrite:
+            existing.append(path.name)
+        targets.append(path)
+    if existing:
+        more = "" if len(existing) <= 5 else f" (and {len(existing) - 5} more)"
+        raise ExportError(
+            f"The export would overwrite existing files: {', '.join(existing[:5])}{more}. "
+            "Pass overwrite=True to replace them, or export to a new directory.")
+
+    # Every check has passed; only now is anything made on disk. The folders this call
+    # creates are remembered so they can be removed again if nothing ends up in them.
+    folders = sorted({str(p.parent) for p in targets})
+    made = _missing_folders(targets)
+    try:
+        for item in items:
+            config.resolve(item.path, create_parent=True)
+    except Exception:
+        _remove_empty(made)
+        raise
+    before = {folder: _listing(folder) for folder in folders}
+    new = {os.path.normcase(str(p)) for p in targets if p.name not in before[str(p.parent)]}
+    timeout = config.timeout() + 0.1 * len(items) if len(items) > 200 else None
+    failure: Exception | None = None
+    try:
+        run_lua(_WRITE_LUA, {
+            "src": lua_path(src), "scale": scaled, "all": bool(include_hidden),
+            "items": [{"layer": item.layer + 1, "frame": item.frame, "path": lua_path(path)}
+                      for item, path in zip(items, targets, strict=True)],
+        }, timeout=timeout)
+    except Exception as exc:  # reported below, with what was written
+        failure = exc
+    finally:
+        _remove_empty(made)
+
+    # Compared whether or not the script finished, so a failure part-way still says
+    # which files exist now and which do not.
+    created = {os.path.normcase(os.path.join(folder, name))
+               for folder in folders for name in _listing(folder) - before[folder]}
+    written = [str(p) for p in targets if p.exists()]
+    missing = [str(p) for p in targets if not p.exists()]
+    extra = sorted(created - new)
+    if failure is not None or missing or extra or created != new:
+        head = (f"The export stopped part-way: {failure} " if failure is not None
+                else "The export did not write exactly the files it listed. ")
+        raise ExportError(
+            head
+            + f"Written ({len(written)} of {len(targets)}): {_some(written)}. "
+            + (f"Missing ({len(missing)}): {_some(missing)}. " if missing else "")
+            + (f"Not on the list: {_some(extra)}. " if extra else "")) from failure
+    return {"ok": True, "output_pattern": str(output_pattern), "count": len(targets),
+            "files": [str(p) for p in targets], "scale": int(scaled)}
+
+
+def _some(paths: list[str], shown: int = 5) -> str:
+    if not paths:
+        return "none"
+    more = "" if len(paths) <= shown else f" (and {len(paths) - shown} more)"
+    return ", ".join(paths[:shown]) + more
+
+
+def _missing_folders(targets) -> list:
+    """The folders that do not exist yet and writing `targets` would create, deepest first."""
+    missing = set()
+    for path in targets:
+        folder = path.parent
+        while not folder.exists() and folder != folder.parent:
+            missing.add(folder)
+            folder = folder.parent
+    return sorted(missing, key=lambda f: len(f.parts), reverse=True)
+
+
+def _remove_empty(folders) -> None:
+    """Remove each folder this call created that is still empty, deepest first."""
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            folder.rmdir()   # only succeeds on an empty folder
+
 
 # The two data formats `ExportSpriteSheet` writes. Validated here because the command does
 # not: `dataFormat = "no-such-format"` was accepted without a word and wrote a file in its
@@ -297,7 +508,7 @@ def export_tag_gif(
     scale = _require_scale(scale, src)
     run_cli([
         str(src),
-        "--tag", tag,
+        "--tag", CliName(tag),
         "--scale", str(scale),
         "--save-as", str(out),
     ])
@@ -359,9 +570,9 @@ def export_spritesheet(
     if padding:
         cli += ["--shape-padding", str(padding), "--border-padding", str(padding)]
     if layer:
-        cli += ["--layer", _require_layer(src, layer)]
+        cli += ["--layer", CliName(_require_layer(src, layer))]
     if ignore_layer:
-        cli += ["--ignore-layer", _require_layer(src, ignore_layer)]
+        cli += ["--ignore-layer", CliName(_require_layer(src, ignore_layer))]
     if split_layers:
         cli.append("--split-layers")
     if split_tags:
@@ -563,7 +774,7 @@ def export_layer(
     scale = _require_scale(scale, src)
     frame = _require_frame(src, frame)
     run_cli([
-        str(src), "--layer", layer,
+        str(src), "--layer", CliName(layer),
         "--frame-range", f"{frame - 1},{frame - 1}",
         "--scale", str(scale),
         "--save-as", str(out),
@@ -582,23 +793,23 @@ def export_layers(
 ) -> dict:
     """Export each layer to its own image file.
 
-    output_pattern must contain "{layer}" (e.g. "layers/{layer}.png"); add
-    "{frame}" too for animations. include_hidden also exports hidden layers.
+    output_pattern must contain "{layer}" (e.g. "layers/{layer}.png"); add "{frame}" too
+    for animations, or each layer's frames are numbered from 1 before the extension
+    ("body1.png", "body2.png"). A group layer is exported too, as its layers drawn
+    together; "{group}" is the group a layer is in, empty at the top. include_hidden also
+    exports hidden layers, each drawn as if every layer were visible.
 
-    overwrite: Replace files the pattern would expand onto (default False =
-    no-clobber). Aseprite expands the placeholders, so the check refuses when any
-    file matching the pattern already exists.
+    The server works out every filename itself, checks each one, and returns them in
+    "files". A layer whose name has a path separator is refused, as are two layers that
+    would make the same file.
+
+    overwrite: Replace files the export would write that already exist (default False =
+    no-clobber: any one existing refuses the whole export).
     """
     if "{layer}" not in output_pattern:
         raise ValidationFailed('output_pattern must contain "{layer}".')
-    src = resolve_path(filename)
-    out = ensure_output_pattern(output_pattern, overwrite=overwrite, error_type=ExportError)
-    cli = [str(src), "--split-layers", "--scale", str(_require_scale(scale, src))]
-    if include_hidden:
-        cli.append("--all-layers")
-    cli += ["--save-as", str(out)]
-    run_cli(cli)
-    return {"ok": True, "output_pattern": str(out)}
+    return _export_pattern(filename, output_pattern, scale, overwrite, split_layers=True,
+                           include_hidden=include_hidden)
 
 
 @mcp.tool()
@@ -607,21 +818,17 @@ def export_tags(
 ) -> dict:
     """Export each animation tag's frames to their own files.
 
-    output_pattern must contain "{tag}" (and usually "{frame}"),
-    e.g. "anim/{tag}_{frame}.png".
+    output_pattern must contain "{tag}" (and usually "{frame}"), e.g.
+    "anim/{tag}_{frame}.png". "{frame}" counts each tag's frames from 0; with no frame
+    placeholder they are numbered from 1 before the extension. A sprite with no tags is
+    refused, and so are two tags of the same name.
 
-    overwrite: Replace files the pattern would expand onto (default False = no-clobber).
+    overwrite: Replace files the export would write that already exist (default False =
+    no-clobber).
     """
     if "{tag}" not in output_pattern:
         raise ValidationFailed('output_pattern must contain "{tag}".')
-    src = resolve_path(filename)
-    out = ensure_output_pattern(output_pattern, overwrite=overwrite, error_type=ExportError)
-    run_cli([
-        str(src), "--split-tags",
-        "--scale", str(_require_scale(scale, src)),
-        "--save-as", str(out),
-    ])
-    return {"ok": True, "output_pattern": str(out)}
+    return _export_pattern(filename, output_pattern, scale, overwrite, split_tags=True)
 
 
 @mcp.tool()
@@ -838,17 +1045,19 @@ def export_frames(
 ) -> dict:
     """Export each frame to its own image file.
 
-    output_pattern must contain "{frame}" (and optionally "{tag}", "{layer}"),
-    e.g. "frames/walk_{frame}.png". Aseprite substitutes the values.
+    output_pattern must contain a frame number: "{frame}" (from 0), "{frame1}" (from 1)
+    or "{frame001}" (from 1, three digits), e.g. "frames/walk_{frame}.png". "{layer}" in
+    it exports each visible layer's frames separately; "{tag}" exports each tag's frames
+    (numbered within the tag) and skips frames outside every tag. The server works out
+    every filename itself and returns them in "files".
 
-    overwrite: Replace files the pattern would expand onto (default False = no-clobber).
+    overwrite: Replace files the export would write that already exist (default False =
+    no-clobber).
     """
-    if "{frame}" not in output_pattern:
-        raise ValidationFailed('output_pattern must contain "{frame}", e.g. "out_{frame}.png".')
-    src = resolve_path(filename)
-    out = ensure_output_pattern(output_pattern, overwrite=overwrite, error_type=ExportError)
-    run_cli([str(src), "--scale", str(_require_scale(scale, src)), "--save-as", str(out)])
-    return {"ok": True, "output_pattern": str(out), "scale": int(scale)}
+    if not re.search(r"\{(?:frame|tagframe)\d*\}", output_pattern):
+        raise ValidationFailed('output_pattern must contain "{frame}" (or "{frame1}", '
+                               '"{frame001}"), e.g. "out_{frame}.png".')
+    return _export_pattern(filename, output_pattern, scale, overwrite)
 
 
 @mcp.tool()

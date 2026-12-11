@@ -545,3 +545,17 @@ def test_argument_rejection_is_typed(call):
 def test_duplicate_grid_cell_names_are_typed():
     with pytest.raises(AsepriteMCPError, match="unique"):
         workflow.create_rpg_item_sheet("w/i", items=["sword", "sword"])
+
+
+@pytest.mark.parametrize(("kwargs", "said"), [
+    ({}, "one way"),
+    ({"pixels": [{"x": 0, "y": 0}], "rows": ["a"], "legend": {"a": "red"}}, "one way"),
+    ({"rows": ["a"]}, "needs its `legend`"),
+    ({"rows": ["ab", "a"], "legend": {"a": "red", "b": "blue"}}, r"rows\[1\]"),
+    ({"rows": ["az"], "legend": {"a": "red"}}, "does not define"),
+    ({"rows": ["a"], "legend": {"a": "red"}, "color": "blue"}, "`color` goes with `pixels`"),
+    ({"pixels": [{"x": 0, "y": 0}], "legend": {"a": "red"}}, "`legend` goes with `rows`"),
+])
+def test_a_tile_map_is_refused_as_draw_pixel_map_refuses_it(kwargs, said):
+    with pytest.raises(ValidationFailed, match=said):
+        tilemap.paint_tile_pixels("e/none.aseprite", "ground", 1, **kwargs)

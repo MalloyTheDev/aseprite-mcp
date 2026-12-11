@@ -162,7 +162,8 @@ def test_the_grid_refusals_are_the_ones_the_map_notation_already_had():
     """Both readers of this notation go through `pixelmap.read_rows`, so a ragged map earns
     the message a hand-written grid has always earned rather than a second one that drifts
     away from it."""
-    with pytest.raises(ValidationFailed, match="Every row of a map has to be the same"):
+    said = r"Every row of a map must be 3 characters.*rows\[1\] is 2 \(short by 1\)"
+    with pytest.raises(ValidationFailed, match=said):
         occlusion.plan(["aaa", "aa"], {"a": 1, "b": 0}, radius=1, depth=1)
     with pytest.raises(ValidationFailed, match="non-empty list of strings"):
         occlusion.plan([], {"a": 1, "b": 0}, radius=1, depth=1)

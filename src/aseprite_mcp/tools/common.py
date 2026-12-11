@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..core import config, indexed
 from ..core.models import ColorSpec, SpritePath
+from ..core.paths import refuse_placeholders
 from ..core.runner import record_path, run_lua
 
 
@@ -40,7 +41,12 @@ def lua_path(p: Path | str) -> str:
     claim nothing for a tool whose name it did not know. A path recorded but not used
     costs nothing; a path used but not recorded would let two runs overwrite one sprite,
     so the recording is deliberately wider than it needs to be rather than narrower.
+
+    It is also where a path that names a placeholder ({layer}, {tag}) is refused: a
+    script's save fills those in from the sprite, so the file would be written under a
+    name taken from a layer or tag that nothing checked.
     """
+    refuse_placeholders(str(p))
     lua = SpritePath(str(p)).lua()
     record_path(lua)
     return lua

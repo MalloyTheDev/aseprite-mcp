@@ -1,0 +1,299 @@
+{
+ "piece": "potion_sonnet",
+ "file": "heroes/potion_sonnet.aseprite",
+ "prompt": "Draw a 32x32 health potion icon as heroes/potion_sonnet.aseprite: a round glass flask with a short neck, red liquid filling two thirds with a darker band at the bottom and a bright surface line, a cork stopper, a glass highlight on the upper left and a small rim light on the lower right. Lit from the top left, transparent background, a clean dark outline, one colour ramp per material.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "width": 32,
+    "height": 32
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "y": 3,
+    "legend": {
+     "o": "#2a1224",
+     "c": "#8a5a2e",
+     "C": "#b98250",
+     "k": "#5e3a1c",
+     "g": "#7fa6c4",
+     "G": "#b4d8ea",
+     "w": "#ffffff",
+     "q": "#d6f2f6",
+     "S": "#ffb3b0",
+     "L": "#ff4a55",
+     "R": "#c8202e",
+     "r": "#8a1024"
+    },
+    "rows": [
+     "............oooooooo............",
+     "...........oCCCccckko...........",
+     "...........oCCcccckko...........",
+     "...........occcccckko...........",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "..........oGgggggggggo..........",
+     "........owGgggggggggggggo........",
+     ".......owGggggggggggggggo.......",
+     "......owGgggggggggggggggggo......",
+     ".....owGggggggggggggggggggo.....",
+     "....o wGggggggggggggggggggo.....",
+     "....oSSSSSSSSSSSSSSSSSSSSSo.....",
+     "....owGLLLRRRRRRRRRRRRRRRRo.....",
+     "....owGLLRRRRRRRRRRRRRRRRRo.....",
+     "....owGLLRRRRRRRRRRRRRRRRRo.....",
+     "....ogLLRRRRRRRRRRRRRRRRRqo.....",
+     "....ogLLRRRRRRRRRRRRRRRRRqo.....",
+     "....ogLLRRRRRRRRRRRRRRRRRqo.....",
+     "....ogLLRRRRRRRRRRRRRRRRRqo.....",
+     "......ogrrrrrrrrrrrrrrrrrqo......",
+     "......ogrrrrrrrrrrrrrrrrqo.......",
+     "........ogrrrrrrrrrrrrqo........",
+     "..........orrrrrrrrrq o.........",
+     "............oooooooo............"
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "y": 3,
+    "legend": {
+     "o": "#2a1224",
+     "c": "#8a5a2e",
+     "C": "#b98250",
+     "k": "#5e3a1c",
+     "g": "#7fa6c4",
+     "G": "#b4d8ea",
+     "w": "#ffffff",
+     "q": "#d6f2f6",
+     "S": "#ffb3b0",
+     "L": "#ff4a55",
+     "R": "#c8202e",
+     "r": "#8a1024"
+    },
+    "rows": [
+     "............oooooooo............",
+     "...........oCCCccckko...........",
+     "...........oCCcccckko...........",
+     "...........occcccckko...........",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "..........oGggggggggto..........",
+     "........owGgggggggggggo........",
+     ".......owGgggggggggggggo.......",
+     "......owGggggggggggggggggo......",
+     ".....owGgggggggggggggggggqo.....",
+     ".....owGgggggggggggggggggqo.....",
+     ".....oSSSSSSSSSSSSSSSSSSSSo.....",
+     ".....owGLLLRRRRRRRRRRRRRRRRo.....",
+     ".....owGLLRRRRRRRRRRRRRRRRRo.....",
+     ".....owGLLRRRRRRRRRRRRRRRRRo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     "......ogLrrrrrrrrrrrrrrrqo......",
+     ".......ogrrrrrrrrrrrrrrqo.......",
+     "........ogrrrrrrrrrrrrqo........",
+     "..........orrrrrrrrrqo..........",
+     "............oooooooo............"
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "y": 3,
+    "legend": {
+     "o": "#2a1224",
+     "c": "#8a5a2e",
+     "C": "#b98250",
+     "k": "#5e3a1c",
+     "g": "#7fa6c4",
+     "G": "#b4d8ea",
+     "w": "#ffffff",
+     "q": "#d6f2f6",
+     "S": "#ffb3b0",
+     "L": "#ff4a55",
+     "R": "#c8202e",
+     "r": "#8a1024"
+    },
+    "rows": [
+     "............oooooooo............",
+     "...........oCCCccckko...........",
+     "...........oCCcccckko...........",
+     "...........occcccckko...........",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "............oGgggggo............",
+     "..........oGgggggggggo..........",
+     "........owGggggggggggggo........",
+     ".......owGggggggggggggggo.......",
+     "......owGggggggggggggggggo......",
+     ".....owGgggggggggggggggggqo.....",
+     ".....owGgggggggggggggggggqo.....",
+     ".....oSSSSSSSSSSSSSSSSSSSSo.....",
+     ".....owGLLLRRRRRRRRRRRRRRRo.....",
+     ".....owGLLRRRRRRRRRRRRRRRRo.....",
+     ".....owGLLRRRRRRRRRRRRRRRRo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     ".....ogLLRRRRRRRRRRRRRRRRqo.....",
+     "......ogLrrrrrrrrrrrrrrrqo......",
+     ".......ogrrrrrrrrrrrrrrqo.......",
+     "........ogrrrrrrrrrrrrqo........",
+     "..........orrrrrrrrrqo..........",
+     "............oooooooo............"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "layer": "Layer 1",
+    "pixels": [
+     {
+      "x": 9,
+      "y": 12,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 10,
+      "y": 12,
+      "color": "#ffffff"
+     },
+     {
+      "x": 11,
+      "y": 12,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 8,
+      "y": 13,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 9,
+      "y": 13,
+      "color": "#ffffff"
+     },
+     {
+      "x": 10,
+      "y": 13,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 7,
+      "y": 14,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 8,
+      "y": 14,
+      "color": "#ffffff"
+     },
+     {
+      "x": 9,
+      "y": 14,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 6,
+      "y": 15,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 7,
+      "y": 15,
+      "color": "#ffffff"
+     },
+     {
+      "x": 8,
+      "y": 15,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 6,
+      "y": 16,
+      "color": "#b4d8ea"
+     },
+     {
+      "x": 7,
+      "y": 16,
+      "color": "#ffffff"
+     },
+     {
+      "x": 8,
+      "y": 16,
+      "color": "#b4d8ea"
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "layer": "Layer 1",
+      "from": "#2a1224",
+      "to": "#14070f",
+      "tolerance": 0
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "layer": "Layer 1",
+      "from_color": "#2a1224",
+      "to_color": "#14070f",
+      "tolerance": 0
+     }
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/potion_sonnet.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "layer": "Layer 1",
+      "from": "#2a1224",
+      "to": "#14070f",
+      "tolerance": 0
+     }
+    ]
+   },
+   "refused": true
+  }
+ ]
+}

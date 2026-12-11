@@ -283,3 +283,30 @@ def test_add_tag_op_and_tool_refuse_the_same_values_with_the_same_sentence(bad):
     # The batch wraps the sentence with the op's position; the sentence itself is shared.
     assert str(direct.value) in str(batched.value)
     assert str(batched.value).startswith("op 0 (add_tag): ")
+
+
+# The three calls a recorded studio run sent before giving up: the operation's arguments
+# written beside "op" instead of under "args", each refused as "missing required arg
+# 'from'" although 'from' was right there.
+@pytest.mark.parametrize("op", [
+    {"op": "replace_color", "layer": "Layer 1", "from": "#2a1224", "to": "#14070f", "tolerance": 0},
+    {"op": "replace_color", "layer": "Layer 1", "from_color": "#2a1224", "to_color": "#14070f",
+     "tolerance": 0},
+])
+def test_an_operation_written_flat_is_read_as_its_arguments(op):
+    written = oplib.validate_operations([op])
+    nested = oplib.validate_operations([{"op": "replace_color", "args": {
+        "layer": "Layer 1", "from": "#2a1224", "to": "#14070f", "tolerance": 0}}])
+    assert written == nested
+
+
+def test_arguments_both_flat_and_under_args_are_refused_saying_where_they_go():
+    with pytest.raises(ValidationFailed,
+                       match=r"op 0 \(add_layer\): put the tool's arguments under args; .*'name'"):
+        oplib.validate_operations([{"op": "add_layer", "args": {}, "name": "x"}])
+
+
+def test_a_missing_argument_with_no_args_at_all_says_where_arguments_go():
+    with pytest.raises(ValidationFailed, match=r"missing required arg 'name'\. Put the tool's "
+                                               r"arguments under args"):
+        oplib.validate_operations([{"op": "add_layer"}])

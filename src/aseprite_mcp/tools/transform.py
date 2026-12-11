@@ -29,7 +29,10 @@ def rotate_sprite(filename: str, angle: int) -> dict:
     """Rotate the entire sprite by 90, 180, or 270 degrees (clockwise)."""
     if int(angle) not in (90, 180, 270):
         raise ValidationFailed("angle must be 90, 180, or 270")
-    args = {"src": lua_path(resolve_path(filename)), "angle": int(angle)}
+    # Aseprite's Rotate command knows 90, 180 and -90. Given 270 it does nothing and
+    # reports no error (measured on 1.3.18), so three quarter turns are sent as one back.
+    turn = {90: 90, 180: 180, 270: -90}[int(angle)]
+    args = {"src": lua_path(resolve_path(filename)), "angle": turn}
     body = """
     local spr = open_sprite(ARG.src)
     app.command.Rotate{ target = "sprite", angle = ARG.angle }

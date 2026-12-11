@@ -61,6 +61,37 @@ GENERATORS: dict[str, tuple[tuple[str, str], ...]] = {
 # Modules in scripts/showcase/ that other generators import and that publish nothing.
 HELPERS = ("golem_figure",)
 
+# The nine pieces Claude made in Aseprite Studio. They are rebuilt from recorded tool calls
+# by scripts/showcase/studio/replay.py (no model, no API key), which writes one image per
+# piece, a PNG for one frame and a GIF for an animation. They are run as one group named
+# "studio", and compared like every other image.
+STUDIO_PIECES = (("chest", "png"), ("potion", "png"), ("potion_sonnet", "png"),
+                 ("potion_fable", "png"), ("campfire", "gif"), ("knight", "gif"),
+                 ("dungeon", "png"), ("mage_opus", "gif"), ("mage_fable", "gif"))
+STUDIO = tuple((f"studio_{piece}.{ext}", f"docs/assets/showcase/studio_{piece}.{ext}")
+               for piece, ext in STUDIO_PIECES)
+
+# Everything a run publishes: the generators above and the studio group.
+PUBLISHED: dict[str, tuple[tuple[str, str], ...]] = {**GENERATORS, "studio": STUDIO}
+
+# Images in docs/assets/showcase that no script can rebuild, each with the reason. They are
+# not compared; tests/test_verify_showcase.py pins this list to exactly these files, so
+# adding one means changing that test too, on purpose.
+HAND_MADE: dict[str, str] = {
+    "docs/assets/showcase/studio.png": (
+        "A screenshot of the running studio, taken by hand; the workspace path in its "
+        "status bar was painted over afterwards. It has no generator and cannot be rebuilt."),
+}
+
+
+def _command(name: str, workspace: Path) -> list[str]:
+    """How a group is run. The studio group goes through replay.py, which writes its images
+    into one folder of the workspace; the others are scripts of their own."""
+    if name == "studio":
+        return [sys.executable, str(SHOWCASE_DIR / "studio" / "replay.py"), "--all",
+                "--out", str(workspace / "studio-images")]
+    return [sys.executable, str(SHOWCASE_DIR / f"{name}.py")]
+
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -99,9 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Regenerate the showcase images and compare them with the committed "
                     "ones by SHA-256.")
-    parser.add_argument("--only", nargs="+", choices=list(GENERATORS), metavar="GENERATOR",
+    parser.add_argument("--only", nargs="+", choices=list(PUBLISHED), metavar="GENERATOR",
                         help="Run only these generators and compare only their images "
-                             f"(choices: {', '.join(GENERATORS)}).")
+                             f"(choices: {', '.join(PUBLISHED)}).")
     parser.add_argument("--workspace", type=Path,
                         help="Generate into this directory (created if absent, must be "
                              "empty) and keep it. Default: a temporary directory, removed "
@@ -128,15 +159,15 @@ def main(argv: list[str] | None = None) -> int:
         workspace = Path(tempfile.mkdtemp(prefix="aseprite-showcase-"))
     print(f"verify-showcase: workspace {workspace}")
 
-    selected = args.only or list(GENERATORS)
+    selected = args.only or list(PUBLISHED)
     env = dict(os.environ, ASEPRITE_MCP_WORKSPACE=str(workspace))
     failed: list[str] = []
     try:
         for name in selected:
             start = time.perf_counter()
-            proc = subprocess.run([sys.executable, str(SHOWCASE_DIR / f"{name}.py")],
-                                  cwd=PROJECT_ROOT, env=env, capture_output=True, text=True,
-                                  encoding="utf-8", errors="replace")
+            proc = subprocess.run(_command(name, workspace), cwd=PROJECT_ROOT, env=env,
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace")
             status = "ok" if proc.returncode == 0 else f"FAILED (exit {proc.returncode})"
             print(f"  [{name}] {status} ({time.perf_counter() - start:.0f}s)")
             if proc.returncode != 0:
@@ -145,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:
 
         identical, different, missing = [], [], []
         for name in selected:
-            for written, committed in GENERATORS[name]:
+            for written, committed in PUBLISHED[name]:
                 produced = _find_output(workspace, written)
                 blob = _committed(committed)
                 if produced is None or blob is None:

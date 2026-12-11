@@ -1,0 +1,107 @@
+{
+ "piece": "potion_fable",
+ "file": "heroes/potion_fable.aseprite",
+ "prompt": "Draw a 32x32 health potion icon as heroes/potion_fable.aseprite: a round glass flask with a short neck, red liquid filling two thirds with a darker band at the bottom and a bright surface line, a cork stopper, a glass highlight on the upper left and a small rim light on the lower right. Lit from the top left, transparent background, a clean dark outline, one colour ramp per material.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/potion_fable.aseprite",
+    "width": 32,
+    "height": 32
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion_fable.aseprite",
+    "legend": {
+     "o": "#1c1226",
+     "1": "#5a0f2e",
+     "2": "#96172f",
+     "3": "#cf2a33",
+     "4": "#ee5544",
+     "5": "#ff9a78",
+     "w": "#5e3a22",
+     "x": "#8c5a33",
+     "y": "#b98550",
+     "z": "#e0b67c",
+     "a": "#3d5f80",
+     "b": "#6f9dba",
+     "c": "#a8d4e3",
+     "d": "#f0fcff"
+    },
+    "rows": [
+     "................................",
+     "..............oooo..............",
+     ".............ozyyxo.............",
+     ".............oyyxwo.............",
+     ".............oyxxwo.............",
+     "...........oooxxwwooo...........",
+     "...........odccbbbbao...........",
+     "............odccbbao............",
+     "............odccbbao............",
+     "............odccbbao............",
+     "..........oocccccbbaoo..........",
+     ".........occdcccccbbbao.........",
+     "........ocddcccccccbbbao........",
+     ".......ocddccccccccbbbbao.......",
+     "......ocddcccccccccbbbbaao......",
+     "......ocdccccccccccbbbbaao......",
+     ".....ocdccccccccccccbbbbaao.....",
+     ".....o4d555555555555554432o.....",
+     ".....o4d444444333333333322o.....",
+     ".....o4d444443333333333322o.....",
+     ".....o4d444333333333333222o.....",
+     ".....o34d43333333333333222o.....",
+     ".....o33433333333333332222o.....",
+     ".....o33333333333333322222o.....",
+     "......o23333333333332222bo......",
+     "......o22333333333222222co......",
+     ".......o222333333222222co.......",
+     "........o1122222222111co........",
+     ".........o11111111111bo.........",
+     "..........oo11111111oo..........",
+     "............oooooooo............",
+     "................................"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion_fable.aseprite",
+    "y": 15,
+    "legend": {
+     "a": "#1c1226",
+     "f": "#f0fcff",
+     "g": "#a8d4e3",
+     "h": "#6f9dba",
+     "i": "#3d5f80",
+     "j": "#ee5544",
+     "k": "#ff9a78",
+     "l": "#cf2a33",
+     "m": "#96172f",
+     "n": "#6b1235"
+    },
+    "rows": [
+     "......agffggggggggghhhhiia......",
+     ".....agfgggggggggggghhhhiia.....",
+     ".....ajkkkkkkkkkkkkkkkjjlma.....",
+     ".....ajfjjjjjjllllllllllmma.....",
+     ".....ajfjjjjjlllllllllllmma.....",
+     ".....ajjjjjllllllllllllmmma.....",
+     ".....aljjjlllllllllllllmmma.....",
+     ".....alljlllllllllllllmmmma.....",
+     ".....alllllllllllllllmmmmma.....",
+     "......amllllllllllllmmmmha......",
+     "......ammlllllllllmmmmmmga......",
+     ".......annmmmmmmmmmmmnnga.......",
+     "........annnnnnnnnnnnnga........",
+     ".........annnnnnnnnnnha.........",
+     "..........aannnnnnnnaa.........."
+    ]
+   }
+  }
+ ]
+}
