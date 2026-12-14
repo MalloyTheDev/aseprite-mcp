@@ -1133,12 +1133,15 @@ function overlayCarry(ctx, { L, thick }) {
   if (!c) return;
   const { ox, oy, cell } = L, r = c.r, b = angleBox(c.t, c.t.angle);
   if (c.gone) ctx.drawImage(c.gone, ox + r.x * cell, oy + r.y * cell, r.w * cell, r.h * cell);
-  if (c.sketch && c.lifted) {        // a handle being dragged: scaled, mirrored and turned about the centre the build lands on
-    const t = c.t;
+  if (c.sketch && c.lifted) {        // a handle being dragged: scaled, mirrored and turned about the centre the build turns about
+    // A quarter turn is built by `turnedRows`, which fills the turned box `b` exactly, so its
+    // centre is b's; every other angle is turned about the scaled box's own centre, and `b`
+    // is only the frame around it. The test is the one `angleBox` and `angleRows` make.
+    const t = c.t, a = angleOf(t.angle), q = a === 90 || a === 270 ? b : t;
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     ctx.globalAlpha = c.note ? 0.5 : 1;
-    ctx.translate(ox + (b.x + b.w / 2) * cell, oy + (b.y + b.h / 2) * cell);
+    ctx.translate(ox + (q.x + q.w / 2) * cell, oy + (q.y + q.h / 2) * cell);
     ctx.rotate(angleOf(t.angle) * Math.PI / 180);
     ctx.scale(t.fx ? -1 : 1, t.fy ? -1 : 1);
     ctx.drawImage(c.lifted, -t.w * cell / 2, -t.h * cell / 2, t.w * cell, t.h * cell);
