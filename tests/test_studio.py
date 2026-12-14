@@ -2818,6 +2818,36 @@ console.log(JSON.stringify({
     assert turned["tall"] == {"x": 2, "y": 5, "w": 5, "h": 2}
 
 
+def test_the_preview_turns_about_the_same_centre_the_built_box_has():
+    """A handle dragged is drawn about the centre of the box the build lands in, so letting
+    go does not move the float half a pixel. Odd by even sizes at 90 degrees and 2 x 2 at 45
+    have a box whose centre is half a pixel from the scaled box's centre."""
+    # overlayCarry takes a destructured parameter, which `_page_functions` cannot skip past.
+    script = web.page().decode()
+    start = script.index("function overlayCarry(")
+    overlay = script[start:script.index("\n}\n", start) + 3]
+    got = _node(_page_functions("angleOf", "angleFrame", "angleBox", "turnedBox") + overlay + """
+const cases = [[3, 4, 90], [4, 3, 270], [2, 2, 45], [3, 4, 45], [5, 2, 135]];
+const out = [];
+for (const [w, h, angle] of cases) {
+  const t = { x: 10, y: 10, w, h, fx: false, fy: false, angle };
+  const calls = [];
+  const ctx = new Proxy({}, { get: (_, name) => (name === "translate" ? (x, y) => calls.push([x, y]) : () => {}), set: () => true });
+  const c = { r: { x: 10, y: 10, w, h }, t, sketch: true, lifted: {}, note: "", gone: null };
+  globalThis.shownCarry = () => c;
+  overlayCarry(ctx, { L: { ox: 0, oy: 0, cell: 1 }, thick: 1 });
+  const b = angleBox(t, angle);
+  out.push({ w, h, angle, drawn: calls[0], built: [b.x + b.w / 2, b.y + b.h / 2] });
+}
+console.log(JSON.stringify(out));
+""")
+
+    for case in got:
+        assert case["drawn"] == case["built"], (
+            f"preview centre {case['drawn']} is not the built box centre {case['built']} "
+            f"for {case['w']}x{case['h']} at {case['angle']} degrees")
+
+
 # The page's pure selection functions, with what they read from the page stubbed.
 _SELECTION_FUNCTIONS = (
     "line", "lineWalk", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
