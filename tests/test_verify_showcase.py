@@ -190,6 +190,21 @@ def test_the_studio_group_runs_replay_and_names_the_nine_pieces(verify, tmp_path
     assert {w[len("studio_"):].rsplit(".", 1)[0] for w in written} == data
 
 
+def test_the_mcp_group_replays_its_own_data_and_names_the_nine_pieces(verify, tmp_path):
+    command = verify._command("mcp", tmp_path)
+    assert command[1].replace("\\", "/").endswith("scripts/showcase/studio/replay.py")
+    assert "--all" in command and str(tmp_path / "mcp-images") in command
+    data_dir = Path(command[command.index("--data") + 1])
+    assert data_dir == SCRIPT.parent / "showcase" / "mcp" / "data"
+    assert command[command.index("--prefix") + 1] == "mcp_"
+    written = [w for w, _ in verify.MCP]
+    assert len(written) == 9 and all(w.startswith("mcp_") for w in written)
+    data = {p.stem for p in data_dir.glob("*.json")}
+    assert {w[len("mcp_"):].rsplit(".", 1)[0] for w in written} == data
+    # the same nine prompts, one image kind per piece as the studio set has
+    assert [w[len("mcp_"):] for w in written] == [w[len("studio_"):] for w, _ in verify.STUDIO]
+
+
 def test_once_added_a_generator_and_its_image_must_be_listed(verify, copy_of_the_showcase):
     """The other half: `git add` is the point at which the table has to account for it."""
     root, git = copy_of_the_showcase
@@ -261,7 +276,8 @@ def test_the_table_matches_the_showcase_readme(verify):
     text = README.read_text(encoding="utf-8")
     absent = []
     for name, outs in verify.PUBLISHED.items():
-        absent += [f"{name}.py"] if f"{name}.py" not in text and name != "studio" else []
+        absent += ([f"{name}.py"] if f"{name}.py" not in text and name not in ("studio", "mcp")
+                   else [])
         for written, dest in outs:
             absent += [w for w in (written, Path(dest).name) if w not in text]
             if Path(dest).parent.as_posix() + "/" not in text:
@@ -288,7 +304,8 @@ def _fake_run(verify, wrong=()):
     def run(command, cwd=None, env=None, **_kwargs):
         workspace = Path(env["ASEPRITE_MCP_WORKSPACE"])
         if command[1].replace("\\", "/").endswith("studio/replay.py"):
-            name, out = "studio", Path(command[command.index("--out") + 1])
+            name = "mcp" if "--data" in command else "studio"
+            out = Path(command[command.index("--out") + 1])
         else:
             name, out = Path(command[1]).stem, workspace
         out.mkdir(parents=True, exist_ok=True)
@@ -341,6 +358,7 @@ def test_a_full_run_compares_every_published_file_the_studio_group_included(veri
     assert _summary(out) == (published + len(verify.HAND_MADE), 0, 0,
                              published + len(verify.HAND_MADE))
     assert out.count("IDENTICAL  docs/assets/showcase/studio_") == len(verify.STUDIO)
+    assert out.count("IDENTICAL  docs/assets/showcase/mcp_") == len(verify.MCP)
     assert "PASS" in out
 
 
@@ -349,6 +367,13 @@ def test_only_studio_runs_the_studio_group_alone(verify, faked, capsys):
     out = capsys.readouterr().out
     assert _summary(out) == (len(verify.STUDIO), 0, 0, len(verify.STUDIO))
     assert "[studio] ok" in out and "[orb]" not in out and "hand-made" not in out
+
+
+def test_only_mcp_runs_the_mcp_group_alone(verify, faked, capsys):
+    assert verify.main(["--only", "mcp"]) == 0
+    out = capsys.readouterr().out
+    assert _summary(out) == (len(verify.MCP), 0, 0, len(verify.MCP))
+    assert "[mcp] ok" in out and "[studio]" not in out and "hand-made" not in out
 
 
 def test_a_working_tree_image_that_differs_from_the_run_fails(verify, faked, capsys):

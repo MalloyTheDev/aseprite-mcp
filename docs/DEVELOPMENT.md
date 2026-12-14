@@ -626,12 +626,12 @@ External links are not fetched; `--external` lists them.
    compare them with the tracked files by running
    [`scripts/verify_showcase.py`](../scripts/verify_showcase.py)
    (`uv run --locked python scripts/verify_showcase.py`).
-   It takes about 4 minutes, needs a real Aseprite, and runs the 13 generators and the nine
-   studio pieces into a temporary workspace that is deleted afterwards, then compares the
-   SHA-256 of each of the 27 regenerated images with its copy in the working tree and its blob
+   It takes about 4 minutes, needs a real Aseprite, and runs the 13 generators, the nine
+   studio pieces and the nine MCP pieces into a temporary workspace that is deleted afterwards,
+   then compares the SHA-256 of each of the 36 regenerated images with its copy in the working tree and its blob
    at `HEAD`, both of which must match (so a regenerated image fails until it is committed,
    and a new image is compared with the working tree). The hand-made studio screenshot is
-   pinned by SHA-256 in `HAND_MADE` instead of rebuilt, and counted as the 28th file in a full
+   pinned by SHA-256 in `HAND_MADE` instead of rebuilt, and counted as the 37th file in a full
    run (not with `--only`); a retaken one needs the pin updated.
    Untracked generator scripts and images are held to the table too. When git cannot say
    what `HEAD` holds, it prints "working tree only" beside each image and a note at the end,
@@ -641,7 +641,7 @@ External links are not fetched; `--external` lists them.
    the workspace is not empty. A match ends with:
 
    ```text
-   verify-showcase: 28 identical, 0 different, 0 missing of 28 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+   verify-showcase: 37 identical, 0 different, 0 missing of 37 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
    verify-showcase: PASS
    ```
 

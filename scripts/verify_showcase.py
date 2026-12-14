@@ -81,8 +81,14 @@ STUDIO_PIECES = (("chest", "png"), ("potion", "png"), ("potion_sonnet", "png"),
 STUDIO = tuple((f"studio_{piece}.{ext}", f"docs/assets/showcase/studio_{piece}.{ext}")
                for piece, ext in STUDIO_PIECES)
 
-# Everything a run publishes: the generators above and the studio group.
-PUBLISHED: dict[str, tuple[tuple[str, str], ...]] = {**GENERATORS, "studio": STUDIO}
+# The same nine prompts drawn through the plain MCP server (scripts/showcase/mcp). They are
+# rebuilt by the same replay.py from the data in scripts/showcase/mcp/data, as the group "mcp".
+MCP_PIECES = STUDIO_PIECES
+MCP = tuple((f"mcp_{piece}.{ext}", f"docs/assets/showcase/mcp_{piece}.{ext}")
+            for piece, ext in MCP_PIECES)
+
+# Everything a run publishes: the generators above, the studio group and the mcp group.
+PUBLISHED: dict[str, tuple[tuple[str, str], ...]] = {**GENERATORS, "studio": STUDIO, "mcp": MCP}
 
 # Images in docs/assets/showcase that no script can rebuild: (SHA-256, reason). They are
 # checked against the pinned hash instead of a regenerated copy, so a changed screenshot
@@ -97,11 +103,14 @@ HAND_MADE: dict[str, tuple[str, str]] = {
 
 
 def _command(name: str, workspace: Path) -> list[str]:
-    """How a group is run. The studio group goes through replay.py, which writes its images
-    into one folder of the workspace; the others are scripts of their own."""
+    """How a group is run. The studio and mcp groups go through replay.py, which writes its
+    images into one folder of the workspace; the others are scripts of their own."""
+    replay = str(SHOWCASE_DIR / "studio" / "replay.py")
     if name == "studio":
-        return [sys.executable, str(SHOWCASE_DIR / "studio" / "replay.py"), "--all",
-                "--out", str(workspace / "studio-images")]
+        return [sys.executable, replay, "--all", "--out", str(workspace / "studio-images")]
+    if name == "mcp":
+        return [sys.executable, replay, "--all", "--data", str(SHOWCASE_DIR / "mcp" / "data"),
+                "--prefix", "mcp_", "--out", str(workspace / "mcp-images")]
     return [sys.executable, str(SHOWCASE_DIR / f"{name}.py")]
 
 

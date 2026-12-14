@@ -55,11 +55,12 @@ uv run --locked python scripts/verify_showcase.py
 uv run --locked python scripts/verify_showcase.py --only items walk
 ```
 
-It takes about 4 minutes and runs all 13 generators, and the nine studio pieces (see
-[Studio pieces](#studio-pieces)) as one more group named `studio`, into a temporary workspace that is
+It takes about 4 minutes and runs all 13 generators, the nine studio pieces (see
+[Studio pieces](#studio-pieces)) as one more group named `studio`, and the nine MCP pieces
+(see [MCP pieces](#mcp-pieces)) as another named `mcp`, into a temporary workspace that is
 deleted afterwards (`--workspace DIR` keeps the output in an empty directory you name,
 `--only` limits the run to the generators you list). It compares the SHA-256 of each of the
-27 regenerated images with two copies: the file in the working tree and the blob at `HEAD`.
+36 regenerated images with two copies: the file in the working tree and the blob at `HEAD`.
 Both must match the run, so a regenerated image fails until it is committed, and an image
 edited in the working tree fails too. A new image, with no blob at `HEAD` yet, is compared
 with the working tree only, so it gives the same answer before and after it is committed.
@@ -70,7 +71,7 @@ difference, missing output or generator failure, and 2 when no editor is found o
 workspace is not empty. A match ends with:
 
 ```text
-verify-showcase: 28 identical, 0 different, 0 missing of 28 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+verify-showcase: 37 identical, 0 different, 0 missing of 37 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
 verify-showcase: PASS
 ```
 
@@ -169,11 +170,74 @@ One image cannot be rebuilt: `docs/assets/showcase/studio.png` is a real screens
 studio, with the workspace path in its status bar painted over. It is declared in
 `HAND_MADE` in `scripts/verify_showcase.py`, with that reason, and is not rebuilt: it is
 pinned by its SHA-256, and the working-tree copy and the blob at `HEAD` must both carry that
-hash. A full run counts it as the 28th file; `--only` leaves it out. Retaking the screenshot therefore needs the pin changed with it. `tests/test_verify_showcase.py`
+hash. A full run counts it as the 37th file; `--only` leaves it out. Retaking the screenshot
+therefore needs the pin changed with it. `tests/test_verify_showcase.py`
 pins that list to exactly this file, so no other image can be added to it without changing
 the test. Every other file in `docs/assets/showcase`, and every script in `scripts/showcase`,
 tracked or not yet added to git (ignored files excepted), must be accounted for in the
 verifier's table, or the test fails.
+
+## MCP pieces
+
+The same nine prompts as the studio pieces were drawn again through the plain MCP server, by
+an agent in an MCP client calling the tools one at a time, on a subscription rather than an
+API key. They are in the README under "The same prompts through the MCP server", and they
+are rebuilt by script like the studio ones, with no model and no key.
+
+A small MCP client, [`mcp/mcpdraw.py`](mcp/mcpdraw.py), made each call over stdio (it starts
+`python -m aseprite_mcp`, so the tools are the ones a client sees) and recorded it: the tool,
+its arguments, and whether the server refused it. `extract` turns the record into a data
+file in [`mcp/data/`](mcp/data), the same shape as the studio's: the prompt and the write
+calls in order, the refused ones marked. Read-only calls, exports, and calls that name
+another file are dropped, and `extract` refuses to write a file that holds an absolute path
+or the user's name. The client refuses to start without a scratch workspace named with
+`--workspace` (or `MCPDRAW_WS`), and refuses one that is, lies inside or contains either
+default workspace of the server (the checkout's and the per-user one), the caller's own
+`ASEPRITE_MCP_WORKSPACE`, a drive root or the home folder (or any ancestor of them). It
+always runs the server with relative paths only, and refuses Windows device names (`con`,
+`nul`, `com1` and the like) as piece names. The same [`studio/replay.py`](studio/replay.py) rebuilds a piece, with
+`--data` for the folder and `--prefix` for the image name; with neither it replays the
+studio set as before. It ignores `ASEPRITE_MCP_ALLOW_ABSOLUTE`: it removes the variable from
+its environment, so a replay cannot write outside its own workspace.
+
+```bash
+export ASEPRITE_MCP_WORKSPACE=/tmp/mcp-showcase
+uv run --no-sync python scripts/showcase/studio/replay.py --all \
+    --data scripts/showcase/mcp/data --prefix mcp_ --out docs/assets/showcase
+
+# drawing a new piece: name a scratch workspace; there is no default (see below for what
+# is refused)
+uv run --no-sync python scripts/showcase/mcp/mcpdraw.py --workspace /tmp/draw list
+uv run --no-sync python scripts/showcase/mcp/mcpdraw.py --workspace /tmp/draw prompt chest "Draw a 48x48 treasure chest ..."
+uv run --no-sync python scripts/showcase/mcp/mcpdraw.py --workspace /tmp/draw call chest create_sprite --args-file args.json
+uv run --no-sync python scripts/showcase/mcp/mcpdraw.py --workspace /tmp/draw extract chest --out scripts/showcase/mcp/data/chest.json
+```
+
+The images are `mcp_<piece>.png` or `.gif` at the same scales as the studio ones:
+`mcp_chest.png`, `mcp_potion.png`, `mcp_potion_sonnet.png`, `mcp_potion_fable.png`,
+`mcp_campfire.gif`, `mcp_knight.gif`, `mcp_dungeon.png`, `mcp_mage_opus.gif` and
+`mcp_mage_fable.gif`, in `docs/assets/showcase`. Replayed
+into a fresh folder and compared frame by frame with the recorded `.aseprite` files (size,
+colour mode, palette size, tags, layers, durations and every pixel), all nine are identical,
+and a second replay writes the same bytes. The recordings are not in the repository, so that
+comparison is run by hand; what the verifier repeats is the byte comparison of the images
+(group `mcp`). The chest and the Opus potion each have one refused call in the data file,
+marked and skipped on replay as in the studio set.
+
+[`mcp/stats.json`](mcp/stats.json) holds the numbers the README shows. The records of every
+call each agent made (the tool, its arguments, whether the server refused it) are committed
+in [`mcp/records/`](mcp/records), and [`mcp/stats.py`](mcp/stats.py) counts from them, per
+piece: `calls` (every call recorded, reads and previews included), `refused`,
+`drawing_calls` (the write calls the replay runs) and the tools the server accepted, with
+how many calls to each. `stats.py --write` regenerates `stats.json`, and `--tool-table`
+prints the table of tools per piece that the README carries, verbatim.
+
+`stats.py --check` recounts calls, refused, drawing calls and tools from the committed
+records and compares them with `stats.json`, the data files and the numbers typed in the
+README and `docs/STUDIO_COSTS.md`; a test runs the same check. The minutes and the model
+names are not counted: they are the artists' own notes, self-reported, and nothing checks
+them (`approximate` marks the minutes that said "about"). The helper scripts the models ran
+to compute pixel maps are not in the repository: only the calls they produced are.
 
 ## What these scripts assert
 

@@ -1,0 +1,1 @@
+Draw a 48x48 treasure chest as heroes/chest.aseprite, closed, three-quarter view, lit from the top left: dark wood planks, iron bands with rivets and corner caps, a brass lock plate that catches the light, and a soft contact shadow on the ground. Transparent background, a clean dark outline, one colour ramp per material.

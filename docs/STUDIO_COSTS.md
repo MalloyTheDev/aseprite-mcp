@@ -58,6 +58,47 @@ One run each. Which model costs more on one prompt says little about the next: t
 mage made 22 requests to the Opus mage's 38, and more tool calls, and cost more. Fable 5.2's input, output and cache-write
 prices are twice Opus 5.5's; cache reads cost the same.
 
+## The same prompts through the MCP server
+
+The nine prompts were drawn again through the plain MCP server, by the same model, in an MCP
+client on a subscription (see the [README](../README.md#the-same-prompts-through-the-mcp-server)).
+A subscription has no per-piece price, so the right-hand columns count tool calls and the
+minutes the artist noted, not dollars. The numbers are in
+[`scripts/showcase/mcp/stats.json`](../scripts/showcase/mcp/stats.json), written from the
+records by `scripts/showcase/mcp/stats.py`.
+
+| Piece | Model | Studio cost | Studio wall time | Studio tool calls | MCP tool calls | MCP minutes (self-reported) |
+| --- | --- | --- | --- | --- | --- | --- |
+| chest | Opus 5.5 | $1.09 | 9:37 | 16 | 31 | 5.7 min |
+| potion | Opus 5.5 | $0.27 | 4:46 | 6 | 22 | 2.5 min |
+| campfire | Opus 5.5 | $1.50 | 9:57 | 36 | 29 | 2.8 min |
+| knight | Opus 5.5 | $1.36 | n/a (resumed) | 33 | 44 | 4.2 min |
+| dungeon | Opus 5.5 | $2.33 | 15:56 | 25 | 31 | 2.9 min |
+| potion_sonnet | Sonnet 5.5 | $0.25 | 2:06 | 10 | 14 | about 2 min |
+| potion_fable | Fable 5.2 | $0.83 | 2:13 | 5 | 9 | about 2 min |
+| mage_opus | Opus 5.5 | $3.35 | 18:25 | 58 | 108 | 9.1 min |
+| mage_fable | Fable 5.2 | $5.57 | 15:10 | 75 | 75 | about 6 min |
+
+Read it with these caveats:
+
+- **Different sessions, one run each.** The studio runs and the MCP runs are separate
+  sessions with different clients, and each piece was drawn once
+  per route. Neither column is a repeat of the other.
+- **The minutes are self-reported.** The MCP minutes are the artist's own clock notes, not a
+  measurement ("about" where the note said so). The studio wall time is measured and
+  includes its review pass and any waiting.
+- **Tool calls are not the same thing.** The studio counts the calls its agent made
+  including reads; the MCP count is every call recorded, reads and previews included, and
+  an agent in an MCP client can run code, and all three models wrote small helper scripts
+  to compute some or all of the pixel maps they sent (the studio's agent has no code
+  execution; the helper scripts are not in the repository). A call can therefore carry more
+  drawing than a hand-written one. Which tools each piece used (the ones the
+  server accepted) is in the README's table and in
+  [`scripts/showcase/mcp/stats.json`](../scripts/showcase/mcp/stats.json), counted from the
+  recorded calls in [`scripts/showcase/mcp/records/`](../scripts/showcase/mcp/records).
+- **No ranking.** None of this says which route draws better or is cheaper for you: one is
+  billed per use on an API key and the other runs inside a subscription.
+
 ## Prices
 
 Dollars per million tokens, as the studio prices a request (`PRICES` in

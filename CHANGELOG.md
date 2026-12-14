@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **The same nine prompts through the plain MCP server, replayable.** Nine more showcase
+  pieces (`docs/assets/showcase/mcp_<piece>.png` or `.gif`) answer the studio prompts,
+  drawn by Opus 5.5 (six), Fable 5.2 (two) and Sonnet 5.5 (one) in an MCP client on a
+  subscription. `scripts/showcase/mcp/mcpdraw.py` is the recording client (it takes a
+  scratch workspace with `--workspace` and refuses the server's default one), `extract`
+  writes `scripts/showcase/mcp/data/<piece>.json`, and `studio/replay.py` rebuilds them with
+  the new `--data` and `--prefix` options (the studio set is unchanged and byte-identical).
+  `scripts/verify_showcase.py` has a new group `mcp`, so a full run is 37 files. The
+  README shows the nine beside the studio set with their tool-call counts and the minutes the
+  artists noted, which are self-reported; `scripts/showcase/mcp/stats.json` is written by
+  `stats.py` from the records and checked against the data by a test, and
+  `docs/STUDIO_COSTS.md` compares them with the studio runs. Tests: `tests/test_mcpdraw.py`
+  (pure) and `tests/test_mcpdraw_live.py` (editor tier).
+
 - **Studio: a file changed outside the studio is noticed (issue 303).** A pixel write
   carries the stamp (modification time and size) the studio last read for the file, and the
   server refuses it with `stale: true` (HTTP 409) when the file has changed since, writing
@@ -34,8 +48,9 @@ All notable changes to this project are documented here. The format is based on
   before and after it is committed. The hand-made `studio.png` is pinned by SHA-256 in
   `HAND_MADE` (a retaken screenshot needs the pin updated). Untracked generator scripts and
   images are held to the table as well. Where git cannot say what `HEAD` holds it prints
-  "working tree only" and a note; `check_docs.py` prints a note in the same case. A full run counts 28 files: the 27 regenerated
-  images and the pinned screenshot (28 identical of 28); `--only` leaves the screenshot out.
+  "working tree only" and a note; `check_docs.py` prints a note in the same case. A full run counts 37 files: the 36 regenerated
+  images (the studio and MCP groups included) and the pinned screenshot (37 identical of 37);
+  `--only` leaves the screenshot out.
 
 - **Docs check: links and paths must be tracked.** `scripts/check_docs.py` requires a
   relative link, or a backticked repository path, to point at a file git tracks when the
