@@ -18,6 +18,7 @@ from typing import NamedTuple
 from ..app import mcp
 from ..core import indexed, quality, validation
 from ..core.errors import ExportError, ValidationFailed
+from ..core.exportplan import unsafe_name
 from ..core.limits import (
     MAX_BATCH_OPERATIONS,
     MAX_COLOR_LIST_LENGTH,
@@ -301,6 +302,15 @@ def export_game_asset_bundle(
     gif_rel = rel(f"{base}.gif")
     sheet_rel = rel(f"{base}_sheet.png")
     sheet_data_rel = rel(f"{base}_sheet.json")
+    # A tag's name becomes part of a filename here, so it must not make or leave a folder,
+    # even one inside the workspace: a tag called "../../x" or ".studio/undo/x" is a label,
+    # not a path. Refused before anything is written.
+    for tag in info["tags"]:
+        why = unsafe_name(str(tag["name"]))
+        if why:
+            raise ExportError(
+                f"The tag {tag['name']!r} cannot name a file, because {why}. Nothing was "
+                "bundled. Rename the tag with set_tag and bundle again.")
     tag_rels = [(t["name"], rel(f"{base}_{t['name']}.gif")) for t in info["tags"]]
     manifest_rel = rel("manifest.json")
 

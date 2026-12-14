@@ -1,0 +1,59 @@
+name: Studio build
+
+# Builds the packaged Aseprite Studio for Windows and keeps the zip and its SHA-256 as a
+# workflow artifact. A maintainer starts it by hand, from the Actions tab; nothing here
+# runs on a push, a pull request or a tag.
+#
+# It publishes nothing. There is no release, no upload to any store and no write to the
+# repository: the artifact is a file the maintainer can download, inspect and then
+# decide what to do with. Whether and how to publish the binary is a decision for them,
+# not for this workflow.
+on:
+  workflow_dispatch:
+
+# Least privilege: read the repository and nothing else. Uploading a workflow artifact
+# does not need a token permission, which is why no write scope is granted.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      # Pinned to commit SHAs, as in ci.yml; Dependabot keeps them current and annotates
+      # the version. persist-credentials: false for the same reason as there: later steps
+      # run third-party code, and nothing here pushes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      # 3.12 is the Python the packaged app was proven on.
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      # --locked: the committed uv.lock is what gets installed, PyInstaller included
+      # (the `package` group). Nothing is fetched unpinned at build time.
+      - name: Install dependencies
+        run: uv sync --locked --python 3.12 --extra studio --group package
+
+      # Builds, then checks the result (nothing forbidden in the folder, the console
+      # executable serves a page identical to the source's) and zips it. It never opens
+      # a window.
+      - name: Build and check the package
+        run: uv run --no-sync python scripts/build_studio.py
+
+      - name: Keep the zip and its hash
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aseprite-studio-windows
+          path: |
+            dist/aseprite-studio-*-windows-*.zip
+            dist/aseprite-studio-*-windows-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+          # The zip is already compressed; compressing it again only costs time.
+          compression-level: 0

@@ -28,7 +28,6 @@ from aseprite_mcp import server  # noqa: F401  importing registers every tool
 from aseprite_mcp.app import mcp
 from aseprite_mcp.core import config, limits, luagen, metadata
 from aseprite_mcp.core.errors import ExportError, ValidationFailed, WorkspaceError
-from aseprite_mcp.core.paths import ensure_output_pattern, expansion_matches
 from aseprite_mcp.core.runner import _run_bounded, _truncate
 from aseprite_mcp.tools import brushes, cels, export, image, reference, slices, sprite, text
 from aseprite_mcp.tools import inspect as inspect_tools
@@ -104,69 +103,59 @@ def test_scale_sprite_rejects_bad_factor(ws, factor):
 
 
 # ====================================================== pattern no-clobber
-def test_pattern_refuses_when_expansion_exists(ws):
-    (ws / "frames").mkdir()
-    (ws / "frames" / "walk_1.png").write_bytes(b"x")
-    with pytest.raises(WorkspaceError, match="would overwrite"):
-        ensure_output_pattern("frames/walk_{frame}.png")
+# The pattern exports work out every filename in Python (`core.exportplan`) and check
+# each one as a single output is checked. The sprite's names are read by one launch; here
+# the reader is replaced so these stay in the pure tier, and the writer must not run.
+@pytest.fixture
+def planned(ws, monkeypatch):
+    from aseprite_mcp.core import exportplan
 
+    _ase(ws / "s.aseprite", 4, 4, 2)
+    found = exportplan.Sprite(layers=[exportplan.Layer("run", -1, True)],
+                              tags=[("run", 1, 2)], durations=[100, 100])
+    monkeypatch.setattr(export, "_read_sprite", lambda src: found)
 
-def test_pattern_allows_a_clean_directory(ws):
-    out = ensure_output_pattern("frames/walk_{frame}.png")
-    assert out == (ws / "frames" / "walk_{frame}.png")
-
-
-def test_pattern_overwrite_opt_in(ws):
-    (ws / "frames").mkdir()
-    (ws / "frames" / "walk_1.png").write_bytes(b"x")
-    assert ensure_output_pattern("frames/walk_{frame}.png", overwrite=True)
-
-
-def test_pattern_does_not_match_unrelated_files(ws):
-    (ws / "frames").mkdir()
-    (ws / "frames" / "idle_1.png").write_bytes(b"x")
-    ensure_output_pattern("frames/walk_{frame}.png")  # different stem: no conflict
-
-
-def test_pattern_literals_are_glob_escaped(ws):
-    """A literal '[' in the name must match itself, not act as a character class.
-
-    Unescaped, the glob 'a[b]_*.png' matches the file 'ab_1.png', a false conflict
-    that would block a perfectly good export. Escaped, it only matches a real
-    'a[b]_1.png'.
-    """
-    (ws / "ab_1.png").write_bytes(b"x")
-    ensure_output_pattern("a[b]_{frame}.png")  # no false conflict
-
-
-def test_pattern_placeholder_in_directory_component(ws):
-    (ws / "tag_run").mkdir()
-    (ws / "tag_run" / "f.png").write_bytes(b"x")
-    with pytest.raises(WorkspaceError, match="would overwrite"):
-        ensure_output_pattern("tag_{tag}/f.png")
-
-
-def test_expansion_matches_handles_plain_paths(ws):
-    (ws / "plain.png").write_bytes(b"x")
-    assert expansion_matches(ws / "plain.png") == [ws / "plain.png"]
-    assert expansion_matches(ws / "absent.png") == []
+    def writes(*_args, **_kwargs):
+        raise AssertionError("the export wrote although it should have been refused")
+    monkeypatch.setattr(export, "run_lua", writes)
+    return ws
 
 
 @pytest.mark.parametrize(
-    "call",
+    "call, taken",
     [
-        lambda: export.export_frames("s.aseprite", "out/f_{frame}.png"),
-        lambda: export.export_tags("s.aseprite", "out/{tag}.png"),
-        lambda: export.export_layers("s.aseprite", "out/{layer}.png"),
+        (lambda: export.export_frames("s.aseprite", "out/f_{frame}.png"), "f_1.png"),
+        (lambda: export.export_tags("s.aseprite", "out/{tag}.png"), "run1.png"),
+        (lambda: export.export_layers("s.aseprite", "out/{layer}.png"), "run2.png"),
+        (lambda: export.export_frames("s.aseprite", "tag_{tag}/f{frame}.png"), "../tag_run/f0.png"),
     ],
 )
-def test_pattern_exports_are_no_clobber(ws, call):
-    """Previously these wrote straight over existing files with no way to object."""
-    (ws / "out").mkdir()
-    (ws / "out" / "f_1.png").write_bytes(b"x")
-    (ws / "out" / "run.png").write_bytes(b"x")
+def test_pattern_exports_are_no_clobber(planned, call, taken):
+    """Previously these wrote straight over existing files with no way to object; now the
+    exact file the export would write is the one checked."""
+    target = planned / "out" / taken
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")
     with pytest.raises(ExportError, match="would overwrite"):
         call()
+
+
+def test_a_pattern_export_ignores_files_it_would_not_write(planned, monkeypatch):
+    """The glob check refused for anything the pattern could match; the list refuses only
+    for a file the export would really write."""
+    (planned / "out").mkdir()
+    (planned / "out" / "idle_1.png").write_bytes(b"x")
+    (planned / "out" / "f_9.png").write_bytes(b"x")
+    written = []
+
+    def write(_body, args, **_kwargs):
+        for item in args["items"]:
+            pathlib.Path(item["path"]).write_bytes(b"png")
+            written.append(pathlib.Path(item["path"]).name)
+        return {"written": len(args["items"])}
+    monkeypatch.setattr(export, "run_lua", write)
+    result = export.export_frames("s.aseprite", "out/f_{frame}.png")
+    assert written == ["f_0.png", "f_1.png"] and result["count"] == 2
 
 
 @pytest.mark.parametrize(

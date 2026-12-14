@@ -1,0 +1,112 @@
+{
+ "piece": "potion",
+ "file": "heroes/potion.aseprite",
+ "prompt": "Draw a 32x32 health potion icon as heroes/potion.aseprite: a round glass flask with a short neck, red liquid filling two thirds with a darker band at the bottom and a bright surface line, a cork stopper, a glass highlight on the upper left and a small rim light on the lower right. Lit from the top left, transparent background, a clean dark outline, one colour ramp per material.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/potion.aseprite",
+    "width": 32,
+    "height": 32
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/potion.aseprite",
+    "legend": {
+     "O": "#1a1020",
+     "c": "#5a3520",
+     "k": "#8a5a32",
+     "K": "#b07c46",
+     "L": "#d4a468",
+     "g": "#4a5f80",
+     "G": "#7392b4",
+     "h": "#b4d4ec",
+     "H": "#f0faff",
+     "1": "#5a0f22",
+     "2": "#8c1a2c",
+     "3": "#c42a32",
+     "4": "#e8583e",
+     "5": "#ff9a70"
+    },
+    "rows": [
+     "................................",
+     "............OOOOOOOO............",
+     "...........OLKkkkkccO...........",
+     "...........OKKkckkccO...........",
+     "...........OKkkkkcccO...........",
+     "...........OhHhGGGggO...........",
+     "...........OOhGGGggOO...........",
+     "............OhGGGggO............",
+     "............OhGGGggO............",
+     "............OhGGGggO............",
+     "..........OOGhhGGGGgOO..........",
+     ".........OGhHhGGGGGGggO.........",
+     "........OGhHhGGGGGGGGggO........",
+     ".......OGHhGGGGGGGGGGGggO.......",
+     ".......OhHGGGGGGGGGGGGggO.......",
+     "......OhHGGGGGGGGGGGGGGggO......",
+     "......OH55555555555555544O......",
+     ".....Oh4443333333333332222O.....",
+     ".....O44433333333333332222O.....",
+     ".....O44333333333333332222O.....",
+     ".....O43333333333333322222O.....",
+     ".....O33333333333333322222O.....",
+     ".....O33333333333333222222O.....",
+     "......O333333333332222224O......",
+     "......O233333333222222224O......",
+     ".......O2222222222222224O.......",
+     ".......O1111111111111141O.......",
+     "........O11111111111141O........",
+     ".........O111111111141O.........",
+     "..........OO11111111OO..........",
+     "............OOOOOOOO............",
+     "................................"
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/potion.aseprite",
+    "operations": [
+     {
+      "op": "rename_layer",
+      "args": {
+       "layer": "Layer 1",
+       "new_name": "potion"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/potion.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "potion",
+       "from": "#8c1a2c",
+       "to": "#9c2030",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "potion",
+       "from": "#5a0f22",
+       "to": "#721628",
+       "tolerance": 0
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,1205 @@
+{
+ "piece": "chest",
+ "file": "heroes/chest.aseprite",
+ "prompt": "Draw a 48x48 treasure chest as heroes/chest.aseprite, closed, three-quarter view, lit from the top left: dark wood planks, iron bands with rivets and corner caps, a brass lock plate that catches the light, and a soft contact shadow on the ground. Transparent background, a clean dark outline, one colour ramp per material.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "width": 48,
+    "height": 48
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#6b4228",
+    "steps": 5,
+    "chroma": 0.45,
+    "hue_shift": 20,
+    "light_range": 0.45
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#5a6270",
+    "steps": 4,
+    "chroma": 0.15,
+    "hue_shift": 10,
+    "light_range": 0.5
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#c8962a",
+    "steps": 4,
+    "chroma": 0.65,
+    "hue_shift": 25,
+    "light_range": 0.55
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "operations": [
+     {
+      "op": "rename_layer",
+      "args": {
+       "layer": "Layer 1",
+       "new_name": "chest"
+      }
+     },
+     {
+      "op": "fill_rectangle",
+      "args": {
+       "layer": "chest",
+       "x": 4,
+       "y": 15,
+       "width": 32,
+       "height": 24,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 5,
+       "y1": 14,
+       "x2": 36,
+       "y2": 14,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 6,
+       "y1": 13,
+       "x2": 37,
+       "y2": 13,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 7,
+       "y1": 12,
+       "x2": 38,
+       "y2": 12,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 8,
+       "y1": 11,
+       "x2": 39,
+       "y2": 11,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 9,
+       "y1": 10,
+       "x2": 40,
+       "y2": 10,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 10,
+       "y1": 9,
+       "x2": 41,
+       "y2": 9,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 36,
+       "y1": 15,
+       "x2": 36,
+       "y2": 38,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 37,
+       "y1": 14,
+       "x2": 37,
+       "y2": 37,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 38,
+       "y1": 13,
+       "x2": 38,
+       "y2": 36,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 39,
+       "y1": 12,
+       "x2": 39,
+       "y2": 35,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 40,
+       "y1": 11,
+       "x2": 40,
+       "y2": 34,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 10,
+       "x2": 41,
+       "y2": 33,
+       "color": "#412519"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "operations": [
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "chest",
+       "cx": 23,
+       "cy": 40,
+       "rx": 22,
+       "ry": 3,
+       "color": "#1a0f0c50"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "chest",
+       "cx": 22,
+       "cy": 40,
+       "rx": 17,
+       "ry": 2,
+       "color": "#1a0f0c90"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 0,
+    "y": 8,
+    "legend": {
+     "O": "#0d0707",
+     "a": "#412519",
+     "b": "#6b4228",
+     "c": "#946438",
+     "d": "#bb894b",
+     "e": "#170c09",
+     "i": "#20252b",
+     "j": "#444d5c",
+     "k": "#68748d",
+     "l": "#979fb2",
+     "p": "#543112",
+     "q": "#a17022",
+     "r": "#d8b548",
+     "s": "#e9e096"
+    },
+    "rows": [
+     "..........OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO......",
+     ".........Occccclkjcccccccccccccccclkjccccc0.....",
+     "........Occccclkjcccccccccccccccclkjcccccb0.....",
+     ".......Obbbbblkjbbbbbbbbbbbbbbbblkjbbbbbba0.....",
+     "......Occccclkjcccdddcccccccccclkjcccccbaa0.....",
+     ".....Occccclkjcccccccccddddccclkjcccccbaaa0.....",
+     "....Odddddllkddddddddddddddddllkdddddbaaaa0.....",
+     "...Olllkjllkacccccccccccccccllkallllljaaaaa0.....",
+     "...Olkljblkjabbbbbppppabbbbblkjabklkjaaaae0.....",
+     "...Olkibblljabbbbbpsrpabbbbbllljabbikjaaaeb0.....",
+     "...Oljbbblijabbbbbprrpabbaablijabbbkjaaeba0.....",
+     "...Okbbbblkjabaabbprqpabbbbblkjabbbkjaebaa0.....",
+     "...Oaaaaalkjaaaaaapqqpaaaaaalkjaaaakjebaaa0.....",
+     "...OOOOOOOOOOOOOOOpqppOOOOOOOOOOOOOkjbaaaa0.....",
+     "...Oaaaaalkjaaaaprrrrrqpaaaalkjaaaakjaaaae0.....",
+     "...Obbbbblkjabbbprsrrqqpabbblkjabbbkjaaaeb0.....",
+     "...ObbbbblljababprrOOqqpabbbllljabbbkjaaeba0.....",
+     "...Obbbbblijabbbprq00qqpababliijabbbkjaebaa0....."
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "operations": [
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 8,
+       "y1": 11,
+       "x2": 39,
+       "y2": 11,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 5,
+       "y1": 14,
+       "x2": 36,
+       "y2": 14,
+       "color": "#bb894b"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 18,
+       "y1": 12,
+       "x2": 20,
+       "y2": 12,
+       "color": "#bb894b"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 23,
+       "y1": 13,
+       "x2": 26,
+       "y2": 13,
+       "color": "#bb894b"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 15,
+       "y1": 9,
+       "x2": 10,
+       "y2": 14,
+       "color": "#979fb2"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 16,
+       "y1": 9,
+       "x2": 11,
+       "y2": 14,
+       "color": "#68748d"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 17,
+       "y1": 9,
+       "x2": 12,
+       "y2": 14,
+       "color": "#444d5c"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 34,
+       "y1": 9,
+       "x2": 29,
+       "y2": 14,
+       "color": "#979fb2"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 35,
+       "y1": 9,
+       "x2": 30,
+       "y2": 14,
+       "color": "#68748d"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 36,
+       "y1": 9,
+       "x2": 31,
+       "y2": 14,
+       "color": "#444d5c"
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "pixels": [
+        {
+         "x": 11,
+         "y": 14,
+         "color": "#979fb2"
+        },
+        {
+         "x": 12,
+         "y": 14,
+         "color": "#68748d"
+        },
+        {
+         "x": 30,
+         "y": 14,
+         "color": "#979fb2"
+        },
+        {
+         "x": 31,
+         "y": 14,
+         "color": "#68748d"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 10,
+       "x2": 37,
+       "y2": 14,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 15,
+       "x2": 35,
+       "y2": 15,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 20,
+       "x2": 35,
+       "y2": 20,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 22,
+       "x2": 35,
+       "y2": 22,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 26,
+       "x2": 35,
+       "y2": 26,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 28,
+       "x2": 35,
+       "y2": 28,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 32,
+       "x2": 35,
+       "y2": 32,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 34,
+       "x2": 35,
+       "y2": 34,
+       "color": "#946438"
+      }
+     },
+     {
+      "op": "fill_rectangle",
+      "args": {
+       "layer": "chest",
+       "x": 4,
+       "y": 35,
+       "width": 32,
+       "height": 3,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 38,
+       "x2": 35,
+       "y2": 38,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 12,
+       "y1": 15,
+       "x2": 12,
+       "y2": 38,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 31,
+       "y1": 15,
+       "x2": 31,
+       "y2": 38,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 27,
+       "x2": 35,
+       "y2": 27,
+       "color": "#170c09"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 33,
+       "x2": 35,
+       "y2": 33,
+       "color": "#170c09"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 9,
+       "y1": 15,
+       "x2": 9,
+       "y2": 38,
+       "color": "#979fb2"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 10,
+       "y1": 15,
+       "x2": 10,
+       "y2": 38,
+       "color": "#68748d"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 11,
+       "y1": 15,
+       "x2": 11,
+       "y2": 38,
+       "color": "#444d5c"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 28,
+       "y1": 15,
+       "x2": 28,
+       "y2": 38,
+       "color": "#979fb2"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 29,
+       "y1": 15,
+       "x2": 29,
+       "y2": 38,
+       "color": "#68748d"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 30,
+       "y1": 15,
+       "x2": 30,
+       "y2": 38,
+       "color": "#444d5c"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 4,
+       "y1": 21,
+       "x2": 34,
+       "y2": 21,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 35,
+       "y1": 15,
+       "x2": 35,
+       "y2": 38,
+       "color": "#68748d"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 36,
+       "y1": 15,
+       "x2": 36,
+       "y2": 38,
+       "color": "#444d5c"
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "pixels": [
+        {
+         "x": 10,
+         "y": 15,
+         "color": "#979fb2"
+        },
+        {
+         "x": 11,
+         "y": 15,
+         "color": "#68748d"
+        },
+        {
+         "x": 29,
+         "y": 15,
+         "color": "#979fb2"
+        },
+        {
+         "x": 30,
+         "y": 15,
+         "color": "#68748d"
+        },
+        {
+         "x": 9,
+         "y": 38,
+         "color": "#68748d"
+        },
+        {
+         "x": 10,
+         "y": 38,
+         "color": "#444d5c"
+        },
+        {
+         "x": 28,
+         "y": 38,
+         "color": "#68748d"
+        },
+        {
+         "x": 29,
+         "y": 38,
+         "color": "#444d5c"
+        },
+        {
+         "x": 37,
+         "y": 37,
+         "color": "#412519"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "color": "#979fb2",
+       "pixels": [
+        {
+         "x": 10,
+         "y": 17
+        },
+        {
+         "x": 10,
+         "y": 24
+        },
+        {
+         "x": 10,
+         "y": 30
+        },
+        {
+         "x": 10,
+         "y": 36
+        },
+        {
+         "x": 29,
+         "y": 17
+        },
+        {
+         "x": 29,
+         "y": 24
+        },
+        {
+         "x": 29,
+         "y": 30
+        },
+        {
+         "x": 29,
+         "y": 36
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "color": "#20252b",
+       "pixels": [
+        {
+         "x": 10,
+         "y": 18
+        },
+        {
+         "x": 10,
+         "y": 25
+        },
+        {
+         "x": 10,
+         "y": 31
+        },
+        {
+         "x": 10,
+         "y": 37
+        },
+        {
+         "x": 29,
+         "y": 18
+        },
+        {
+         "x": 29,
+         "y": 25
+        },
+        {
+         "x": 29,
+         "y": 31
+        },
+        {
+         "x": 29,
+         "y": 37
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 16,
+       "x2": 37,
+       "y2": 20,
+       "color": "#170c09"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 17,
+       "x2": 37,
+       "y2": 21,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 22,
+       "x2": 37,
+       "y2": 26,
+       "color": "#170c09"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 23,
+       "x2": 37,
+       "y2": 27,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 28,
+       "x2": 37,
+       "y2": 32,
+       "color": "#170c09"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 29,
+       "x2": 37,
+       "y2": 33,
+       "color": "#6b4228"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 10,
+       "y1": 8,
+       "x2": 41,
+       "y2": 8,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 9,
+       "y1": 9,
+       "x2": 4,
+       "y2": 14,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 3,
+       "y1": 15,
+       "x2": 3,
+       "y2": 38,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 42,
+       "y1": 9,
+       "x2": 42,
+       "y2": 33,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 41,
+       "y1": 34,
+       "x2": 37,
+       "y2": 38,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 3,
+       "y1": 39,
+       "x2": 36,
+       "y2": 39,
+       "color": "#0d0707"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 24,
+       "y1": 23,
+       "x2": 24,
+       "y2": 28,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 17,
+       "y1": 29,
+       "x2": 24,
+       "y2": 29,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "chest",
+       "x1": 22,
+       "y1": 16,
+       "x2": 22,
+       "y2": 19,
+       "color": "#412519"
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "color": "#412519",
+       "pixels": [
+        {
+         "x": 25,
+         "y": 18
+        },
+        {
+         "x": 26,
+         "y": 18
+        },
+        {
+         "x": 14,
+         "y": 19
+        },
+        {
+         "x": 15,
+         "y": 19
+        },
+        {
+         "x": 14,
+         "y": 24
+        },
+        {
+         "x": 26,
+         "y": 25
+        },
+        {
+         "x": 19,
+         "y": 30
+        },
+        {
+         "x": 20,
+         "y": 30
+        },
+        {
+         "x": 21,
+         "y": 30
+        },
+        {
+         "x": 25,
+         "y": 31
+        },
+        {
+         "x": 26,
+         "y": 31
+        },
+        {
+         "x": 16,
+         "y": 36
+        },
+        {
+         "x": 17,
+         "y": 36
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "chest",
+       "color": "#bb894b",
+       "pixels": [
+        {
+         "x": 18,
+         "y": 34
+        },
+        {
+         "x": 19,
+         "y": 34
+        },
+        {
+         "x": 20,
+         "y": 34
+        },
+        {
+         "x": 15,
+         "y": 28
+        },
+        {
+         "x": 16,
+         "y": 28
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 16,
+    "y": 16,
+    "legend": {
+     "O": "#0d0707",
+     "p": "#543112",
+     "q": "#a17022",
+     "r": "#d8b548",
+     "s": "#e9e096"
+    },
+    "rows": [
+     "..pppp..",
+     "..psrp..",
+     "..prrp..",
+     "..prqp..",
+     "..pqqp..",
+     "..pqpp..",
+     "prrrrrqp",
+     "prsrrqqp",
+     "prrOOqqp",
+     "prqOOqqp",
+     "pqqqOqpp",
+     "pqqqqqpp",
+     "OppppppO"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 4,
+    "y": 15,
+    "legend": {
+     "i": "#20252b",
+     "j": "#444d5c",
+     "k": "#68748d",
+     "l": "#979fb2"
+    },
+    "rows": [
+     "lllkj",
+     "lklj.",
+     "lki..",
+     "lj...",
+     "k...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 4,
+    "y": 34,
+    "legend": {
+     "i": "#20252b",
+     "j": "#444d5c",
+     "k": "#68748d",
+     "l": "#979fb2"
+    },
+    "rows": [
+     "k....",
+     "lj...",
+     "lkl..",
+     "lkij.",
+     "kkjjj"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 31,
+    "y": 15,
+    "legend": {
+     "i": "#20252b",
+     "j": "#444d5c",
+     "k": "#68748d",
+     "l": "#979fb2"
+    },
+    "rows": [
+     ".llll",
+     "..klk",
+     "...ik"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 31,
+    "y": 35,
+    "legend": {
+     "i": "#20252b",
+     "j": "#444d5c",
+     "k": "#68748d",
+     "l": "#979fb2"
+    },
+    "rows": [
+     "...kk",
+     "..klk",
+     ".kkik",
+     "jjjjj"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/chest.aseprite",
+    "layer": "chest",
+    "x": 38,
+    "y": 33,
+    "legend": {
+     "m": "#1a0f0c50",
+     "n": "#1a0f0c90"
+    },
+    "rows": [
+     ".....m",
+     "....nm",
+     "...nmm",
+     "..nnmm",
+     ".nnnmm",
+     "nnnmm."
+    ]
+   }
+  }
+ ]
+}

@@ -125,3 +125,108 @@ def test_render_preview_returns_the_sheet_from_one_render():
     second_panel = GAP + SIZE * SCALE + GAP
     assert sheet.convert("RGB").getpixel((second_panel + 30, TOP + 30)) == (0, 0, 0)
     assert sheet.convert("RGB").getpixel((second_panel + 2, TOP + 2)) == (255, 255, 255)
+
+
+# ---------------------------------------------------------------- several frames, one image
+@pytest.mark.pure
+@pytest.mark.parametrize("frames, match", [
+    ([], "frames is empty"),
+    (list(range(1, 18)), "at most 16"),
+    ([0, 1], "whole frame numbers from 1"),
+    ([1, True], "whole frame numbers from 1"),
+])
+def test_bad_frame_lists_are_refused_before_launch(monkeypatch, frames, match):
+    monkeypatch.setattr(inspect, "run_lua", lambda *a, **k: pytest.fail("Aseprite was launched"))
+    with pytest.raises(ValidationFailed, match=match):
+        inspect.render_preview("pv/x.aseprite", frames=frames)
+
+
+@pytest.mark.pure
+def test_frames_are_columns_and_views_are_rows():
+    frame = PILImage.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    frame.putpixel((0, 0), YELLOW)
+    other = PILImage.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    other.putpixel((1, 0), BLUE)
+    sheet = PILImage.open(io.BytesIO(inspect._grid_sheet(
+        [1, 3], [frame, other], ["color", "silhouette"], SCALE))).convert("RGB")
+    cell = SIZE * SCALE
+    column = (sheet.width - 3 * GAP) // 2      # at least the panel, wider for a long label
+    assert column >= cell and sheet.height == 3 * GAP + 2 * (inspect._LABEL_H + cell)
+    assert sheet.getpixel((GAP + 1, TOP + 1)) == YELLOW[:3]
+    assert sheet.getpixel((2 * GAP + column + SCALE + 1, TOP + 1)) == BLUE[:3]
+    second_row = TOP + cell + GAP + inspect._LABEL_H
+    assert sheet.getpixel((GAP + 1, second_row + 1)) == (0, 0, 0)
+
+
+@pytest.mark.pure
+def test_a_strip_too_large_even_at_1x_is_refused_from_the_header_before_launch(monkeypatch, tmp_path):
+    """16 frames of a 4096 px sprite were all rendered (about a gigabyte) before the sheet
+    was found too large; the header says so first."""
+    from aseprite_mcp.core import asefile
+
+    monkeypatch.setattr(inspect, "resolve_path", lambda _name: tmp_path / "big.aseprite")
+    (tmp_path / "big.aseprite").write_bytes(b"")
+    monkeypatch.setattr(asefile, "read_header",
+                        lambda _p: asefile.AseHeader(width=4096, height=4096, frames=16))
+    monkeypatch.setattr(inspect, "run_lua", lambda *a, **k: pytest.fail("Aseprite was launched"))
+    monkeypatch.setattr(inspect, "run_cli", lambda *a, **k: pytest.fail("Aseprite was launched"))
+    with pytest.raises(ValidationFailed, match="even at 1x"):
+        inspect.render_preview("big.aseprite", frames=list(range(1, 17)))
+    monkeypatch.setattr(asefile, "read_header",
+                        lambda _p: asefile.AseHeader(width=1200, height=40, frames=2))
+    with pytest.raises(ValidationFailed, match="2 frames of 1200x40"):
+        inspect.render_preview("big.aseprite", frames=[1, 2])
+
+
+@pytest.mark.pure
+def test_one_frame_in_frames_takes_the_single_frame_route(monkeypatch, tmp_path):
+    """A list of one frame is shown as `frame=` shows it, so an oversized frame comes
+    back at 1x as it does there instead of being refused as a strip."""
+    from aseprite_mcp.core import asefile
+
+    monkeypatch.setattr(inspect, "resolve_path", lambda _name: tmp_path / "big.aseprite")
+    (tmp_path / "big.aseprite").write_bytes(b"")
+    monkeypatch.setattr(asefile, "read_header",
+                        lambda _p: asefile.AseHeader(width=4096, height=4096, frames=3))
+    monkeypatch.setattr(inspect, "run_lua", lambda *a, **k: pytest.fail("not a strip"))
+    seen = []
+
+    def cli(args):
+        seen.append(args)
+        out = args[args.index("--save-as") + 1]
+        PILImage.new("RGBA", (2, 2)).save(out)
+
+    monkeypatch.setattr(inspect, "run_cli", cli)
+    inspect.render_preview("big.aseprite", frames=[2], scale=8)
+    assert seen[0][seen[0].index("--frame-range") + 1] == "1,1"
+    assert seen[0][seen[0].index("--scale") + 1] == "1"
+    with pytest.raises(ValidationFailed, match="frame 4 does not exist"):
+        inspect.render_preview("big.aseprite", frames=[4])
+
+
+def test_several_frames_come_back_in_one_image_and_no_file_is_written(tmp_path, monkeypatch):
+    from aseprite_mcp.tools import frames as frame_tools
+
+    name = "pv/cycle.aseprite"
+    sprite.create_sprite(name, SIZE, SIZE, overwrite=True)
+    frame_tools.add_frame(name)
+    frame_tools.add_frame(name)
+    drawing.draw_rectangle(name, 0, 0, 4, 4, "#ff0000", filled=True, frame=1)
+    drawing.draw_rectangle(name, 8, 8, 4, 4, "#0000ff", filled=True, frame=3)
+    import tempfile
+
+    from aseprite_mcp.core import config
+    scratch = tmp_path / "temp"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    before = sorted(p.name for p in config.workspace().rglob("*"))
+    image = PILImage.open(io.BytesIO(
+        inspect.render_preview(name, frames=[3, 1], scale=SCALE).data)).convert("RGB")
+    assert sorted(p.name for p in config.workspace().rglob("*")) == before
+    assert list(scratch.iterdir()) == [], "the frames' temporary files and folder are gone"
+    cell = SIZE * SCALE
+    assert image.size == (3 * GAP + 2 * cell, 2 * GAP + inspect._LABEL_H + cell)
+    assert image.getpixel((GAP + 8 * SCALE + 2, TOP + 8 * SCALE + 2)) == (0, 0, 255), "frame 3 first"
+    assert image.getpixel((2 * GAP + cell + 2, TOP + 2)) == (255, 0, 0), "then frame 1"
+    with pytest.raises(ValidationFailed, match=r"frame\(s\) \[4\] do not exist"):
+        inspect.render_preview(name, frames=[1, 4])

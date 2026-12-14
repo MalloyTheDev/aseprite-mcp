@@ -176,7 +176,15 @@ def validate_operations(operations) -> list[dict]:
             raise ValidationFailed(
                 f"op {i}: unknown operation '{name}'. Known ops: {sorted(OP_SPECS)}."
             )
-        args = op.get("args", {})
+        # An operation written flat, {"op": "draw_line", "x1": 0, ...}, is what a caller
+        # writes when it has the tool's own arguments in mind. Its arguments are taken as
+        # written. Both at once is refused: which of two values was meant cannot be known.
+        flat = {key: value for key, value in op.items() if key not in ("op", "args")}
+        if flat and "args" in op:
+            raise ValidationFailed(
+                f"op {i} ({name}): put the tool's arguments under args; this operation also "
+                f"has {', '.join(repr(k) for k in sorted(flat))} beside it.")
+        args = op.get("args", flat)
         if not isinstance(args, dict):
             raise ValidationFailed(f"op {i} ({name}): 'args' must be an object.")
         args = _canonical_args(i, name, args)
@@ -197,7 +205,10 @@ def validate_operations(operations) -> list[dict]:
         for arg, (kind, required) in spec.items():
             if arg not in args or args[arg] is None:
                 if required:
-                    raise ValidationFailed(f"op {i} ({name}): missing required arg '{arg}'.")
+                    hint = (" Put the tool's arguments under args: "
+                            f'{{"op": "{name}", "args": {{...}}}}.' if not args else "")
+                    raise ValidationFailed(
+                        f"op {i} ({name}): missing required arg '{arg}'.{hint}")
                 continue
             value = args[arg]
             try:

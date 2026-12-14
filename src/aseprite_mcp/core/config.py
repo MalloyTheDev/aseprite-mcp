@@ -225,6 +225,10 @@ _RESERVED_DEVICE_STEMS = frozenset(
 )
 
 
+# Characters Windows does not allow in a file name (":" has its own message above them).
+_WINDOWS_FORBIDDEN = '"<>|?*' + "".join(chr(c) for c in range(1, 32))
+
+
 def _check_component(component: str, filename: str) -> None:
     """Reject a path component that Windows interprets as something other than a file.
 
@@ -249,6 +253,12 @@ def _check_component(component: str, filename: str) -> None:
             "NTFS alternate data stream rather than a file. A stream is invisible to "
             "every listing and export tool here, so it is refused."
         )
+    bad = next((ch for ch in component if ch in _WINDOWS_FORBIDDEN), None)
+    if bad is not None:
+        raise WorkspaceError(
+            f"Path component {component!r} in '{filename}' contains {bad!r}, which Windows "
+            "does not allow in a file name."
+        )
     stem = component.split(".", 1)[0].rstrip(" ")
     if stem.upper() in _RESERVED_DEVICE_STEMS:
         raise WorkspaceError(
@@ -256,6 +266,45 @@ def _check_component(component: str, filename: str) -> None:
             f"device name {stem.upper()}. Writing to a device discards the data and "
             "still reports success, so the name is refused. Pick another filename."
         )
+
+
+# Top-level workspace folders no tool may read or write, by `_folder_key`. Empty for the
+# MCP server; the studio reserves its own folder (conversations and the undo store live
+# there) when its session starts, so neither the page nor the model can name a file in it.
+_RESERVED: frozenset[str] = frozenset()
+
+
+def _folder_key(part: str) -> str:
+    """A folder name as a file system might take it: case ignored (Windows and macOS
+    volumes usually ignore it) and trailing dots and spaces dropped (Windows drops them).
+    A rule, never a question to the file system, so it is the same on every platform."""
+    return part.rstrip(". ").casefold()
+
+
+def reserve_folder(name: str) -> None:
+    """Refuse, from now on in this process, any path inside the workspace folder `name`,
+    in any spelling `_folder_key` takes for it and after symlinks are resolved."""
+    global _RESERVED
+    _RESERVED = _RESERVED | {_folder_key(name)}
+
+
+def is_reserved(name: str) -> bool:
+    """Whether a top-level workspace entry called `name` is a reserved folder."""
+    return bool(_RESERVED) and _folder_key(name) in _RESERVED
+
+
+def reserved_roots() -> list[str]:
+    """Where each reserved folder in the workspace really is (links resolved, case
+    normalised), for a tool that walks the workspace and must not report inside one."""
+    if not _RESERVED:
+        return []
+    ws = workspace()
+    try:
+        entries = os.listdir(ws)
+    except OSError:
+        return []
+    return [os.path.normcase(os.path.realpath(os.path.join(ws, e)))
+            for e in entries if is_reserved(e)]
 
 
 def resolve(filename: str, *, create_parent: bool = False) -> Path:
@@ -324,6 +373,20 @@ def resolve(filename: str, *, create_parent: bool = False) -> Path:
             raise WorkspaceError(
                 f"Path '{filename}' names the workspace directory itself, not a file "
                 f"in it ({ws}). Include a filename."
+            )
+
+    if _RESERVED:
+        # Both the name as given and where it resolves to: a link elsewhere in the
+        # workspace that points into the folder is refused as the folder itself is.
+        given = p.parts[0] if p.parts and not p.anchor else ""
+        try:
+            first = full.relative_to(ws).parts[:1]
+        except ValueError:
+            first = ()
+        if _folder_key(given) in _RESERVED or (first and _folder_key(first[0]) in _RESERVED):
+            raise WorkspaceError(
+                f"Path '{filename}' is inside a folder the studio keeps for itself. "
+                "Use a path elsewhere in the workspace."
             )
 
     if create_parent:

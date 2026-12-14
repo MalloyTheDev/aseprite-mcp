@@ -105,6 +105,27 @@ def test_tilemap_roundtrip():
     assert tm["tiles"][1][1] == 2
 
 
+def test_a_tile_is_painted_from_a_character_map():
+    """`rows` and `legend` as `draw_pixel_map` takes them: "." leaves the tile's own red,
+    "#00000000" erases, and the per-pixel form still works beside it."""
+    sprite.create_sprite("e/tp.aseprite", 8, 8, "rgb")
+    tilemap.create_tilemap_layer("e/tp.aseprite", "ground", 4, 4)
+    tilemap.add_tile("e/tp.aseprite", "ground", "#ff0000")
+    tilemap.set_tile("e/tp.aseprite", "ground", 0, 0, 1)
+    result = tilemap.paint_tile_pixels(
+        "e/tp.aseprite", "ground", 1,
+        rows=["ab..", "....", "...x", "...."],
+        legend={"a": "#0000ff", "b": "#00ff00", "x": "#00000000"})
+    assert result["pixels_written"] == 3 and "pixels_clipped" not in result
+    assert result["map_width"] == 4 and result["pixels_transparent"] == 13
+    tilemap.paint_tile_pixels("e/tp.aseprite", "ground", 1, [{"x": 0, "y": 3}], color="#ffffff")
+    rows = inspect.get_pixels("e/tp.aseprite", 0, 0, 4, 4)["pixels"]
+    assert rows[0][0].lower() == "#0000ffff" and rows[0][1].lower() == "#00ff00ff"
+    assert rows[0][2].lower() == "#ff0000ff", "a '.' leaves the pixel as it was"
+    assert rows[2][3].lower().endswith("00"), "#00000000 erases"
+    assert rows[3][0].lower() == "#ffffffff"
+
+
 def test_stamp_file():
     sprite.create_sprite("e/src.aseprite", 4, 4, "rgb", "#ff8800")
     export.export_png("e/src.aseprite", "e/src.png", 1, 1)

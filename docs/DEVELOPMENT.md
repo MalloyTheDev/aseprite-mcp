@@ -181,6 +181,13 @@ stops with an error instead of skipping the editor tests, so a green run means t
 tests ran. GitHub CI runs the pure tier on Python 3.10 through 3.14 and prints its summary
 line.
 
+A second CI job, `windows pure tests (3.12)` (job id `test-windows`), runs the same pure
+tier on `windows-latest`, because the studio's workspace lock uses `msvcrt.locking` on
+Windows and `flock` elsewhere and the Linux job never takes the Windows path. It has been
+written but has not yet run on GitHub, so treat its first result as unverified. Its check
+name is not one of the `test (3.x)` names, so it is not a required check unless branch
+protection is changed to require it.
+
 With `--run-aseprite` and no editor, the run stops with exit code 4 and prints:
 
 ```text
@@ -243,6 +250,275 @@ uv run --locked pytest -rs tests/test_ramp_tools.py
 On Windows, a temporary-directory cleanup message can appear after pytest finishes. The
 summary line is what says how many passed, failed or skipped.
 
+## Working on the studio
+
+Aseprite Studio is the desktop app in [`src/aseprite_mcp/studio/`](../src/aseprite_mcp/studio/).
+Its user guide is [STUDIO.md](STUDIO.md); this section is for changing it. The MCP server
+never imports it, and the Claude SDK it needs is an optional extra:
+
+```bash
+uv sync --locked --extra studio
+```
+
+### Working on it for free
+
+`scripts/studio_demo.py` starts the real server, page, `Session` and tools against a
+scripted stand-in for Claude. It needs no API key and no network, and nothing is sent to
+Anthropic, so you can build the interface without spending anything. It does need a real
+Aseprite, because the tools drive it, and it exits with a message if there is none.
+
+```bash
+uv run --locked --extra studio python scripts/studio_demo.py
+uv run --no-sync python scripts/studio_demo.py --browser --port 8765
+```
+
+It opens the app window (or the browser, if `pywebview` is missing or you pass
+`--browser`); `--no-open` prints the one-time link instead. The scripted model writes some
+text, makes one tool call that works and one that the server refuses (an argument the tool
+does not have), asks for a preview, says it is done, and starts over for the next message.
+The script is the `SCRIPT` list at the top of [`studio_demo.py`](../scripts/studio_demo.py);
+change it to show the page something else. The demo uses a throwaway workspace seeded with
+two small sprites and deletes it on exit. `--workspace PATH` uses a folder of your own, and
+refuses to draw its samples into a folder that already has files in it unless you also pass
+`--seed`. Its key store reports no keychain, so it never reads or writes a real one.
+
+### Where things live
+
+| Module | What it owns |
+| --- | --- |
+| [`agent.py`](../src/aseprite_mcp/studio/agent.py) | `Session`: the hand-written conversation loop, spend cap and its price table, summarising of long conversations (`COMPACT_AT`), events for the page, and `manual`, the door for edits made by hand |
+| [`toolbox.py`](../src/aseprite_mcp/studio/toolbox.py) | The registered MCP tools offered to the Messages API and run in this process through `mcp.call_tool`, so validation and refusals are the server's own |
+| [`checkpoints.py`](../src/aseprite_mcp/studio/checkpoints.py) | Undo and redo: a file is copied aside once per turn before a tool writes to it, and what undo puts back can be redone; nothing is deleted |
+| [`project.py`](../src/aseprite_mcp/studio/project.py) | The saved conversation in `.studio/conversation.json`, the remembered sprite and frame in `.studio/opened.json`, and the desktop shortcut |
+| [`keys.py`](../src/aseprite_mcp/studio/keys.py) | Where the API key comes from, the only place it is written (the keychain), the check of a key with Anthropic when it is saved (`check_key`), and the redaction of key-shaped text |
+| [`web.py`](../src/aseprite_mcp/studio/web.py) | The page and its HTTP API on loopback only, with the Host check, one-time launch ticket and session token |
+| [`window.py`](../src/aseprite_mcp/studio/window.py) | The app window, the system web view pointed at the same loopback page |
+| [`__main__.py`](../src/aseprite_mcp/studio/__main__.py) | The `aseprite-studio` command and its options |
+| [`static/`](../src/aseprite_mcp/studio/static/) | The page: `index.html`, `studio.css` and `studio.js` |
+
+### Testing it
+
+```bash
+uv run --locked pytest tests/test_studio.py tests/test_studio_demo.py -q
+```
+
+Both files are in the pure tier: Claude is scripted, the keychain is a dict and there is
+no display, so they need no Aseprite, key or network. Add the file for a new studio test
+module to `PURE_PYTHON_TESTS` in [`conftest.py`](../tests/conftest.py), or mark its tests
+`pure`, as the three below do.
+
+Three more files cover the studio's workspace state and its prompt, each marked pure for
+the whole module, each with a workspace of its own under a temporary folder and no
+Aseprite or network:
+
+- [`test_studio_history.py`](../tests/test_studio_history.py): the undo history kept in
+  `.studio/undo`. It closes and reopens the history and undoes across the gap, checks that
+  a file changed outside the studio, a vanished file and a step that never ended are
+  confirmed before an undo or redo, that the 200 step cap and the
+  `ASEPRITE_STUDIO_UNDO_MB` budget drop the oldest first, and that an index naming a path
+  outside the workspace, a blob that does not match its name, a missing blob, a link or a
+  malformed, deeply nested or oversized index is refused, as is any other spelling of
+  `.studio`, a link swapped in after load and a hard link, with nothing deleted or created
+  and the temporary-folder history used instead. It also covers an interrupted undo or redo
+  finishing on the next press.
+- [`test_studio_conversations.py`](../tests/test_studio_conversations.py): several
+  conversations in one workspace: importing the old `conversation.json` once and
+  surviving a crash part way, rebuilding a damaged index, the cap of 50, new chat, switching
+  and getting identical messages back, refusing a switch while a turn runs, refusing an
+  id the store did not make, the line naming files changed since a conversation saw them
+  (at most 20), per-conversation spend, and the routes.
+- [`test_studio_prompt.py`](../tests/test_studio_prompt.py): what the model is told. It
+  pins the MCP server's instructions byte for byte across the split that lets the studio
+  swap one bullet, that the studio's prompt recommends nothing it lacks, that every tool
+  the prompt names is loaded or a deliberate exception, a size budget for the prompt and
+  the loaded definitions, that the prompt is identical on every request of a run, and the
+  review pass (frames and maps, its own undo step, its step cap, the skip when there is no
+  room, and the per-turn log line that carries tool names, counts and search words but no
+  arguments).
+
+[`test_studio_js.py`](../tests/test_studio_js.py) runs the page's own JavaScript, so a test
+can call a real function from `studio.js` and watch what it does. It loads the whole script
+fresh in a node `vm` context with a small fake of the browser (document, `fetch`, timers,
+`sessionStorage`), scripts the server's replies, and records every request and pending
+timer; an element or class the page starts using that the fake lacks is stubbed, not an
+error. Use it for behaviour that source-text checks cannot pin, such as which requests a
+sequence of events makes. Listeners on `window` (keys, blur) are kept like an element's,
+so a test can press a key or blur the window, and a scenario can swap in its own
+`requestAnimationFrame` to count paints. The canvas tests use a fake canvas that keeps its
+pixels, so they check what the stage shows and what was written, not only how many
+requests were made. A control the page clicks (`$("solid").click()`) runs the `onclick`
+the page gave it, so a key that works through a button can be pressed; a scenario that
+loads a reference image gives `createImageBitmap` and a plain object for the file itself.
+The drawing-tool tests press keys with their modifiers and send pointer events with a
+button or a modifier held (`_TOOLS` in the test file). The transform and snapping tests
+(`_XFORM`) put a pointer at a fractional sprite position, so a handle can be grabbed and
+dragged by real pointer events, and paint with a recording context (`paint(spy({}))`) to
+see which handles are drawn; a test types into an options field by setting
+`document.activeElement` to it first, as a browser's focus does (`typeInto`). Page
+toasts are collected in `said`, so a test can require that a refusal says so. An element's
+`hidden` and class list are real (`hidden` starts as the page's own markup has it), so a
+popover that is open reads as open.
+
+The fake draws as a browser does. `requestAnimationFrame` queues its callback, and the
+queue runs each time a scenario settles (and once more when it ends), so every scenario
+that asks for a draw also paints; `cancelAnimationFrame` removes one. A callback that
+throws is kept and fails the scenario at that settle, so a painting error is never
+swallowed. A scenario can run the queue itself with `T.frame()` and count what waits with
+`T.frames()`. The page's global object is strict where it can be: `window.name`,
+`globalThis.name` and `document.name` throw unless the page declares the name, the
+harness gives it, or it is a browser name the page really uses (the lists
+`BROWSER_WINDOW` and `BROWSER_DOCUMENT` in the harness; add a name there when the page
+starts using a new one), and only the browser classes a vm context lacks (`Path2D`,
+`ResizeObserver`, `FileReader`, `TextDecoder`) are stubbed. The vm context itself cannot
+be a Proxy, because its builtins (`Math`, `Array`) are looked up through it and would come
+back undefined; a bare unknown name is a ReferenceError as it is. A function declared
+twice at the top level of `studio.js` is also refused when the page loads, since a script
+accepts it and the second silently replaces the first. One test paints the stage at
+every zoom step and device pixel ratio of 1, 1.25, 1.5 and 2, with each view aid on,
+for a selection, a lasso, a float and a float mid-drag, on a stage of a real size.
+
+The conversation tests (`_CHAT`) replace the stub elements with a small recording DOM:
+`document.createElement` and `createTextNode` return real nodes with children, and every
+tag made, every property given to a node and every `setAttribute` call is recorded. A test
+can then say what a reply may be built from (a fixed list of tags, no attribute, no `href`
+or `src`, no `innerHTML`) and compare the text and structure of a reply with the source
+it was made from, whole or one character at a time. The working-line tests (`_WORKING`)
+fix `Date.now`, make the page's one-second timer countable (`ticking()`), and feed `send`
+a scripted stream that can be held open, cut off, or refused, so a turn can be ended in
+each way. The paint sweep adds a recording context that keeps each pattern fill with its
+transform and rectangle, so the sprite, tiled copies and reference can be checked to lie
+on whole device pixels at every zoom and ratio, partly off the stage and panned by a
+fraction. A scan of the page's top-level names refuses any that a browser also gives its
+window (`open` and `close` once hid the browser's own).
+
+The tests are in the pure tier but need `node` on the PATH, and skip
+without it. Set `STUDIO_JS_UNDER_TEST` to the path of another copy of `studio.js` to run
+the same tests against it, which is how to show a test fails when the behaviour it guards
+is broken: break a copy, never the real file.
+
+The page's whole path through a real Aseprite is covered separately, in the editor tier:
+
+```bash
+uv run --locked pytest tests/test_studio_live.py --run-aseprite
+```
+
+[`test_studio_live.py`](../tests/test_studio_live.py) starts the real server in the test
+process on a free loopback port, with a real `Session`, the scripted client from
+`scripts/studio_demo.py` and a key store that finds no keychain. It signs in through
+`/api/session` with the launch ticket and then uses HTTP only, as the page does: a new
+sprite, a stroke read back as a pixel, undo and redo, a layer, a duplicated frame, an
+export opened with Pillow, a preview, and one whole chat turn read to its `done` event. It
+takes about fifteen seconds. Every request has a timeout and the chat stream is read
+against a deadline, so a studio that stops answering fails the test and does not hold the
+run. Each test makes sprites under names of its own in the suite's workspace and removes
+them. Without `--run-aseprite` it is skipped.
+
+A test that starts a server must not assume there is no editor. In the pure tier
+`ASEPRITE_PATH` points at nothing, so a server that finds no Aseprite stops; in the
+editor tier it finds one and serves until something stops it. Give such a test a
+timeout, and shut its server down in a fixture teardown.
+
+### Three rules
+
+- The page builds every node with `textContent` and loads nothing from the network. It
+  shows model output and file names, so markup injection is the risk, and the
+  Content-Security-Policy allows only the page's own script and style. A test in
+  [`test_studio.py`](../tests/test_studio.py)
+  (`test_the_page_loads_nothing_from_the_network_and_writes_no_markup`) pins this; do not
+  add a CDN script, a web font or an `innerHTML`.
+- The API key never enters a conversation or a log. It goes from the page to the keychain
+  and no route returns it. Anything shown to the page or saved passes through `redact` in
+  [`keys.py`](../src/aseprite_mcp/studio/keys.py), and a new log line or route must not
+  carry it.
+- Every write is an undo step. A change to a sprite goes through `Session.manual` (by
+  hand) or the tool loop (by Claude), both of which take the checkpoint before the tool
+  runs. Do not call a drawing function directly from a route.
+
+### Building the packaged app
+
+For people without Python, the studio can be frozen into a folder of its own: a
+[PyInstaller](https://pyinstaller.org/) one-folder build with the interpreter and every
+dependency inside. It is **Windows only for now**; the script refuses to run anywhere else
+and says so. Nothing is published yet, so [STUDIO.md](STUDIO.md) still tells people to run
+the studio from a source checkout.
+
+```bash
+uv sync --locked --extra studio --group package
+uv run --no-sync python scripts/build_studio.py
+```
+
+The `package` dependency group holds PyInstaller, pinned to one exact version in
+[`pyproject.toml`](../pyproject.toml) and recorded in `uv.lock`. It is not a default
+group, so a plain `uv sync` and CI's tests never install it, and the build never fetches
+an unpinned copy. The script refuses to start if the installed PyInstaller is not the
+pinned one, or if the studio extra is missing. The build takes about a minute.
+
+What `scripts/build_studio.py` does, stopping at the first step that fails:
+
+1. Builds from [`studio.spec`](../packaging/studio.spec) and
+   [`studio_launcher.py`](../packaging/studio_launcher.py) into `build/studio` and
+   `dist/studio/AsepriteStudio`. Both folders are git-ignored. UPX is not used (it raises
+   antivirus false positives) and there is no icon yet.
+2. Scans the folder. Both executables and the page must be there, and nothing from
+   outside the dependencies: no `aseprite` executable or library, no `.env` or key file,
+   no `workspace/`, `tests/` or `.git`.
+3. Starts the built console executable with `--no-open` against a throwaway workspace,
+   with no API key in its environment and the keychain turned off. It reads the link the
+   executable prints, requests `/`, and requires the page to be byte for byte what
+   `aseprite_mcp.studio.web.page()` returns from source, with the same
+   Content-Security-Policy. It then stops the executable and everything it started. This
+   step opens no window.
+4. Starts the windowed executable, the one a person double-clicks, where it is certain to
+   stop before its window opens: as a second studio on a workspace that the console
+   executable is holding. It has no console, so what it says is a message box and a log
+   file. The check gives it its own `ASEPRITE_MCP_WORKSPACE`, `TEMP` and `LOCALAPPDATA`
+   (which decides where the log goes), no keychain and no Anthropic or studio settings,
+   finds the box with `user32` from the standard library (no one has to click it), reads
+   its title and text, closes it, and requires: the title `Aseprite Studio`; the reason
+   ("already open on this workspace") and "The log is at" a path under the throwaway
+   folder; exit code 1; a log there that holds the reason and no launch ticket or key; the
+   real per-user log untouched; no process left running. Every wait has a time limit, and
+   the box and both processes are stopped whatever fails. It runs on Windows only and
+   says so when it is skipped.
+5. Writes `dist/aseprite-studio-<version>-windows-x64.zip` and a `.sha256` file beside
+   it, and prints the folder size, the zip size, the file count, the hash and the time.
+
+`--skip-build` checks and zips the folder already in `dist/studio`, and `--keep` keeps
+the throwaway folders for a look. `--skip-windowed` leaves out step 4, for a machine with
+no desktop session to show a message box on (a service or a remote shell); nothing else
+can be skipped. The folder
+holds two executables that share every library: `Aseprite Studio.exe`, with no console,
+which is what a person starts, and `aseprite-studio.exe`, with one, which shows a
+traceback and takes `--help`, `--no-open` and `--browser`. The second costs about 15 MB and
+is also what step 3 starts, since the first has nowhere to print. The pure-tier tests in
+[`test_build_studio.py`](../tests/test_build_studio.py) cover the scan, the zip and its
+hash, the platform refusal, the options, and what step 4 decides and how it cleans up,
+without running PyInstaller or opening anything. A source install
+also gets `aseprite-studio-app`, the same entry point as a windowless launcher.
+
+The workflow [`studio-build.yml`](../.github/workflows/studio-build.yml) runs the same
+script on a Windows runner and keeps the zip and its hash as a workflow artifact. It
+starts only when a maintainer runs it by hand, has read-only permissions, and creates no
+release: publishing the binary is a separate decision.
+
+What the checks do not prove: that the window itself opens. Step 4 stops before any
+window, so a failure of WebView2 or pywebview to open one on a given machine is not seen
+here, and neither is how SmartScreen or Smart App Control treat the unsigned file; both
+need a person on a real machine. Step 4 also covers one reason for stopping (a second
+studio on a held workspace), through the shared path every other reason takes (`launch.tell`).
+
+Two things to know before anyone downloads the result:
+
+- **It is unsigned.** Windows SmartScreen will warn that it is an unrecognised app, and
+  the person has to choose "More info" and then "Run anyway". Smart App Control, which
+  some Windows 11 machines run in enforcement mode, blocks unsigned programs outright
+  with no way to continue. Code signing is a decision that has not been made, and until it
+  is, the published hash is how someone checks what they downloaded.
+- **Aseprite is never bundled.** It is paid software that people install themselves, and
+  the packaged studio finds it the way the source install does (`ASEPRITE_PATH`, the
+  usual install folders). The scan fails the build if anything named for the editor is in
+  the folder.
+
 ## Local release gate
 
 Use this for the full local check on a machine with Aseprite installed.
@@ -279,6 +555,40 @@ passed. With no editor and no `--skip-aseprite` the gate exits 1 before any step
 ```text
 release-gate: aseprite NOT FOUND: ASEPRITE_PATH is set to 'C:\nowhere\Aseprite.exe' but no file exists there.
 release-gate: FAILED before any step: the integration step needs a real Aseprite and none was found. Set ASEPRITE_PATH to the Aseprite executable, or pass --skip-aseprite to run only what CI runs.
+```
+
+Every step has a time limit, because a step that hangs looks the same as one that is
+making progress: an editor test once waited on a server that never stopped, and the gate
+sat at 93% for eighteen hours. A step that runs past its limit has its whole process tree
+killed (`taskkill /T /F` on Windows, the step's process group on macOS and Linux), is
+reported as failed, and the gate exits 124. The defaults leave room over a slow machine:
+
+| Step | Limit | Takes |
+| --- | --- | --- |
+| Editor tier (`pytest --run-aseprite`) | 60 minutes | about 23 minutes |
+| Pure tier (`pytest`) | 20 minutes | about a minute |
+| Build (`uv build`) | 10 minutes | seconds |
+| Showcase (`--showcase`) | 30 minutes | minutes |
+| Lint and the two docs checks | 5 minutes | seconds |
+
+`--step-timeout SECONDS` gives every step the same limit, and `--timeout-scale FACTOR`
+multiplies each step's own (use `--timeout-scale 2` on a slow machine). Neither can
+switch the limit off: a value under a second or over 24 hours, or one that is not a
+number, is refused before anything runs. Each step's header shows its limit
+(`limit: 3600s`). The editor step also passes `-o faulthandler_timeout=300`, so pytest
+prints the stack of any single test that runs longer than five minutes; that names the
+hanging test, and the step limit is what stops it.
+
+A timeout is reported in the output and again in the summary (a `FAIL` row, then the
+same notes). This is the shape of the message, with placeholders where the run fills in
+values:
+
+```text
+release-gate: FAILED at '<step name>': TIMED OUT after <limit> seconds (exit 124).
+release-gate: stopped after <limit> seconds: the step ran past its limit and its process tree was killed (--step-timeout or --timeout-scale changes the limit)
+release-gate: tests in the stack dump: <file>:<line> in <test function>
+release-gate: last output:
+release-gate:   | <the last lines the step printed>
 ```
 
 Flags: `--skip-aseprite` runs everything that CI runs and nothing that needs the editor. The

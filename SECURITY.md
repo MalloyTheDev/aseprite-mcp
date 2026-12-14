@@ -43,6 +43,42 @@ a file you do not trust into the workspace as handing it to that parser.
   (`config.resolve` calls `.resolve()` before checking containment, and now does so on the
   permissive branch too, so a returned path never still contains `..`). Opt out only with
   `ASEPRITE_MCP_ALLOW_ABSOLUTE=1`.
+  - **Names inside the sprite (placeholders).** Aseprite fills filename placeholders from
+    the sprite's content after the path has been checked, so a name taken from a layer or
+    tag could move a file, or replace one without `overwrite=True`. The server therefore
+    never hands Aseprite a name with a brace. `export_frames`, `export_layers` and
+    `export_tags` expand their pattern in Python (`core.exportplan`) into the full list
+    of literal paths; each goes through the sandbox and the no-clobber check, at most
+    10,000 are allowed, two items that would share a path are refused, one script writes
+    exactly that list, and the files created are compared with it afterwards. `lua_path` and
+    every single-file output refuse any `{` or `}`, so a sprite whose own filename has a
+    brace cannot be opened by the script tools. `run_cli` refuses a brace in every argument
+    except a layer or tag name given directly to a name flag (`--layer`, `--tag`,
+    `--ignore-layer`, `--frame-tag`, `--import-layer`), which Aseprite matches as written
+    and never expands. On Windows, `"<>|?*` and control characters are refused up front in
+    patterns, names and paths, naming their source. Nothing is created before the checks
+    pass, empty folders made by a failed export are removed, and an export that fails part
+    way raises `ExportError` listing the files written and missing. A layer, tag or group name
+    is refused when it would be part of a name and contains a path separator, a brace or
+    a NUL, or is `.` or `..`. A pattern accepts only `{frame}` and `{tagframe}` (optional
+    digits), `{duration}`, `{layer}`, `{group}`, `{tag}`, `{innertag}`, `{outertag}`,
+    `{title}`, `{name}` and `{extension}`; anything else is refused, including `{slice}`,
+    offsets, `{path}`, `{fullname}`, unknown words and unbalanced braces.
+  - **The studio's own folder.** `config.reserve_folder()` closes a top-level workspace
+    folder to every path `config.resolve` returns, whether it is named directly (in any
+    capitals, with trailing dots or spaces dropped, a rule applied the same on every
+    platform) or reached through a link that resolves into it. `list_sprites` and the
+    no-clobber check skip it too, so neither names a file inside it. The studio's `Session`
+    switches it on for `.studio`, so neither the model's tool calls nor the page's routes
+    can read or write its conversations and undo history. The MCP server alone reserves
+    nothing and behaves as before.
+  - **Untrusted JSON in the studio.** JSON the studio reads but did not write in this run
+    (request bodies, the undo index, conversation files and their index, `opened.json`) is
+    refused past 64 levels of nesting, decided by counting brackets before parsing so it
+    does not depend on the interpreter's stack, with a fixed message. It is one pass over the
+    text (about 3.4 seconds for 64 MB).
+  - **Key marks.** The studio tells API keys apart by a mark held in memory only: scrypt of
+    the key with a random salt made per run, so a mark means nothing outside the process.
   - **Junctions, and directory listings (v0.8.0).** An NTFS junction is not a symlink to
     Python (`Path.is_symlink()` is False), so through v0.7.0 `list_sprites` walked through
     one and reported filenames and byte sizes from outside the workspace. It now re-checks

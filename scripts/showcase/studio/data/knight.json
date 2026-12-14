@@ -1,0 +1,725 @@
+{
+ "piece": "knight",
+ "file": "heroes/knight.aseprite",
+ "prompt": "Draw a 32x32 knight as heroes/knight.aseprite, facing right in three-quarter view, with a 4 frame idle loop: a steel helm with a dark visor slit and a short red plume, a steel breastplate and pauldrons, a blue tabard, a round wooden shield with an iron boss on the near arm, and a short sword held low. Chunky proportions with a head about a third of the height so it reads at this size. The idle is a slow breath: the torso and head rise one pixel and settle, the plume and tabard hem trail a frame behind, the feet stay planted. Lit from the top left, transparent background, a clean dark outline, one colour ramp per material, 160 ms per frame, and check that the loop closes.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "width": 32,
+    "height": 32
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#8c96a8",
+    "steps": 5,
+    "chroma": 0.16,
+    "hue_shift": -20,
+    "light_range": 0.6
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#b83038",
+    "steps": 3,
+    "chroma": 0.6,
+    "hue_shift": 20,
+    "light_range": 0.4
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#3458a8",
+    "steps": 3,
+    "chroma": 0.5,
+    "hue_shift": -15,
+    "light_range": 0.35
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#8a5a32",
+    "steps": 3,
+    "chroma": 0.45,
+    "hue_shift": 15,
+    "light_range": 0.35
+   }
+  },
+  {
+   "name": "generate_ramp",
+   "input": {
+    "base_color": "#5e5866",
+    "steps": 3,
+    "chroma": 0.1,
+    "light_range": 0.35
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "operations": [
+     {
+      "op": "rename_layer",
+      "args": {
+       "layer": "Layer 1",
+       "new_name": "legs"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "body"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "hem"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "shield"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "plume"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "legs",
+    "y": 22,
+    "legend": {
+     "O": "#17121c",
+     "a": "#41465a",
+     "b": "#616b86",
+     "c": "#8a95aa",
+     "d": "#b6bfca",
+     "e": "#e3e7ea"
+    },
+    "rows": [
+     "...........OcddcbabbaO..........",
+     "...........OcdcbObbaaO..........",
+     "...........OcdbO.ObbaO..........",
+     "...........OdebO.OcbaO..........",
+     "...........OcdbO.ObbaO..........",
+     "...........OcdbOOObbaOOO........",
+     "...........OcddcbbOcbbaaO.......",
+     "...........OccccbbaOaaaaaO......",
+     "...........OOOOOOOOOOOOOOO......"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "body",
+    "y": 4,
+    "legend": {
+     "O": "#17121c",
+     "a": "#41465a",
+     "b": "#616b86",
+     "c": "#8a95aa",
+     "d": "#b6bfca",
+     "e": "#e3e7ea",
+     "X": "#212d62",
+     "U": "#3759a5",
+     "V": "#6894cd",
+     "I": "#322d37",
+     "i": "#5e5669",
+     "j": "#8a8097"
+    },
+    "rows": [
+     "............OOOOOOOO............",
+     "...........OeedddddcO...........",
+     "..........OdeeddddccbO..........",
+     "..........OdeedddcccbbO.........",
+     "..........OddddcccbbbaO.........",
+     "..........OdddcbOOOOOOO.........",
+     "..........OcddcbdddcbaO.........",
+     "..........ObcccbcbcbaaO.........",
+     "..........ObbbbbbbaaaO..........",
+     "...........OaabbbaaO............",
+     "........OOOOOcddccOOOOO.........",
+     ".......OeeddcOdddcbOcbaO........",
+     "......OdeddcbOddccbObbaO........",
+     "......OcccbbaOVUUUXObaO.........",
+     "......OOOOOOOVUUUUXObaO.........",
+     "............OVUUUUXObaO.........",
+     "............OVUUUUXOcbO.........",
+     "............OVUUUXXOcbOOO.......",
+     "............OUUUXXXOjiiiIO......",
+     "....................OOecOO......",
+     ".....................OecO.......",
+     "......................OecO......",
+     "......................OecO......",
+     ".......................OecO.....",
+     "........................OdO.....",
+     ".........................O......"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "hem",
+    "y": 22,
+    "legend": {
+     "O": "#17121c",
+     "X": "#212d62",
+     "U": "#3759a5",
+     "V": "#6894cd"
+    },
+    "rows": [
+     "............OVUUUXXO............",
+     "...........OUUXXXXXXO...........",
+     "...........OOOOOOOOOO..........."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "shield",
+    "x": 4,
+    "y": 17,
+    "legend": {
+     "O": "#17121c",
+     "W": "#482a1b",
+     "w": "#885a34",
+     "y": "#bf9356",
+     "I": "#322d37",
+     "i": "#5e5669",
+     "j": "#8a8097"
+    },
+    "rows": [
+     "...OOOOO...",
+     ".OOjiiiIOO.",
+     "OjiyywwwIIO",
+     "OjywwwwwWIO",
+     "OiywjiiwWIO",
+     "OiwwiiIWWIO",
+     "OIwwiIIWWIO",
+     "OIwwWWWWIIO",
+     ".OOIIIIIOO.",
+     "...OOOOO..."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "plume",
+    "y": 1,
+    "legend": {
+     "O": "#17121c",
+     "R": "#681a2c",
+     "r": "#ba2e37",
+     "p": "#dc7e72"
+    },
+    "rows": [
+     "..........OOOO..................",
+     "........OOrrppO.................",
+     ".......ORRrrrpO.................",
+     ".......ORRRrrrO.................",
+     "........OOOO...................."
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "operations": [
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "shield",
+       "frame": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "shield",
+    "x": 4,
+    "y": 18,
+    "legend": {
+     "O": "#17121c",
+     "W": "#482a1b",
+     "w": "#885a34",
+     "y": "#bf9356",
+     "I": "#322d37",
+     "i": "#5e5669",
+     "j": "#8a8097"
+    },
+    "rows": [
+     "...OOOOO...",
+     ".OOiiiiIOO.",
+     "OiywwwwwWIO",
+     "OiywwwwwWIO",
+     "OiywjiiwWIO",
+     "OiwwiiIWWIO",
+     "OIwwiIIWWIO",
+     "OIwwWWWWIIO",
+     ".OOIIIIIOO.",
+     "...OOOOO..."
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "operations": [
+     {
+      "op": "add_frame",
+      "args": {
+       "copy_from": 1
+      }
+     },
+     {
+      "op": "add_frame",
+      "args": {
+       "copy_from": 2
+      }
+     },
+     {
+      "op": "add_frame",
+      "args": {
+       "copy_from": 3
+      }
+     },
+     {
+      "op": "set_all_frame_durations",
+      "args": {
+       "duration_ms": 160
+      }
+     },
+     {
+      "op": "add_tag",
+      "args": {
+       "name": "idle",
+       "from": 1,
+       "to": 4,
+       "repeats": 0
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "offset_cels",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "body",
+    "frames": [
+     1,
+     2
+    ],
+    "dy": -1
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "operations": [
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "body",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "shield",
+       "frame": 2,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "shield",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "hem",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "hem",
+       "frame": 4,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "plume",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "plume",
+       "frame": 4,
+       "x": 0,
+       "y": -1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "legs",
+    "y": 24,
+    "legend": {
+     "O": "#17121c",
+     "a": "#41465a",
+     "b": "#616b86",
+     "c": "#8a95aa",
+     "d": "#b6bfca",
+     "e": "#e3e7ea"
+    },
+    "rows": [
+     "...........OcddbOObbaO..........",
+     "...........OdeebOOcbaO..........",
+     "...........OcddbOObbaO..........",
+     "...........OcddcOObbaOOO........"
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "shield",
+    "pixels": [
+     {
+      "x": 8,
+      "y": 22,
+      "color": "#8a8097"
+     },
+     {
+      "x": 9,
+      "y": 22,
+      "color": "#8a8097"
+     },
+     {
+      "x": 10,
+      "y": 22,
+      "color": "#5e5669"
+     },
+     {
+      "x": 8,
+      "y": 23,
+      "color": "#8a8097"
+     },
+     {
+      "x": 9,
+      "y": 23,
+      "color": "#5e5669"
+     },
+     {
+      "x": 10,
+      "y": 23,
+      "color": "#322d37"
+     },
+     {
+      "x": 8,
+      "y": 24,
+      "color": "#5e5669"
+     },
+     {
+      "x": 9,
+      "y": 24,
+      "color": "#322d37"
+     },
+     {
+      "x": 10,
+      "y": 24,
+      "color": "#322d37"
+     },
+     {
+      "x": 11,
+      "y": 23,
+      "color": "#482a1b"
+     },
+     {
+      "x": 11,
+      "y": 22,
+      "color": "#482a1b"
+     },
+     {
+      "x": 7,
+      "y": 22,
+      "color": "#bf9356"
+     },
+     {
+      "x": 8,
+      "y": 21,
+      "color": "#bf9356"
+     },
+     {
+      "x": 9,
+      "y": 21,
+      "color": "#bf9356"
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixels",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "layer": "body",
+    "pixels": [
+     {
+      "x": 20,
+      "y": 17,
+      "color": "#8a95aa"
+     },
+     {
+      "x": 21,
+      "y": 17,
+      "color": "#616b86"
+     },
+     {
+      "x": 20,
+      "y": 18,
+      "color": "#8a95aa"
+     },
+     {
+      "x": 21,
+      "y": 18,
+      "color": "#616b86"
+     },
+     {
+      "x": 20,
+      "y": 19,
+      "color": "#8a95aa"
+     },
+     {
+      "x": 21,
+      "y": 19,
+      "color": "#616b86"
+     },
+     {
+      "x": 17,
+      "y": 21,
+      "color": "#3759a5"
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/knight.aseprite",
+    "operations": [
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "legs",
+       "from": 1,
+       "to": 2
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "legs",
+       "from": 1,
+       "to": 3
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "legs",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 1,
+       "to": 2
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 1,
+       "to": 3
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "body",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "shield",
+       "from": 1,
+       "to": 2
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "shield",
+       "from": 1,
+       "to": 3
+      }
+     },
+     {
+      "op": "copy_cel",
+      "args": {
+       "layer": "shield",
+       "from": 1,
+       "to": 4
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "body",
+       "frame": 2,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "body",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "body",
+       "frame": 4,
+       "x": 0,
+       "y": 0
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "shield",
+       "frame": 2,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "shield",
+       "frame": 3,
+       "x": 0,
+       "y": -1
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "shield",
+       "frame": 4,
+       "x": 0,
+       "y": 0
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "legs",
+       "frame": 2,
+       "x": 0,
+       "y": 0
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "legs",
+       "frame": 3,
+       "x": 0,
+       "y": 0
+      }
+     },
+     {
+      "op": "set_cel_position",
+      "args": {
+       "layer": "legs",
+       "frame": 4,
+       "x": 0,
+       "y": 0
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

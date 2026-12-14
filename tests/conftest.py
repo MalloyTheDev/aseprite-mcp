@@ -51,7 +51,8 @@ PURE_PYTHON_TESTS = (
     "test_motion", "test_timing", "test_ramps",
     "test_frameops", "test_spritediff", "test_indexed", "test_lighting",
     "test_inbetween", "test_style", "test_metadata", "test_quantization",
-    "test_test_tiers", "test_release_gate", "test_verify_showcase",
+    "test_test_tiers", "test_release_gate", "test_verify_showcase", "test_studio",
+    "test_studio_demo", "test_build_studio",
 )
 
 # Test files in which every test drives a real Aseprite. They run only under
@@ -63,7 +64,8 @@ EDITOR_ONLY_TESTS = (
     "test_export_slice_metadata", "test_golden", "test_grayscale",
     "test_indexed_background", "test_indexed_sprites", "test_overwrite",
     "test_regressions", "test_selection", "test_selection_scoping", "test_shading",
-    "test_stray_pixels", "test_tools", "test_walk_template_batch", "test_workflows",
+    "test_stray_pixels", "test_studio_live", "test_tools", "test_walk_template_batch",
+    "test_workflows",
 )
 
 # Entries on both lists are whole module names: `test_timing` means tests/test_timing.py
@@ -191,6 +193,18 @@ def _workspace(tmp_path_factory):
     # Integration tests write exports to pytest tmp_path (outside the workspace).
     os.environ["ASEPRITE_MCP_ALLOW_ABSOLUTE"] = "1"
     yield ws
+
+
+@pytest.fixture(autouse=True)
+def _no_reserved_folders(monkeypatch):
+    """Undo any folder a studio Session reserved, after every test.
+
+    `config.reserve_folder` is process-wide by design (a running studio keeps its folder
+    from every tool), so a test that makes a Session would otherwise leave `.studio`
+    refused for every later test in the run, which then depends on test order."""
+    from aseprite_mcp.core import config as core_config
+
+    monkeypatch.setattr(core_config, "_RESERVED", frozenset())
 
 
 def pytest_collection_modifyitems(config, items):

@@ -6,7 +6,441 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`render_preview(frames=[...])`: several frames side by side.** Up to 16 frames, in the
+  order given, each labelled with its number, in one image and one Aseprite launch; with
+  `views`, each view is a row. It replaces `frame`, writes no file, and refuses an empty
+  list, a frame below 1, a list over 16 and a frame the sprite does not have, each by name,
+  and a strip that would pass the preview size cap even at 1x, before anything is drawn. A
+  list of one frame behaves as `frame=`. This is how an animation is looked at without exporting a sheet (issue 314).
+
+- **`paint_tile_pixels` takes a character map.** `rows` and `legend`, exactly as
+  `draw_pixel_map` takes them, in place of `pixels`; give one form or the other: `color` with a map, or `legend` with `pixels`, is refused.
+  The result
+  adds `pixels_written` (and `pixels_clipped` for any outside the tile) and, for a map, its
+  `map_width`, `map_height` and `pixels_transparent`.
+
+- **`apply_operations` accepts an operation written flat.** `{"op": "draw_line", "x1": 0,
+  ...}` is read as the tool's own arguments, as `args` was. Both at once is refused, naming
+  the extra keys, and a missing required argument on an operation with no arguments now says
+  to put them under `args`.
+
+- **Studio: what a piece costs, and what was done about it.** [What a studio
+  piece costs](docs/STUDIO_COSTS.md) gives nine recorded runs with their tokens and prices,
+  and the arithmetic is checked against the recordings. The model picker shows each model's
+  price against the default's. The model and effort are saved with each conversation and
+  come back with it; a model or effort named at launch wins for that run. What the last
+  review pass cost shows beside the review switch. A conversation is summarised at 300,000
+  tokens for every model but `claude-haiku-5-5`, which keeps 80,000 (its long-prompt price
+  starts at 100,000). The system block is cached for an hour and the meter counts that write
+  at twice the input rate. Tool results are kept in the conversation without the schema tag
+  and the suggested next steps, with workspace paths relative and on one line; the activity
+  log is unchanged. These are implemented and not yet measured; the default model and
+  effort are unchanged.
+
+- **Studio: replies in Markdown, a working line, and plain answers to billing errors.**
+  Claude's replies show bold, italic, inline code, fenced code, numbered and bulleted lists
+  and paragraphs, built from text only: headings, links, images, tables and HTML stay as
+  the characters they were, no link is clickable and nothing is loaded from a reply, and
+  while a reply is arriving only its finished blocks are drawn as Markdown. Beside Stop, a
+  line shows the time the turn has run and what is arriving (thinking, writing a reply,
+  writing a call to a named tool with its size so far, running a tool); it is not kept in
+  the transcript. A key whose account has no credit is saved with a note saying so, and
+  the errors for no credit (402), the spending limit set in the console, the monthly cap
+  of the API tier and the reported "credit balance" refusal each get a fixed sentence:
+  nothing the API wrote reaches the page, and the log keeps only the status, type and
+  code. The studio's guidance to Claude says to leave no helper files and to view an
+  animation with `render_preview(frames=[...])` and `validate_loop`. Markdown in replies is read
+  in linear time, and a reply that is arriving draws only what is new. JSON the studio reads
+  but did not write in this run (request bodies, the undo index, conversation files and
+  index, `opened.json`) is refused past 64 levels of nesting, by rule and the same on every
+  platform, with a fixed message; the check is one pass over the text (about 3.4 seconds
+  for 64 MB). A reply is drawn whole on every way a turn ends. Keys are told apart by an in-memory scrypt mark with a
+  per-run random salt.
+
+- **`core.config.reserve_folder()`: a workspace folder closed to every tool.** After it is
+  called, `config.resolve` refuses any path inside the named top-level folder, in any
+  spelling (case, trailing dots and spaces) and through links that lead into it. The
+  studio's `Session` reserves `.studio`, so neither the model nor the page can read or
+  write its conversations and undo history; the MCP server alone reserves nothing and is
+  unchanged.
+
+- **Studio: what is happening to a stroke is shown.** A running pixel count in the status
+  bar says how many pixels the stroke or shape under way will change, and turns red over
+  the 20,000 one write can carry. **Saving** shows in the status bar while writes are on their
+  way to the file, and **Not saved** when the server refused one, until the frame is next
+  read. A frame that cannot be read leaves the last picture on the stage with a note and a
+  **Retry** button. New keys: 1 to 6 zoom to 100 to 3200% about the pointer, K turns the
+  picker's **This layer** mode on and off, and Esc takes back the stroke under way.
+
+- **Aseprite Studio: drawing tools.** A second colour, drawn with by the right button (the
+  pencil, line, shapes and fill; Shade steps lighter; the gradient runs backwards; the
+  picker picks into it), swapped with the drawing colour by X, which now does that instead of
+  going back to the previous colour. A square or round brush of 1 to 16 pixels (it was 1 to
+  8), changed by `[`, `]` and U, whose outline follows the pointer over the stage and writes
+  nothing. Symmetry left and right, top and bottom or both, about axes you can drag on the
+  rulers to an edge or the middle of a pixel, which M now goes round (it was a left and right
+  switch) and Shift+M puts back in the middle. Shift, Alt and Ctrl while dragging a line or
+  shape: 0, 45, 90 degrees and 2:1 slopes or a square or circle, from the centre, filled;
+  they act at once when pressed or let go with the pointer still. Dither patterns of a
+  checker, 25% and 75% for the pencil, line, shapes and fill, which T now goes round (it
+  was an on and off switch). Fill and wand options: contiguous, tolerance from 0 to 255, 8-way
+  and all layers, on A, 8, Y, `{` and `}`. A mirrored copy is drawn even with the pointer off
+  the canvas, and a filled shape, ellipse or gradient over a selection is limited by the
+  selection, not the box dragged. On a tilemap layer the right button stamps the empty
+  tile with the pencil or eraser, the picker picks with either button, and any other tool
+  does nothing and says why. A filled rectangle too large to put down is refused as it is
+  dragged, and any other shape too large is shown as its box, so dragging over a very large
+  sprite stays quick.
+
+- **Aseprite Studio: magic wand and gradient.** The wand (W) selects what a fill would cover
+  from the pixel clicked (refused, with no mask built, when its box would span over 65,536
+  pixels), as a free-form selection that every selection action already
+  works on; Shift adds, Alt subtracts, both intersect, or choose a mode. It writes nothing,
+  and Delete then erases exactly its pixels in one write. The gradient (Shift+G) runs from the
+  drawing colour to the second over the selection or the whole canvas, in 2 to 16 flat bands
+  of whole colours with no dither or an ordered Bayer 2 by 2, 4 by 4 or 8 by 8 pattern (N);
+  the preview is what is saved, only selected pixels are written, a gradient over 20,000
+  pixels does not start, and on an indexed sprite the bands are palette colours.
+
+- **Aseprite Studio: view aids.** A **View** panel (the backtick key) holds a custom grid and
+  the zoom from which the pixel grid shows, rulers with guides dragged out of them (Esc
+  puts one back), a tiled preview (both ways, across or down), onion skin with up to 3
+  frames each side, a tint and an option for the chosen tag's frames only, a small preview
+  of the animation (Pause returns it to the stage's frame), and a reference image. The reference is a PNG, JPEG, GIF, WebP or BMP
+  of at most 8 MB and 4096 pixels a side, whose size is read from its header
+  and refused before the browser decodes it when it is over, or cannot be read; it is kept
+  in the page: it is never sent to the studio, to Claude or anywhere else, and never
+  written into the sprite. None
+  of these writes to a file or reads a layer. A sprite's axes, guides and custom grid are
+  kept until the page reloads; nothing is stored. Esc on a control in the panel closes it and
+  keeps the selection. New keys: ' and ` and Shift with T, R, O,
+  P, I, K and J, listed in the studio's documentation.
+
+- **Aseprite Studio: transform a selection on the canvas.** With Select or Lasso, handles
+  round the selection scale it (a corner or a side; Shift keeps the proportions, Alt scales
+  about the centre, dragging past the opposite side mirrors) and a round handle turns it
+  (Shift in 15 degree steps, angles in whole tenths). Inside a floating box a drag moves it,
+  the arrow keys nudge the pixels by 1 and Shift+arrow keys by 8, and X, Y, W, H and Deg
+  fields in the options bar set the transform by number (Enter in a field applies the value
+  and keeps the transform, a second Enter applies it), with **Apply** and **Cancel**. The
+  selected pixels are read once when lifted and float over the stage: nothing is written,
+  and nothing read again, until Enter, Apply, a tool change or a press outside the box
+  writes it as one change (a press outside also starts a new selection there). Esc,
+  **Cancel**, another file, frame or layer, the sprite being read again and Claude's turn
+  starting cancel it with nothing written, and Delete cancels it and erases the selection
+  as it was. Ctrl+Z and Redo with a transform up cancel only the transform, and the next
+  press does the undo or redo; Play is refused until it is applied or cancelled. A
+  transform that cannot be applied (wholly off the canvas, over what a selection holds,
+  over the 20,000 pixels one write carries) is refused with a message and stays, so it
+  can be changed; partly off the canvas is allowed, marked, and cut with the selection when
+  it is written. After Enter it stays drawn, without handles, until the write is answered,
+  and anything new on it says that the last transform is still being written. Copy takes
+  what is shown, cut to the canvas as applying cuts it (wholly off copies nothing and
+  says so), a flip of a scaled box is the mirror of what is shown, and only the selected
+  pixels of a lasso are compared at the write. While a scale or turn handle is dragged
+  nothing is worked out: the lifted pixels are drawn scaled or turned by the canvas, and
+  the exact result (RotSprite for a turn) is worked out once when it is let go. A size
+  over what a selection can hold is refused as it is asked for, and the transform keeps
+  the last size that fitted. A transform applied while its pixels are still being read
+  ends in one write or one message, whatever drops it. A write the server refuses says
+  what was asked (stroke, transform, change to the selection, erase, paste). A tilemap layer has no
+  handles. The flip and rotate buttons and Shift+H and Shift+V change a floating
+  transform instead of writing at once.
+
+- **Aseprite Studio: snapping.** **Snap** in the bar above the stage and Shift+S turn it
+  on and off; Ctrl held while dragging turns it the other way (on a rectangle or ellipse
+  Ctrl still fills). A dragged selection, a scale handle, the end of a line, rectangle or
+  ellipse, and a guide or symmetry axis dragged from a ruler snap within 6 screen pixels
+  to the canvas's edges and middle, guides, the custom grid, the symmetry axes and the
+  selection's own edges, and a dashed line shows the target.
+
+- **Aseprite Studio: undo and redo survive closing the studio.** The history is kept in
+  `<workspace>/.studio/undo`, an index plus one copy of each earlier state of a file named
+  by the hash of its bytes, so a file that did not change between steps is stored once.
+  It holds at most 200 steps and a size budget set by `ASEPRITE_STUDIO_UNDO_MB` (256
+  megabytes by default, a whole number from 16 to 65536), dropping the oldest first. A
+  file changed outside the studio since a step, a file that has vanished, and a step the
+  studio never finished are not overwritten without a confirmation: Undo asks, what is
+  there is kept, and Redo brings it back. An undo or redo that stopped part way (the studio
+  closed, or a file could not be written) finishes on the next press without asking, unless
+  a file now holds neither picture, when it asks as for any outside change. The index is read as untrusted input, since
+  a workspace can come from someone else: a path outside the workspace, a copy that does
+  not match its name, a missing copy, a link where a folder should be, or a malformed or
+  oversized index is not used and nothing is deleted. The studio then falls back to the
+  old undo in a temporary folder for that run and says so, as it does when the workspace
+  cannot be locked. Files outside the workspace are undone for the run only. New chat and
+  `--fresh` do not clear the history. The workspace now keeps copies of earlier pictures
+  under `.studio`; see the Security section of the studio's documentation.
+
+- **Aseprite Studio: several conversations in one workspace.** A Chats dialog switches
+  between them, starts, renames and deletes, with each one's estimated cost and size. They
+  are kept one file each in `.studio/conversations`, at most 50; a conversation.json from
+  an earlier studio is imported once and renamed `conversation.json.migrated` (or
+  `.migrated.1` to `.migrated.99` when that name is taken; if it cannot be renamed it stays,
+  is not imported again, and the window says so at each start). Switching
+  is refused while a turn is running, and one shared undo history is kept, whose Undo and
+  Redo buttons say when a step belongs to another conversation. Each conversation
+  remembers which files it has seen, and at the start of a turn Claude is told which have
+  changed since (in another conversation, in Aseprite, or by an undo), naming up to 20.
+  The studio keeps the total spend of conversations that were deleted.
+
+- **Aseprite Studio: drawing guidance and a log of which tools were used.** The prompt no
+  longer points at a pixel-art converter the studio does not have; it says to work from an
+  attached reference with `import_image`, `quantize_palette` and a hand clean-up, or to
+  build a detailed subject in parts. A short block on working at the grid tells Claude to
+  read up to 64 by 64 as a map, write whole rows, keep one legend per sprite and render
+  once after the block-in. `import_image`, `quantize_palette` and `normalize_edge_runs`
+  are now loaded up front (31 everyday tools). Each turn writes one line to the studio's
+  log with the tools called and how many times, and the words searched for in the tool
+  list (cut to 80 characters, at most 20 a turn); never arguments or results.
+
+- **Aseprite Studio: tilemap editing.** When the layer chosen in Inspect is a tilemap,
+  the stage draws its tile grid and switches the pixel tools off, each with a reason in
+  its tooltip. A tileset strip in Inspect shows the tiles with their numbers (tile 0,
+  the empty tile, as a crossed box) and a click or the arrow keys choose one. The pencil
+  stamps the chosen tile by click or drag, and a whole drag is one request and one undo
+  step; the eraser or the right button places the empty tile; Alt-click picks a cell's
+  tile and flips; the brush can be mirrored with Flip X and Flip Y and turned a quarter
+  clockwise with Turn (not for a tile that is not square). **Make a tile** turns a
+  selected box the size of a tilemap layer's tiles into a new tile. The grid is assumed
+  to start at the canvas's top left corner, and editing a tile's pixels in place or
+  resizing the grid still needs Aseprite.
+
+- **`get_tileset(filename, layer)` shows the tiles of a tilemap layer.** It returns one
+  PNG strip in index order at 1x, tile 0 (the empty tile) first, with `tileWidth`,
+  `tileHeight` and `tileCount`. It is read-only and writes no file; a strip wider than
+  16384 px or larger than 262144 px is refused. That makes 166 tools.
+
+- **`get_pixels` takes a `legend` with `format="map"`.** Pass the legend an earlier read
+  returned and each colour in it keeps its symbol, so two reads of different regions can
+  be compared character for character; first-seen order alone gave the same colour
+  different symbols. A legend that gives one colour two symbols, uses a symbol the map
+  does not, or names a transparent colour is refused. When more than 62 colours force
+  the rows shape, the result now carries a `note` saying why.
+
+- **Layer info says which layers are tilemaps.** A tilemap layer's entry has
+  `isTilemap`, `tileWidth`, `tileHeight` and `tileCount`; other layers read exactly as
+  before. A pixel tool aimed at a tilemap layer fails, and nothing in the info said which
+  layers those were.
+
+- **Aseprite Studio: free-form selection, scaling and turning by any angle.** A lasso
+  tool (Q) selects the pixels inside an outline you draw: a pixel counts when the outline
+  passes through it or its centre is inside by the even-odd rule, and a click selects
+  nothing. Move, flip, quarter turn, delete, copy, paste, fill and the limit the other
+  tools draw within all follow the lasso's pixels, not the box round them, and Crop to
+  selection crops to that box. **Scale** in Inspect opens a dialog for a new width and
+  height (nearest neighbour, from the top left corner), and **Rotate by an angle** turns
+  the selected pixels by any angle about their centre, by RotSprite: the pixels are
+  enlarged eight times with Scale2x, turned at that size, and each new pixel takes the
+  colour at the centre of its 8 by 8 block, so no colour appears that the selection did
+  not hold and a quarter turn stays an exact rearrangement. Each is one write and one undo
+  step, and is refused with a message when the result would leave the canvas. A change
+  over 65,536 pixels, the most one read of the layer returns, is refused in the page
+  instead of failing at the server.
+
+- **Aseprite Studio (beta): the tools as a desktop app.** `aseprite-studio` opens a
+  window where you draw with Claude and by hand on the same sprite. It talks to Claude
+  with the caller's own Anthropic API key, so no MCP client is needed. The MCP server is
+  unchanged and stays the way to use the tools from Claude Desktop, Claude Code or any
+  other client.
+
+  Every tool call is shown as it runs, with its arguments and its result; a refused call
+  shows the refusal, which is also what the model reads to correct itself. The stage is
+  a pixel editor: pencil with a pixel-perfect mode, eraser, fill, line, rectangle and
+  ellipse (outlined or filled), dithering, mirroring, a shade tool that steps a pixel
+  along the colours the sprite already uses, box selection with move, copy and paste,
+  layer and frame management, colour replacement, zoom, grid, onion skin and playback.
+  A stroke is saved to the file through the same
+  `draw_pixels` tool the model uses, so the file on disk is always the drawing. Undo
+  takes back a stroke or a whole turn by restoring the files it changed and moving aside
+  the ones it created, deleting nothing; redo puts it back; and the model is told what
+  changed by hand before its next turn. While the model draws, the page refreshes at
+  most one sprite at a time instead of once per tool call, and on the next start the
+  stage reopens the sprite and frame that were on it.
+
+  The Inspect tab also edits the sprite's palette and its animation tags. A palette entry
+  can be chosen to draw with, changed, removed, or the whole palette sorted or rebuilt
+  from the art; on an indexed sprite a changed entry recolours the art and removal and
+  rebuilding are not offered, and on an RGB sprite a changed entry leaves drawn pixels
+  alone. A frame can be moved one place earlier or later. A tag can be added over a range
+  of frames with a direction, renamed and removed, and Play can loop one tag's frames in
+  its direction (until paused; the tag's repeat count is ignored). Send stays disabled,
+  with the reason shown, until Aseprite is found and a key is set. The layer, palette and
+  tag lists work from the keyboard.
+
+  Three things are there to make the drawings better. A picture can be attached,
+  pasted or dropped as a reference: it is decoded and written out again as a PNG, shown
+  to the model and saved under `references/`. After a turn that drew a sprite, the
+  studio shows the model its own work in colour, in value and as a silhouette, with its
+  measurements, and asks for a critic's look, once by default and up to three times,
+  with a further pass only if the last one changed the drawing. And style notes kept in
+  `studio-style.txt` are given to the model at the start of each conversation.
+
+  The conversation is saved in the workspace after every round of a turn and picked up
+  on the next start, so closing the window or a crash does not end it. The history the
+  model is sent is restored only when the model, the prompt and the tool list are
+  exactly what they were; otherwise the transcript is shown and the model starts fresh.
+  `aseprite-studio --shortcut` puts a desktop shortcut on Windows that starts the studio
+  without a terminal.
+
+  Started without a terminal, the studio no longer fails in silence: a reason for
+  stopping is shown in a message box, and its output goes to a small log with the API
+  key and the window's one-time link taken out. A second studio on a workspace that
+  already has one open is refused, by a lock the system drops when its holder ends, so
+  a crash leaves nothing locked. The lock file is never opened through a symbolic
+  link, a junction or a hard link, and a `.studio` folder that is a link stops the
+  start, so a workspace obtained from someone else cannot aim the studio's writes at a
+  file outside it. The undo folder is removed at exit unless an undo or a redo was
+  taken, in which case it is kept with a note, and folders left by a crashed studio
+  are removed at the next start. `scripts/build_studio.py` builds a folder that runs
+  without Python (PyInstaller, one folder, unsigned), checks what went into it, starts
+  it, and compares the page it serves with the source; a manually started workflow does
+  the same on a Windows runner. No build is published. The build also starts the real
+  windowed executable as a second studio on a held workspace, reads the message box it
+  shows and its log, closes the box, and fails unless both say why it stopped.
+
+  The whole sprite can be flipped, rotated by quarter turns, scaled up by a whole
+  number, given a new canvas size at any of nine anchors, cropped to the selection and
+  trimmed, and a selection can be flipped and turned a quarter turn; each is one undo
+  step. The ellipse tool no longer draws a square in a 3 by 3 box, and matches
+  Aseprite's own for every box up to 5 by 5. A key found in the environment or the
+  keychain is checked once per run in the background, and the window shows the result.
+  The console's own spending limit is reported as that, not as a malformed request.
+
+  Each message tells the model which file, frame, layer and selected box are on the
+  stage. The loop handles what the live API sends that a stand-in does not: a reply cut
+  off before it closed is not kept or run, an empty reply ends the turn without entering
+  the history, after a fallback only the calls made after it are run and replayed, and
+  changing the model starts a fresh history. Spend is priced per request at the model
+  that answered, and a request stopped part way is still counted.
+
+  The studio calls the tools through the same door an MCP client uses, so an unknown
+  argument or a wrong type is refused by name and never run. To keep a session cheap,
+  28 everyday tools are loaded and the other 137 are found with the tool search tool,
+  which takes the definitions sent with each request from about 62 thousand tokens to
+  about 16 thousand; what is sent is prompt cached; and a session stops asking for more
+  at a spending limit, 5 dollars unless changed. A long conversation is summarised by the
+  API once what is sent passes about 80 thousand tokens: the studio keeps the summary in
+  place of the older part, tells the person, and still shows everything said, so the cost
+  of a request stops growing. Claude keeps the facts but not the earlier preview images,
+  and may render a sprite again. The spend meter counts the summary's cost and the higher
+  prices of Claude Haiku 5.5 for a prompt over 100 thousand tokens.
+
+  The key is asked for once, checked with Anthropic when it is saved, and handed to the
+  system keychain. A key Anthropic rejects is not stored and the studio says why (wrong
+  key, no permission, or not tied to one workspace); when the check cannot be made, for
+  example offline, the key is stored and the studio says it could not be checked. A key
+  from `ANTHROPIC_API_KEY` is not checked. A key pasted into the
+  conversation is refused, anything shaped like a key is removed from errors and logs
+  before they are shown, and the key is sent only to `api.anthropic.com`. The docs say
+  plainly what a keychain does not protect against (programs running as the same person)
+  and recommend a key made for the studio with a low monthly limit.
+
+  The window shows a page served on `127.0.0.1` only, on a random port held exclusively.
+  The link that opens it works once, every API request needs the session token it is
+  traded for, and the page is served with a Content-Security-Policy that allows only its
+  own script. The Claude SDK, the window and the keychain library are an optional extra
+  (`uv sync --locked --extra studio`); the MCP server imports none of them. There is no
+  installer yet. See `docs/STUDIO.md`.
+
+  For working on the studio itself, `scripts/studio_demo.py` runs the real app against a
+  scripted stand-in for the model, with no API key and nothing sent anywhere, in a
+  throwaway workspace.
+
 ### Changed
+
+- **`apply_operations` refuses unknown keys.** An operation with unknown keys beside
+  `op` and `args` is refused, naming them; it used to ignore them.
+
+- **Studio: a review pass is at most 6 model steps, not 12.** A pass is a look, a fix or two
+  and a look back; one that would redraw is a turn of its own.
+
+- **Studio: a saved conversation is matched by the model and the tools, not the wording.**
+  A history is replayed when it was made with the same model and the same tool names and
+  argument schemas. A change only in the wording of the system prompt or of the tool
+  descriptions keeps the history, without its thinking blocks, which are tied to the
+  wording they were written under; a change of the tools starts fresh, as before. Every
+  conversation saved before this version resets once, as a transcript only.
+
+- **Tool descriptions are shorter.** `remove_stray_pixels`, among others, keeps its
+  behaviour and its arguments with a shorter docstring; `docs/TOOLS.md` is regenerated.
+
+- **Pattern exports: what they accept and write.** `export_frames`, `export_layers` and
+  `export_tags` take only `{frame}` and `{tagframe}` (with digits), `{duration}`, `{layer}`,
+  `{group}`, `{tag}`, `{innertag}`, `{outertag}`, `{title}`, `{name}` and `{extension}`.
+  `{slice}`, offsets such as `{frame+1}`, `{path}`, `{fullname}`, unknown words, other
+  letter case and unbalanced braces are refused. One call writes at most 10,000 files, each
+  is checked for an existing file on its own (`overwrite=True` replaces them), two items
+  that would share a path are refused naming both, and the result lists `files` and
+  `count`.
+
+- **`{group}` in a layer export is the group the layer is in.** For a group layer it was
+  the group's own name; it is now the group that holds it, empty at the top level.
+
+- **`export_layers(include_hidden=True)` now exports hidden layers.** It left them out.
+
+- **`export_tags` on a sprite with no tags is refused**, with a message to add a tag,
+  instead of exporting every frame under an empty name.
+
+- **`draw_pixel_map`: the description and the refusal of a ragged map.** The description
+  now says first that a `.` or a legend value of `transparent` leaves the pixel alone, that
+  `#00000000` in the legend erases it, and that every row must be as long as the others. A
+  ragged map is still refused, never padded, but the message now names every bad row (at
+  most 12, then a count of the rest) with its length and whether it is long or short, and
+  measures them against the width most rows have, not the first row's. When widths tie, the
+  first row with one of the tied widths decides and the message says so; empty rows are
+  reported first, count and place, and never set the width, and a map of only empty rows
+  is refused.
+
+- **Studio: the stage is painted as whole-pixel fills.** The sprite, tiled copies, onion
+  skins and the reference image are each one pattern fill on whole device pixels instead of
+  a scaled image, which removes a faint diagonal seam seen where the browser drew the
+  image as two triangles. The page's own `open` and `close` are now `openFile` and
+  `closeFile`, so they no longer hide the browser's.
+
+- **Studio: the tool strip, the options bar and the status bar.** The tools sit in groups,
+  with the shape tools and the selecting tools each sharing one place that shows the one
+  used last and opens the others from a corner button. The tool options are one row at
+  one height whichever tool is chosen, and what does not fit goes into a **More**
+  popover. The status bar gains the zoom, the selection's size, and the layer and frame
+  being drawn on, each in a place of its own, so showing or hiding one (the stroke's
+  pixel count, **Saving**) moves none of the others. Esc closes the innermost open flyout,
+  **More** popover or View panel, one at a time, before it does anything else.
+
+- **Studio zoom and wheel.** The zoom now runs from 12.5% to 6400% (it used to start at
+  100%), so a large sheet can be seen whole. The wheel adds small turns up before it
+  steps a level, at most one level an event, and a pause or a change of direction starts
+  the count again: a mouse notch is a level and a trackpad swipe a level or two, where a
+  swipe used to run to either end of the range. Every zoom keeps the pixel under the
+  pointer where it was, the pan cannot take the sprite out of sight, and a step passes
+  over levels that would look the same on the screen (at 400% display scaling, 25% and 50%).
+
+- **Studio: `opened.json` is bounded and must be a plain file.** The note of what was
+  open is ignored when it is over 4096 bytes or is a link, like the studio's other records,
+  and the studio opens nothing from it then. `ASEPRITE_STUDIO_UNDO_MB` accepts ASCII
+  digits only; a value written in other digits is refused like any other bad value.
+
+- **Studio review passes look harder.** A pass is its own undo step, so Undo takes back
+  the review and keeps the turn, and it stops after 12 model steps. It shows each frame in
+  colour, in value, as a silhouette and at the size a player sees it, attaches the pixel
+  map for a frame up to 64 by 64, quotes the request, looks at up to three frames, and
+  asks Claude to name up to three faults, most serious first, before editing. It is
+  skipped, with a notice, when what is left under the spending limit is less than the last
+  pass cost.
+
+- **Studio `--fresh` starts a new conversation and keeps the others.** It used to
+  discard the saved one. Because the prompt and the tool list changed, a conversation
+  saved by an earlier studio comes back as a transcript only, once: it is shown, Claude
+  starts fresh, and the window says so.
+
+- **Studio undo no longer lives in a temporary folder by default.** The temporary folder
+  is now the fallback for when the workspace history cannot be used or locked.
+
+- **Aseprite is started without API credentials in its environment.** Any variable whose
+  name begins with `ANTHROPIC_` is left out of the editor's environment. Aseprite has no
+  use for one, and its extensions run in batch mode too.
 
 - **Godot SpriteFrames exports preserve tag playback** (#291). Reverse and ping-pong
   directions now determine frame order, without duplicated ping-pong endpoints. Returning
@@ -15,7 +449,163 @@ All notable changes to this project are documented here. The format is based on
   non-forward tags and finite repeats therefore produce different frame lists or loop
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
+### Security
+
+- **File names built from a sprite's content could leave the workspace or replace files.**
+  Aseprite filled placeholders such as `{layer}` and `{tag}` into the names of files it
+  saved, after the server had checked the path, so a layer, tag or slice name could carry
+  an export out of the folder named, out of the workspace, or into the studio's folder,
+  and offset forms such as `{frame+1}` replaced existing files without `overwrite=True`.
+  Affected: `export_layers`, `export_tags`, `export_frames`, `export_png`, `export_gif`,
+  `export_tag_gif` and `save_sprite_as`, all present in v0.11.0, so the released versions
+  that have them are affected. Fixed by never giving Aseprite a name with a brace. The
+  server expands a pattern itself into the full list of literal paths, each goes through
+  the sandbox and the no-clobber check, one script writes exactly those files, and the
+  files that appear are compared with the list afterwards. `lua_path` and every single-file
+  output refuse any `{` or `}`, and `run_cli` refuses one in every argument except a layer
+  or tag name given directly to a name flag (`--layer`, `--tag`, `--ignore-layer`,
+  `--frame-tag`, `--import-layer`), which Aseprite matches as written. So layer and tag
+  names that contain braces work with `export_layer`, `export_tag_gif` and
+  `export_spritesheet`. On Windows, `"<>|?*` and control characters are refused up front in
+  patterns, names and paths, naming where they came from. Nothing is created before the
+  checks pass, and empty folders made by an export that fails are removed. An export that
+  fails part way raises `ExportError` listing the files written and the files missing, and
+  a Lua error raised as a table now reads as text. **Behaviour change:** a sprite whose own
+  filename has a brace (such as `{tag}.aseprite`) can no longer be opened by the script
+  tools; rename the file. A layer, tag or group name that contains a path separator, a
+  brace or a NUL, or is `.` or `..`, is refused when it would be part of a name.
+  `list_sprites` and the no-clobber check also skip a reserved folder, so neither names a
+  file inside `.studio`.
+
 ### Fixed
+
+- **Studio: a write the server never answers held every write behind it (issue 304).** A call
+  now gives up after a little more than twice the time Aseprite is allowed for one run, and
+  counts as failed. One message says "The studio did not answer in time, so it may or may not have
+  been kept.", the line moves on, the frame is read from the file again when nothing else
+  is waiting and the write was to the frame on the stage, and an answer that comes in later
+  is ignored.
+
+- **Studio: a stroke drawn on top of a refused write was sent anyway (issue 306).** A stroke
+  worked out from pixels a waiting write was going to put there carries that write; if it is
+  refused, the stroke is not sent and the person is told to draw it again.
+
+- **Studio: the stage stood in for the layer of a sprite whose cels were not fully opaque
+  (issue 307).** For a large one-layer sprite the page now takes that shortcut only when the
+  server says, from the file, that every cel is at full opacity; anything else reads the
+  layer.
+
+- **Studio: a thin ellipse lost its top or bottom row.** The ellipse tool decided each
+  pixel by the position of its centre, so a box such as 2 wide by 8 tall had an empty top
+  row and the outline stopped short of the box. Every row now keeps at least its centre
+  pixel and the ellipse touches all four sides of its box.
+
+- **Studio: dragging a large shape listed every pixel of its box on every move.** On a
+  sprite of thousands of pixels a side this made the drag slow and used a great deal of
+  memory. The points worked out are now bounded, and a shape too large to put down is shown
+  as its box.
+
+- **Studio: a freehand stroke that filled up kept different pixels when it was drawn
+  fast.** A long move with a large brush is worked out a row at a time, and when the stroke
+  reached the 20,000 pixels one write can carry, it kept the first rows of the whole move
+  instead of the pixels the brush reaches first along its path, which is what a slower
+  stroke keeps. It now keeps those, however fast the stroke was drawn.
+
+- **Studio: a stroke fetched the frame twice.** After a write the stage read the frame
+  back and the frame strip then asked the server for the same picture for its thumbnail;
+  the strip now uses the stage's read.
+
+- **Studio: Shade wrote a colour worked out from another layer.** It read the colour
+  under the pointer from the picture of every layer, so on a pixel that only a lower layer
+  showed it stepped that layer's colour and wrote the result onto the layer being drawn on.
+  Shade, the fill's area, the eraser and the picker's **This layer** mode now work from the
+  pixels of the layer being drawn on.
+  - For a sprite of up to 65,536 pixels the layer is always read, a one-layer sprite
+    included, since the opacity of a cel can make the picture differ from it. The read is
+    made in the write line, so it finds the file as the earlier writes left it, and the
+    page's own writes are added in the order they were saved. Shade, the eraser and fill
+    wait for the read.
+  - Undo, Redo, a layer action, a transform, a palette change, a turn of Claude's, a
+    write that was refused or failed, and a write to another frame of the layer (the two
+    may share a cel) let the layer go as they start, and while any such change waits in the
+    line no tool works from it. After one, the stage's picture is older than the file until
+    the frame is read again, so it is shown and not drawn on; drawing on it reads the frame
+    again and says "The file changed, so the frame is being read again."
+  - On an indexed or grayscale sprite the file keeps the nearest palette colour or grey to
+    the one sent, so every write lets the layer go and the next tool use reads it again.
+    The same goes for a sprite whose colour mode is not known. On RGB a write is kept as
+    sent.
+  - No layer is read while the animation plays; after stepping through frames it is read
+    about 300 ms after the stage stops, or at once when a tool needs it.
+  - Shade is off, with the reason shown, on a sprite of more than 65,536 pixels with
+    several layers, and on a tilemap layer. On a larger sprite of one layer, Shade and the
+    picker work from the picture on the stage (on an indexed or grayscale sprite only once
+    it has been read again from the file since the last stroke), which is wrong when the
+    cel's opacity is under 255, a known limit.
+
+- **Studio: the eraser made undo steps that changed nothing.** It wrote every pixel its
+  stroke crossed, so a stroke over pixels the layer did not have was still written, and
+  the server kept it as a step. It now erases only what the layer has. On a sprite over
+  65,536 pixels with more than one layer it reads the box the stroke covers first (a box
+  over 65,536 pixels, or a read that failed, erases as drawn), and the picker's **This
+  layer** mode picks nothing there and says to turn the mode off.
+
+- **Studio: a second touch lost a stroke.** A second finger, or a pen or another mouse
+  button during a stroke, replaced the stroke under way: the part drawn so far was painted
+  on the stage but never sent. Only the pointer that began a stroke is heard until it
+  ends, and the stroke also ends, and is saved, when the browser takes the pointer or the
+  window loses focus.
+
+- **Studio: a frame that failed to read blanked the canvas.** The picture was set to
+  nothing, after which nothing could be drawn until the file was opened again. The last
+  picture stays, with a note and **Retry**.
+
+- **Studio: pixels were blurred at display scalings such as 125%.** The sprite was
+  placed on fractions of a screen pixel. It is now placed on whole device pixels at every
+  scaling.
+
+- **Studio: a shape too large to save was drawn first and refused after.** A shape over
+  20,000 pixels was painted on the stage and then refused when it was written. The pixels
+  are counted as it is dragged, and one that is too large is refused whole when it is let
+  go, with nothing drawn. A freehand stroke stops at the limit with a notice.
+
+- **Studio: a shape's preview was not the shape that was saved** with a brush larger
+  than one pixel or with mirroring on. The preview is now worked out the same way as the
+  pixels that are written.
+
+- **Studio: a paste queued on a selection that was then replaced** still went ahead where
+  the old selection had been, and took the selection from the one the person had drawn
+  since. It is now dropped, like any other change asked about a selection that has been
+  replaced, and a paste asked with no selection still lands where the copy came from.
+
+- **`set_tiles` reported cells it had not placed.** `placed` was the length of the list
+  it was given, so an entry off the grid or naming a tile that does not exist was skipped
+  and still counted. `placed` is now the cells actually written and `skipped` the entries
+  left out, so a caller can tell a partial write from a whole one.
+
+- **Studio: a request whose numbers were not whole numbers in range** answered with
+  Python's own message; it now names the number and the range. `/api/tilemap` takes
+  `column` and `row` and returns the one cell, so picking a tile no longer reads the
+  whole map. A tile whose pixels failed after the tile was added now refreshes the page
+  state, as a success does, and a brush swapped on a square-tiled layer loses the swap on
+  a layer whose tiles are not square.
+
+- **Studio: changes to a selection could act on pixels a change before them had not yet
+  written, and the selection moved even when its write was refused.** A move, flip, turn,
+  scale, Delete, paste or copy read the layer first and queued its write afterwards, so a
+  second one begun in between (a held key repeating, or Delete or Ctrl+V pressed while a
+  turn was still reading) worked from stale pixels, and an earlier change could overwrite
+  a later one. Each now reads and writes as one job in the page's single write line, so
+  they are applied in order and nothing can come between the read and the write. A copy
+  or a drag begun during a turn is no longer refused; it takes its turn. The selection,
+  and the pixels of a pasted area, follow the write only once the server has accepted it,
+  so a write the server refuses (a 409 while Claude is drawing, say) or one over 20,000
+  pixels leaves the selection and the picture as they were.
+
+- **`rotate_sprite` with 270 now rotates.** The angle was passed to Aseprite's Rotate
+  command as given, and the command ignores 270 without an error, so the call reported
+  success and changed nothing. Three quarter turns are now sent as one quarter turn
+  back, which is what the command takes.
 
 - **Tile flips survive reading and writing a tilemap** (#260). A tilemap cell can draw its
   tile mirrored or turned, but `get_tilemap` read only the tile index and `set_tile` /
@@ -26,6 +616,18 @@ All notable changes to this project are documented here. The format is based on
   with no flipped cell reads exactly as before, and a write without flips still leaves
   the tile unflipped. A `set_tiles` entry whose flip is neither a boolean nor null is
   refused before Aseprite is launched.
+
+### Docs
+
+- **Every release gate step has a time limit.** A test once waited on a server that never
+  stopped and the editor step sat at 93% for eighteen hours without failing, because a hang
+  looks like progress. `scripts/release_gate.py` now stops a step that runs past its limit
+  (an hour for the editor tier, 20 minutes for the pure tier, 10 for the build, 30 for the
+  showcase, 5 for the rest), kills the step's whole process tree, reports it as failed with
+  the last lines of its output, and exits 124. `--step-timeout SECONDS` and
+  `--timeout-scale FACTOR` change the limits and neither can switch them off. The editor
+  step also has pytest print the stack of any test that runs over five minutes. A new
+  test, `tests/test_studio_live.py`, drives the studio over HTTP against a real Aseprite.
 
 ## [0.11.0] - 2026-11-26
 

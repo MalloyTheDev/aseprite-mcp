@@ -31,6 +31,10 @@ MAX_BATCH_OPERATIONS = 500
 MAX_PIXEL_LIST_LENGTH = 65_536
 # Maximum number of tile placements in one set_tiles call.
 MAX_TILE_LIST_LENGTH = 65_536
+# Maximum pixels in the strip `get_tileset` returns: 1,024 tiles of 16x16, or 256 of
+# 32x32. The strip crosses from Aseprite as eight hex characters a pixel, so this keeps
+# that payload near 2 MB.
+MAX_TILESET_STRIP_PIXELS = 262_144
 # Maximum number of palette colours in one call (indexed-palette ceiling). This is the
 # palette ceiling for *every* route to a palette, not just the one tool that takes a
 # list: `resize_palette(size)` and `set_palette_color(index)` reach the same palette

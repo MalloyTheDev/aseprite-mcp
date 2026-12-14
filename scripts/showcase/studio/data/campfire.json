@@ -1,0 +1,1382 @@
+{
+ "piece": "campfire",
+ "file": "heroes/campfire.aseprite",
+ "prompt": "Draw a 32x32 campfire as heroes/campfire.aseprite with a 6 frame looping flame: two crossed logs with bark and pale cut ends, a ring of small grey stones, and a flame that flickers and leans from frame to frame, white-yellow at the core through orange to deep red at the tips, with one or two sparks rising. The logs and stones stay still; only the flame, sparks and the warm light on the logs change. Transparent background, 90 ms per frame, and check that the last frame flows back into the first.",
+ "calls": [
+  {
+   "name": "create_sprite",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "width": 32,
+    "height": 32
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "rename_layer",
+      "args": {
+       "layer": "Layer 1",
+       "new_name": "stones_back"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "flame"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "logs"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "glow"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "stones_front"
+      }
+     },
+     {
+      "op": "add_layer",
+      "args": {
+       "name": "sparks"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 25,
+       "y1": 25,
+       "x2": 8,
+       "y2": 17,
+       "color": "#7d5030"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 25,
+       "y1": 26,
+       "x2": 8,
+       "y2": 18,
+       "color": "#5e3a22"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 25,
+       "y1": 27,
+       "x2": 8,
+       "y2": 19,
+       "color": "#3d2416"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 6,
+       "y1": 25,
+       "x2": 23,
+       "y2": 17,
+       "color": "#7d5030"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 6,
+       "y1": 26,
+       "x2": 23,
+       "y2": 18,
+       "color": "#5e3a22"
+      }
+     },
+     {
+      "op": "draw_line",
+      "args": {
+       "layer": "logs",
+       "x1": 6,
+       "y1": 27,
+       "x2": 23,
+       "y2": 19,
+       "color": "#3d2416"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 3,
+       "cy": 25,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 28,
+       "cy": 25,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 6,
+       "cy": 22,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 25,
+       "cy": 22,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 11,
+       "cy": 21,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_back",
+       "cx": 20,
+       "cy": 21,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_front",
+       "cx": 6,
+       "cy": 28,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_front",
+       "cx": 12,
+       "cy": 29,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_front",
+       "cx": 19,
+       "cy": 29,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     },
+     {
+      "op": "fill_ellipse",
+      "args": {
+       "layer": "stones_front",
+       "cx": 25,
+       "cy": 28,
+       "rx": 2,
+       "ry": 1,
+       "color": "#77737d"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "logs",
+       "frame": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "stones_back",
+       "frame": 1
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "stones_front",
+       "frame": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "logs",
+    "x": 0,
+    "y": 15,
+    "legend": {
+     "o": "#1f1410",
+     "a": "#7d5030",
+     "b": "#5e3a22",
+     "c": "#3d2416",
+     "p": "#e3c690",
+     "q": "#b08a58"
+    },
+    "rows": [
+     "........oo............oo........",
+     ".......oaaoo........ooaao.......",
+     ".......obbaaoo....ooaabbo.......",
+     ".......occbbaaooooaabbcco.......",
+     "........ooccbbooaabbccoo........",
+     "..........ooooaabbccoo..........",
+     "..........ooabbbccoooo..........",
+     "........ooaabbccoobbaaoo........",
+     "....ooooabbbccooooccbbbaoooo....",
+     "...oppaabbccoo....ooccbbaappo...",
+     "...opqbbccoo........ooccbbqpo...",
+     "...oppccoo............ooccppo...",
+     "....oooo................oooo...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "stones_back",
+    "x": 0,
+    "y": 17,
+    "legend": {
+     "o": "#1f1410",
+     "L": "#a9a5ae",
+     "S": "#77737d",
+     "s": "#4a4750"
+    },
+    "rows": [
+     "......ooo..............ooo......",
+     ".....oLSSo............oLSSo.....",
+     ".....oSSso............oSsso.....",
+     "..ooo.ooo...............ooo.ooo..",
+     ".oLSSo....................oLSSo.",
+     ".oSSso....................osSso.",
+     "..ooo......................ooo.."
+    ]
+   },
+   "refused": true
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "stones_front",
+    "x": 0,
+    "y": 27,
+    "legend": {
+     "o": "#1f1410",
+     "L": "#a9a5ae",
+     "S": "#77737d",
+     "s": "#4a4750"
+    },
+    "rows": [
+     "..oooo.....oooo.....oooo.....oooo.."
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "stones_front",
+       "frame": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "stones_back",
+    "x": 0,
+    "y": 17,
+    "legend": {
+     "o": "#1f1410",
+     "L": "#a9a5ae",
+     "S": "#77737d",
+     "s": "#4a4750"
+    },
+    "rows": [
+     "......ooo..............ooo......",
+     ".....oLSSo............oLSSo.....",
+     ".....oSSso............oSsso.....",
+     "..ooo.ooo..............ooo.ooo..",
+     ".oLSSo....................oLSSo.",
+     ".oSSso....................osSso.",
+     "..ooo......................ooo.."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "stones_front",
+    "x": 0,
+    "y": 27,
+    "legend": {
+     "o": "#1f1410",
+     "L": "#a9a5ae",
+     "S": "#77737d",
+     "s": "#4a4750"
+    },
+    "rows": [
+     "..oooo....oooo....oooo....oooo..",
+     ".oLLSSo..oLSSSo..oLLSso..oLSSSo.",
+     ".oSSSso..oSSsso..oSSsso..osSsso.",
+     "..oooo....oooo....oooo....oooo.."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "................",
+     "......D.........",
+     "......D....D....",
+     ".....DR....D....",
+     ".....RR...DR....",
+     "....DRO...RR....",
+     "....ROO..DRO.D..",
+     "...DROY..ROO.R..",
+     "...ROYYDROOYRR..",
+     "..DROYYROOYYOR..",
+     "..ROYYWYYYWYOR..",
+     "...DROYYWYYORD..",
+     "...ROYYWWWYYOR..",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "duplicate_frame",
+      "args": {
+       "frame": 1
+      }
+     },
+     {
+      "op": "duplicate_frame",
+      "args": {
+       "frame": 2
+      }
+     },
+     {
+      "op": "duplicate_frame",
+      "args": {
+       "frame": 3
+      }
+     },
+     {
+      "op": "duplicate_frame",
+      "args": {
+       "frame": 4
+      }
+     },
+     {
+      "op": "duplicate_frame",
+      "args": {
+       "frame": 5
+      }
+     },
+     {
+      "op": "set_all_frame_durations",
+      "args": {
+       "duration_ms": 90
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "flame",
+       "frame": 2
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "flame",
+       "frame": 3
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "flame",
+       "frame": 4
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "flame",
+       "frame": 5
+      }
+     },
+     {
+      "op": "clear_layer",
+      "args": {
+       "layer": "flame",
+       "frame": 6
+      }
+     },
+     {
+      "op": "add_tag",
+      "args": {
+       "name": "burn",
+       "from": 1,
+       "to": 6
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "frame": 2,
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "....D...........",
+     "....D...........",
+     "....RD.....D....",
+     "....RR.....D....",
+     "...DRO....DR....",
+     "...ROO....RR....",
+     "...ROY...DRO....",
+     "..DROY..DROO.D..",
+     "..ROYYDROOYRR...",
+     "..ROYYYROOYYOR..",
+     "..ROYYWYYYWYOR..",
+     "..DROYYWYYORD...",
+     "..ROYYWWWYYOR...",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "frame": 3,
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "................",
+     "...D............",
+     "...RD......D....",
+     "...RR.....DR....",
+     "..DRO.....RR....",
+     "..ROO....DRO....",
+     "..ROY....ROO....",
+     "..ROYD..DROY.D..",
+     "..ROYYDROOYYRR..",
+     "..ROYYYROYYYOR..",
+     "..ROYYWYYYWYOR..",
+     "..DROYYWYYORD...",
+     "..ROYYWWWYYOR...",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "frame": 4,
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "................",
+     "................",
+     ".......D........",
+     "....D..R..D.....",
+     "....R..RD.R.....",
+     "...DR.DRR.RD....",
+     "...RO.ROO.OR....",
+     "...ROYROY.OR.D..",
+     "..DROYYOYYORR...",
+     "..ROYYYYOYYYOR..",
+     "..ROYYWYYYWYOR..",
+     "...DROYYWYYORD..",
+     "...ROYYWWWYYOR..",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "frame": 5,
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "................",
+     "............D...",
+     "....D......DR...",
+     "....RD.....RR...",
+     "....RR.....ORD..",
+     "....ORD....OOR..",
+     "....OOR....YOR..",
+     "..D.YORD..DYOR..",
+     "..RRYYOORDYYOR..",
+     "..ROYYYORYYYOR..",
+     "..ROYWYYYWYYOR..",
+     "....DROYYWYYORD.",
+     "....ROYYWWWYYOR.",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "draw_pixel_map",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "layer": "flame",
+    "frame": 6,
+    "x": 8,
+    "y": 2,
+    "legend": {
+     "W": "#fff6d0",
+     "Y": "#ffd23a",
+     "O": "#ff8a1e",
+     "R": "#e2441c",
+     "D": "#9e1c16"
+    },
+    "rows": [
+     "...........D....",
+     "...........D....",
+     "....D.....DR....",
+     "....D.....RR....",
+     "....RD....ORD...",
+     "....RR....OOR...",
+     "....ORD...YOR...",
+     "..D.OORD..YORD..",
+     "...RRYOORDYYOR..",
+     "..ROYYOORYYYOR..",
+     "..ROYWYYYWYYOR..",
+     "....DROYYWYYORD.",
+     "....ROYYWWWYYOR.",
+     "..DROYWWWWWYOR..",
+     "..ROYWWWWWWYORD.",
+     ".DROYWWWWWWYOR..",
+     "..ROYYWWWWYYOR..",
+     "..RROYYYYYYOORD.",
+     "...RROOOOOOORR..",
+     "....RRRRRRRRR...",
+     ".....DDDDDDD...."
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 1,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        },
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 1,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 12,
+         "y": 18
+        },
+        {
+         "x": 13,
+         "y": 18
+        },
+        {
+         "x": 18,
+         "y": 18
+        },
+        {
+         "x": 19,
+         "y": 18
+        },
+        {
+         "x": 12,
+         "y": 21
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 2,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        },
+        {
+         "x": 12,
+         "y": 18
+        },
+        {
+         "x": 13,
+         "y": 18
+        },
+        {
+         "x": 12,
+         "y": 21
+        },
+        {
+         "x": 10,
+         "y": 22
+        },
+        {
+         "x": 11,
+         "y": 22
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 2,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        },
+        {
+         "x": 10,
+         "y": 17
+        },
+        {
+         "x": 11,
+         "y": 17
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 3,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        },
+        {
+         "x": 12,
+         "y": 18
+        },
+        {
+         "x": 13,
+         "y": 18
+        },
+        {
+         "x": 12,
+         "y": 21
+        },
+        {
+         "x": 10,
+         "y": 22
+        },
+        {
+         "x": 11,
+         "y": 22
+        },
+        {
+         "x": 10,
+         "y": 17
+        },
+        {
+         "x": 11,
+         "y": 17
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 3,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 4,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 4,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        },
+        {
+         "x": 12,
+         "y": 18
+        },
+        {
+         "x": 13,
+         "y": 18
+        },
+        {
+         "x": 18,
+         "y": 18
+        },
+        {
+         "x": 19,
+         "y": 18
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 5,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        },
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        },
+        {
+         "x": 18,
+         "y": 18
+        },
+        {
+         "x": 19,
+         "y": 18
+        },
+        {
+         "x": 20,
+         "y": 22
+        },
+        {
+         "x": 21,
+         "y": 22
+        },
+        {
+         "x": 20,
+         "y": 17
+        },
+        {
+         "x": 21,
+         "y": 17
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 5,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 12,
+         "y": 18
+        },
+        {
+         "x": 13,
+         "y": 18
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 6,
+       "color": "#c46a2a",
+       "pixels": [
+        {
+         "x": 14,
+         "y": 20
+        },
+        {
+         "x": 15,
+         "y": 20
+        },
+        {
+         "x": 16,
+         "y": 19
+        },
+        {
+         "x": 17,
+         "y": 19
+        },
+        {
+         "x": 18,
+         "y": 18
+        },
+        {
+         "x": 19,
+         "y": 18
+        },
+        {
+         "x": 20,
+         "y": 22
+        },
+        {
+         "x": 21,
+         "y": 22
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "glow",
+       "frame": 6,
+       "color": "#a35a2c",
+       "pixels": [
+        {
+         "x": 20,
+         "y": 17
+        },
+        {
+         "x": 21,
+         "y": 17
+        },
+        {
+         "x": 12,
+         "y": 18
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 1,
+       "pixels": [
+        {
+         "x": 22,
+         "y": 11,
+         "color": "#ffe88a"
+        },
+        {
+         "x": 6,
+         "y": 1,
+         "color": "#e2441c"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 2,
+       "pixels": [
+        {
+         "x": 23,
+         "y": 8,
+         "color": "#ffe88a"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 3,
+       "pixels": [
+        {
+         "x": 23,
+         "y": 6,
+         "color": "#ff8a1e"
+        },
+        {
+         "x": 8,
+         "y": 9,
+         "color": "#ffe88a"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 4,
+       "pixels": [
+        {
+         "x": 24,
+         "y": 4,
+         "color": "#ff8a1e"
+        },
+        {
+         "x": 8,
+         "y": 7,
+         "color": "#ffe88a"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 5,
+       "pixels": [
+        {
+         "x": 24,
+         "y": 2,
+         "color": "#e2441c"
+        },
+        {
+         "x": 7,
+         "y": 5,
+         "color": "#ff8a1e"
+        }
+       ]
+      }
+     },
+     {
+      "op": "draw_pixels",
+      "args": {
+       "layer": "sparks",
+       "frame": 6,
+       "pixels": [
+        {
+         "x": 7,
+         "y": 3,
+         "color": "#ff8a1e"
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "apply_operations",
+   "input": {
+    "filename": "heroes/campfire.aseprite",
+    "operations": [
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 1,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 1,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 2,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 2,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 3,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 3,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 4,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 4,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 5,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 5,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 6,
+       "from": "#3d2416",
+       "to": "#4e3020",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "replace_color",
+      "args": {
+       "layer": "logs",
+       "frame": 6,
+       "from": "#5e3a22",
+       "to": "#66402a",
+       "tolerance": 0
+      }
+     },
+     {
+      "op": "set_pixel",
+      "args": {
+       "layer": "flame",
+       "frame": 5,
+       "x": 11,
+       "y": 9,
+       "color": "#e2441c"
+      }
+     },
+     {
+      "op": "set_pixel",
+      "args": {
+       "layer": "flame",
+       "frame": 6,
+       "x": 11,
+       "y": 9,
+       "color": "#e2441c"
+      }
+     },
+     {
+      "op": "set_pixel",
+      "args": {
+       "layer": "sparks",
+       "frame": 1,
+       "x": 22,
+       "y": 11,
+       "color": "transparent"
+      }
+     },
+     {
+      "op": "set_pixel",
+      "args": {
+       "layer": "sparks",
+       "frame": 1,
+       "x": 23,
+       "y": 10,
+       "color": "#ffe88a"
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

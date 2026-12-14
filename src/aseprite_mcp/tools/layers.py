@@ -148,7 +148,7 @@ def move_layer(filename: str, layer: str, to_index: int) -> dict:
     local ok, err = pcall(function() layer.stackIndex = ARG.to_index end)
     if not ok then
       error("This Aseprite version does not allow setting layer.stackIndex (" ..
-            tostring(err) .. ").")
+            err_text(err) .. ").")
     end
     save_sprite(spr)
     RESULT = sprite_info(spr)

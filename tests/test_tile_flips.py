@@ -214,3 +214,87 @@ def test_writing_back_what_was_read_changes_nothing(tiles):
 
     assert read_raw(tiles) == raw_before
     assert red_pixels(tiles) == pixels_before == expected_red_pixels()
+
+
+# ===== what the other tilemap tools report =============================================
+
+
+def test_set_tiles_counts_the_cells_it_wrote_and_the_ones_it_skipped(tiles):
+    """`placed` used to be the length of the list, skipped entries included."""
+    result = tilemap.set_tiles(tiles, "tiles", [
+        {"column": 0, "row": 0, "index": 1},
+        {"column": 3, "row": 1, "index": 1, "flip_x": True},
+        {"column": 4, "row": 0, "index": 1},     # off the grid
+        {"column": 0, "row": -1, "index": 1},    # off the grid
+        {"column": 1, "row": 0, "index": 2},     # no tile 2
+    ])
+    assert (result["placed"], result["skipped"]) == (2, 3)
+    assert tilemap.get_tilemap(tiles, "tiles")["tiles"] == [[1, 0, 0, 0], [0, 0, 0, 1]]
+
+    result = tilemap.set_tiles(tiles, "tiles", [{"column": 2, "row": 1, "index": 0}])
+    assert (result["placed"], result["skipped"]) == (1, 0)
+
+
+def test_sprite_info_says_which_layer_is_a_tilemap_and_its_tile_size(tiles):
+    sprite_layers = inspect.get_sprite_info(tiles)["layers"]
+    tiled = next(lyr for lyr in sprite_layers if lyr["name"] == "tiles")
+    assert (tiled["isTilemap"], tiled["tileWidth"], tiled["tileHeight"],
+            tiled["tileCount"]) == (True, TILE, TILE, 2)
+    for plain in (lyr for lyr in sprite_layers if lyr["name"] != "tiles"):
+        assert not {"isTilemap", "tileWidth", "tileHeight", "tileCount"} & set(plain), plain
+
+
+def test_get_tileset_shows_every_tile_in_index_order(tiles):
+    import io
+
+    from PIL import Image as PILImage
+
+    tilemap.add_tile(tiles, "tiles", color="#0000ff")
+    info, image = tilemap.get_tileset(tiles, "tiles")
+
+    assert (info["tileWidth"], info["tileHeight"], info["tileCount"]) == (TILE, TILE, 3)
+    with PILImage.open(io.BytesIO(image.data)) as strip:
+        assert strip.format == "PNG" and strip.size == (3 * TILE, TILE)
+        px = strip.convert("RGBA").load()
+    assert all(px[x, y][3] == 0 for x in range(TILE) for y in range(TILE)), "tile 0 is empty"
+    assert px[TILE + 1, 0] == (255, 0, 0, 255)
+    assert px[TILE, 0][3] == 0
+    assert all(px[2 * TILE + x, y] == (0, 0, 255, 255) for x in range(TILE) for y in range(TILE))
+
+
+def test_get_tileset_through_the_server_is_a_text_block_and_an_image(tiles):
+    import asyncio
+    import json
+
+    from aseprite_mcp.app import mcp
+
+    result = asyncio.run(mcp.call_tool("get_tileset", {"filename": tiles, "layer": "tiles"}))
+    blocks = getattr(result, "content", result)
+    kinds = [getattr(b, "type", None) for b in blocks]
+    assert kinds == ["text", "image"], kinds
+    assert json.loads(blocks[0].text)["tileCount"] == 2
+    assert blocks[1].mime_type == "image/png"
+
+
+def test_get_tileset_refuses_a_layer_that_is_not_a_tilemap(tiles):
+    from aseprite_mcp.core.errors import AsepriteMCPError
+
+    with pytest.raises(AsepriteMCPError, match="not a tilemap layer"):
+        tilemap.get_tileset(tiles, "Layer 1")
+
+
+def test_get_tileset_refuses_a_strip_past_its_cap_and_writes_nothing():
+    from aseprite_mcp.core.errors import AsepriteMCPError
+    from aseprite_mcp.core.limits import MAX_TILESET_STRIP_PIXELS
+
+    name = "flips/huge_tiles.aseprite"
+    sprite.create_sprite(name, 8, 8, overwrite=True)
+    tilemap.create_tilemap_layer(name, "tiles", 512, 512)
+    # One 512 x 512 tile, the empty one, is exactly the cap and is shown; two are past it.
+    assert tilemap.get_tileset(name, "tiles")[0]["tileCount"] == 1
+    tilemap.add_tile(name, "tiles")
+    before = resolve_path(name).stat().st_mtime_ns
+
+    with pytest.raises(AsepriteMCPError, match=f"{MAX_TILESET_STRIP_PIXELS} px in all"):
+        tilemap.get_tileset(name, "tiles")
+    assert resolve_path(name).stat().st_mtime_ns == before

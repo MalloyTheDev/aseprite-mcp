@@ -280,6 +280,18 @@ local function json_encode(v)
   return "null"
 end
 
+-- An error value as text. Lua lets `error` raise any value, and some Aseprite calls
+-- raise a table: `tostring` of that is "table: 0000...", which tells the caller
+-- nothing, so a table is shown by its message field or else by its contents.
+local function err_text(e)
+  if type(e) ~= "table" then return tostring(e) end
+  local m = rawget(e, "message") or rawget(e, "msg") or rawget(e, "error")
+  if type(m) == "string" then return m end
+  local ok, text = pcall(json_encode, e)
+  if ok and text ~= "{}" and text ~= "[]" then return "error " .. text end
+  return "an error that carried no message"
+end
+
 -- ===== colour helpers =============================================
 local function color_hex(c)
   return string.format("#%02x%02x%02x%02x", c.red, c.green, c.blue, c.alpha)
@@ -1254,6 +1266,17 @@ local function layer_info(lyr)
   if ok1 and op ~= nil then t.opacity = op end
   local ok2, bm = pcall(function() return blendmode_name(lyr.blendMode) end)
   if ok2 then t.blendMode = bm end
+  -- Present only on a tilemap layer, so every other layer reads exactly as it did. A
+  -- pixel tool aimed at a tilemap layer fails, and nothing else in the info said which
+  -- layers those were. pcall because a layer from before tilemaps has no isTilemap.
+  local ok3, tiled = pcall(function() return lyr.isTilemap end)
+  if ok3 and tiled then
+    local ts = lyr.tileset
+    t.isTilemap = true
+    t.tileWidth = ts.grid.tileSize.width
+    t.tileHeight = ts.grid.tileSize.height
+    t.tileCount = #ts
+  end
   if lyr.isGroup then
     local subs = {}
     for i, sub in ipairs(lyr.layers) do subs[i] = layer_info(sub) end
@@ -1410,6 +1433,6 @@ def assemble_script(body: str, args: dict | None = None, *, nonce: str) -> str:
         "  end\n"
         f'  print("{result_prefix(nonce)}" .. json_encode(RESULT))\n'
         "else\n"
-        f'  print("{error_prefix(nonce)}" .. json_encode(tostring(_err)))\n'
+        f'  print("{error_prefix(nonce)}" .. json_encode(err_text(_err)))\n'
         "end\n"
     )
