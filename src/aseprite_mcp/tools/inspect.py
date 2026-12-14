@@ -25,6 +25,7 @@ from ..core.limits import (
     check_region_size,
 )
 from ..core.models import FRAME_GUARD_LUA
+from ..core.paths import scratch_folder
 from ..core.runner import AsepriteError, run_cli, run_lua
 from .common import lua_path, parse_color, resolve_path
 
@@ -102,7 +103,7 @@ def render_preview(filename: str, frame: int = 1, scale: int = 8,
     # scale can be fitted to the sheet rather than to the frame alone.
     render_scale = 1 if views else scale
 
-    fd, out = tempfile.mkstemp(suffix=".png", prefix="asemcp_prev_")
+    fd, out = tempfile.mkstemp(suffix=".png", prefix="asemcp_prev_", dir=scratch_folder())
     os.close(fd)
     try:
         run_cli([
@@ -190,7 +191,7 @@ def _frames_strip(src: Path, head, frames: list[int], views: list[str], scale: i
         # a gigabyte of pixels) for nothing.
         _grid_geometry(len(frames), head.width, head.height, views, scale,
                        _label_width(_grid_labels(frames, views)))
-    folder = tempfile.mkdtemp(prefix="asemcp_frames_")
+    folder = tempfile.mkdtemp(prefix="asemcp_frames_", dir=scratch_folder())
     outs = [os.path.join(folder, f"f{n}.png") for n in range(len(frames))]
     try:
         run_lua(_FRAMES_LUA, {"src": lua_path(src), "frames": frames,

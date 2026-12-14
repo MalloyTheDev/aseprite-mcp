@@ -585,7 +585,38 @@ top of a write still waiting, which is then refused, is not sent, since its colo
 on pixels the file never had: a message says it was worked out from a change that was not
 saved and to draw it again. The message names what was asked: "That stroke", "That
 transform", "That change to the selection", "That erase" or "That paste was not saved",
-with the reason. When a frame cannot be read, for instance because Aseprite did
+with the reason.
+
+The studio notices when the open file is changed outside it, in Aseprite or by an MCP
+client. Each pixel write (a stroke, a tile stamp or a new tile) carries the stamp the
+studio last read for the file, its modification time and size, and the server compares it
+with the file before it writes. If they differ, nothing is written, the message says the
+file was changed outside the studio and so nothing was drawn, and the sprite is read again
+(which cancels a transform under way). A stroke drawn from the old pixels is therefore not
+put on the new file. The same check runs when you return to the window, if nothing is under
+way: a stroke, a waiting write or a turn of Claude's. The limits:
+
+- The stamp is a modification time and a size. An outside save that leaves the size the
+  same and lands within one tick of the file system's clock after the stamp was taken is
+  not noticed: a tick is 2 seconds on FAT, 10 ms on exFAT and a second on some network
+  shares (on NTFS and APFS it is far shorter than an Aseprite launch).
+- A save that lands in the instant between the server's check and its write cannot be
+  caught. Writes made through the studio are checked and written as one step, so it is
+  another program's save in that gap that gets through.
+- Only pixel writes are checked. Layer, frame, palette and tag actions and the other
+  hand-editing routes do not send a stamp, so an outside change is not noticed by them.
+- After a write that failed or was given up on (see above), after a turn of Claude's and
+  after an undo or redo, the studio holds no stamp for the file, and a write with no stamp
+  is not compared. A refusal carries the file's current stamp, but the studio still forgets
+  the one it held. When you return to the window with no stamp held, it does not trust
+  the picture it has: it reads the sprite again, quietly.
+
+While the sprite is being read again after an outside change, a stroke, a tile stamp or a
+new tile is refused with "The file changed outside the studio and is being read again.
+Draw it again once it shows." and nothing is written, since the page could not otherwise
+tell the server what it drew on.
+
+When a frame cannot be read, for instance because Aseprite did
 not answer, the stage keeps the last picture it had and shows a note with **Retry**; it
 is never left blank. A picture is drawn on only while it is the frame being drawn on, as
 the file holds it. One of another frame or size, or one older than the file (after Undo,

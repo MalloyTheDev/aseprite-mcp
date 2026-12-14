@@ -373,6 +373,23 @@ def test_the_compaction_line_is_set_per_model(model, line):
     assert session._request()["context_management"]["edits"][0]["trigger"]["value"] == line
 
 
+def test_no_legal_line_keeps_one_full_step_under_a_price_step():
+    """Issue 321: the comment above COMPACT_AT says no trigger can stop one step crossing
+    Haiku's price step, because the floor plus one full reply is already over it. If
+    MAX_TOKENS or the floor changes so that one could, this fails: compute that line."""
+    for model, (step, _rates) in agent.LONG_PROMPT_PRICES.items():
+        assert step < agent.COMPACT_FLOOR + agent.MAX_TOKENS, model
+        assert agent.compact_at(model) <= step - 20_000, "the margin is kept"
+
+
+def test_a_model_without_prices_gets_a_line_as_cautious_as_any_known_price_step():
+    """It may have a long-prompt price the studio does not know of, so its line keeps the
+    same margin under every price step the studio does know."""
+    unknown = agent.compact_at("claude-unknown-9")
+    for model, (step, _rates) in agent.LONG_PROMPT_PRICES.items():
+        assert unknown <= step - 20_000, model
+
+
 def test_the_system_prompt_is_cached_on_its_own_as_well_as_the_conversation():
     """A compaction rewrites everything after the system prompt; with a breakpoint of
     its own the tools and system prompt are still read from the cache after one."""
@@ -1936,10 +1953,16 @@ def test_the_page_can_redo_and_is_told_when_there_is_something_to_redo(studio):
 
     status, body, _ = _http(server, "/api/redo", body={})
 
-    assert status == 200 and json.loads(body) == {"restored": [str(target)], "removed": []}
+    # Each file put back comes with its new stamp (issue 303), or the page's next stroke on
+    # it would be refused as changed outside the studio.
+    info = target.stat()
+    assert status == 200 and json.loads(body) == {
+        "restored": [str(target)], "removed": [],
+        "stamps": {"redo_route.aseprite": f"{info.st_mtime_ns}-{info.st_size}"}}
     assert target.read_bytes() == b"two"
     assert json.loads(_http(server, "/api/state")[1])["can_redo"] is False
-    assert json.loads(_http(server, "/api/redo", body={})[1]) == {"restored": [], "removed": []}
+    assert json.loads(_http(server, "/api/redo", body={})[1]) == {"restored": [], "removed": [],
+                                                                   "stamps": {}}
     target.unlink()
 
 

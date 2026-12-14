@@ -1377,6 +1377,14 @@ Run `health_check` to confirm the configuration (Aseprite path, workspace, sandb
   Relative filenames go under `ASEPRITE_MCP_WORKSPACE`; `health_check` reports the
   directory files are actually landing in.
 - **Timeouts** on big operations: raise `ASEPRITE_MCP_TIMEOUT` (seconds).
+- **A brace in the temporary folder.** Aseprite reads braces as placeholders, so a `TMP` or
+  `TEMP` such as `C:\{work}\tmp` cannot hold the files handed to it (previews, stamps,
+  the health check). The server makes a private folder named `asemcp_scratch_` and some
+  letters inside the first standard temporary folder that has no brace and can be written
+  to (`%LOCALAPPDATA%\Temp`, the Windows folder's `Temp`, `C:\Temp`; `/tmp`, `/var/tmp`
+  elsewhere) and keeps its scratch files there. If there is none, the error names the
+  temporary folder and says to set `TMP` and `TEMP` (`TMPDIR` on macOS and Linux) to a path
+  without a brace.
 - **A tool errors with a Lua message.** The message comes from Aseprite, with the temporary
   script's path and line number removed; it usually names the bad argument (e.g. a missing layer/frame).
 - **Editor tests will not run.** The Aseprite-driving tests are opt-in: run

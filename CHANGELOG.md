@@ -8,6 +8,47 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: a file changed outside the studio is noticed (issue 303).** A pixel write
+  carries the stamp (modification time and size) the studio last read for the file, and the
+  server refuses it with `stale: true` (HTTP 409) when the file has changed since, writing
+  nothing; the page then reads the sprite again with a message, and a stroke worked out from
+  the old pixels is not drawn. The same check runs on returning to the window when nothing
+  is under way. `GET /api/stamp` answers a file's stamp, a sprite and a layer read carry
+  `stamp`, a write takes an optional `expect`, and undo and redo answer `stamps` for the
+  files they put back. Limits: a save landing between the check and the write is not
+  caught, only pixel writes are checked (not layers, frames, palette or tags), and after a
+  late answer, a turn of Claude's or an undo the check is skipped until the next read. The
+  stamp is a modification time and a size, so an outside save of the same size within one
+  tick of the file system's clock (2 s on FAT, 10 ms on exFAT, a second on some network
+  shares) is not noticed. A failed write's answer carries the file's stamp, and the page
+  forgets its stamp on any failed or late write; on returning to the window with no stamp
+  held it reads the sprite again. A stroke, tile stamp or new tile made while that read is
+  pending is refused with "being read again". Layer, frame, palette and tag actions are not
+  checked.
+
+- **Showcase verifier: the studio pieces, the working tree and a pinned screenshot.**
+  `scripts/verify_showcase.py` rebuilds the nine studio pieces through
+  `scripts/showcase/studio/replay.py` as one more group and compares every published image
+  with two copies, the working tree and the blob at `HEAD`: a regenerated image fails until
+  it is committed, and a new image is compared with the working tree, so it answers the same
+  before and after it is committed. The hand-made `studio.png` is pinned by SHA-256 in
+  `HAND_MADE` (a retaken screenshot needs the pin updated). Untracked generator scripts and
+  images are held to the table as well. Where git cannot say what `HEAD` holds it prints
+  "working tree only" and a note; `check_docs.py` prints a note in the same case. A full run counts 28 files: the 27 regenerated
+  images and the pinned screenshot (28 identical of 28); `--only` leaves the screenshot out.
+
+- **Docs check: links and paths must be tracked.** `scripts/check_docs.py` requires a
+  relative link, or a backticked repository path, to point at a file git tracks when the
+  tree is a git checkout of its own and git is available; in an unpacked tarball, or with no
+  git, it checks the disk alone.
+
+- **Troubleshooting: a brace in `TMP` or `TEMP`.** Files handed to Aseprite (previews,
+  stamps from base64, the health check) use a temporary folder without a brace in its
+  path, since Aseprite reads braces as placeholders. A brace in the usual one falls back to
+  a private `asemcp_scratch_*` folder made inside the first standard temporary folder that
+  has none and can be written to; if there is none, the error names the temporary folder as
+  the cause and says to set `TMP` and `TEMP` (`TMPDIR` on macOS and Linux).
+
 - **`render_preview(frames=[...])`: several frames side by side.** Up to 16 frames, in the
   order given, each labelled with its number, in one image and one Aseprite launch; with
   `views`, each view is a row. It replaces `frame`, writes no file, and refuses an empty
@@ -350,6 +391,9 @@ All notable changes to this project are documented here. The format is based on
   throwaway workspace.
 
 ### Changed
+
+- **`paint_tile_pixels` refuses tile 0.** The empty tile is never drawn, so paint written
+  there would not show; the refusal says to add a tile with `add_tile` and paint that one.
 
 - **`apply_operations` refuses unknown keys.** An operation with unknown keys beside
   `op` and `args` is refused, naming them; it used to ignore them.

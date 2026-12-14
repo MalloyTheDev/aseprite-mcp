@@ -298,3 +298,25 @@ def test_get_tileset_refuses_a_strip_past_its_cap_and_writes_nothing():
     with pytest.raises(AsepriteMCPError, match=f"{MAX_TILESET_STRIP_PIXELS} px in all"):
         tilemap.get_tileset(name, "tiles")
     assert resolve_path(name).stat().st_mtime_ns == before
+
+
+# ---------------------------------------------------------------- tile 0 (issue 321)
+@pytest.mark.pure
+@pytest.mark.parametrize("form", [
+    {"pixels": [{"x": 0, "y": 0}], "color": "#ff0000"},
+    {"rows": ["a"], "legend": {"a": "#ff0000"}},
+])
+def test_painting_tile_0_is_refused_before_aseprite_starts(form, monkeypatch):
+    """Measured: tile 0's paint is saved but every index-0 cell still draws nothing."""
+    import aseprite_mcp.tools.tilemap as module
+
+    monkeypatch.setattr(module, "run_lua", lambda *a, **k: pytest.fail("Aseprite was started"),
+                        raising=False)
+    with pytest.raises(ValidationFailed, match=r"Tile 0 is the empty tile.*add_tile"):
+        tilemap.paint_tile_pixels("t/x.aseprite", "tiles", 0, **form)
+
+
+@pytest.mark.pure
+def test_the_message_for_neither_form_reads_as_a_sentence():
+    with pytest.raises(ValidationFailed, match=r"Give the tile's pixels one way: `rows` with a `legend`"):
+        tilemap.paint_tile_pixels("t/x.aseprite", "tiles", 1)

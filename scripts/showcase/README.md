@@ -59,12 +59,18 @@ It takes about 4 minutes and runs all 13 generators, and the nine studio pieces 
 [Studio pieces](#studio-pieces)) as one more group named `studio`, into a temporary workspace that is
 deleted afterwards (`--workspace DIR` keeps the output in an empty directory you name,
 `--only` limits the run to the generators you list). It compares the SHA-256 of each of the
-27 published images with the copy at `HEAD`. It exits 0 when all are identical, 1 on any
+27 regenerated images with two copies: the file in the working tree and the blob at `HEAD`.
+Both must match the run, so a regenerated image fails until it is committed, and an image
+edited in the working tree fails too. A new image, with no blob at `HEAD` yet, is compared
+with the working tree only, so it gives the same answer before and after it is committed.
+Where git cannot say what `HEAD` holds, each image is marked "working tree only" and a note
+says so at the end. After regenerating an image on purpose, commit it and run the verifier
+again: until then it fails by design. It exits 0 when all are identical, 1 on any
 difference, missing output or generator failure, and 2 when no editor is found or the
 workspace is not empty. A match ends with:
 
 ```text
-verify-showcase: 27 identical, 0 different, 0 missing of 27 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+verify-showcase: 28 identical, 0 different, 0 missing of 28 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
 verify-showcase: PASS
 ```
 
@@ -161,10 +167,13 @@ verifier repeats.
 
 One image cannot be rebuilt: `docs/assets/showcase/studio.png` is a real screenshot of the
 studio, with the workspace path in its status bar painted over. It is declared in
-`HAND_MADE` in `scripts/verify_showcase.py`, with that reason, and is not compared.
-`tests/test_verify_showcase.py` pins that list to exactly this file, so no other image can
-be added to it without changing the test. Any other file in `docs/assets/showcase`, tracked
-or not yet added to git, must be a generator's output or fail the test.
+`HAND_MADE` in `scripts/verify_showcase.py`, with that reason, and is not rebuilt: it is
+pinned by its SHA-256, and the working-tree copy and the blob at `HEAD` must both carry that
+hash. A full run counts it as the 28th file; `--only` leaves it out. Retaking the screenshot therefore needs the pin changed with it. `tests/test_verify_showcase.py`
+pins that list to exactly this file, so no other image can be added to it without changing
+the test. Every other file in `docs/assets/showcase`, and every script in `scripts/showcase`,
+tracked or not yet added to git (ignored files excepted), must be accounted for in the
+verifier's table, or the test fails.
 
 ## What these scripts assert
 

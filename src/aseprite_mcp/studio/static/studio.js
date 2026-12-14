@@ -46,14 +46,75 @@ async function call(path, body) {
   // whether the frame is read at once depends on what else is waiting and on the frame shown.
   if (got === null) return { ok: false, late: true, error: "The studio did not answer in time, so it may or may not have been kept." };
   const { reply, data } = got;
-  // `outside`: an undo or redo the person has to confirm first (see stepBack).
-  if (!reply.ok) return { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
+  // `outside`: an undo or redo the person has to confirm first (see stepBack). `stale`: a
+  // write refused because the file changed outside the studio (see `stamps`).
+  if (!reply.ok) {
+    const refused = { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
+    if (data.stale === true) refused.stale = true;
+    return refused;
+  }
   return Object.assign({ ok: true }, data);
 }
 function toast(text, bad) {
   const node = el("div", bad ? "toast bad" : "toast", text);
   $("toasts").append(node);
   setTimeout(() => node.remove(), bad ? 6000 : 2600);
+}
+// ---- the file's stamp (issue 303) --------------------------------------------------------
+// What the server last said each file was ("<mtime ns>-<size>"), from the sprite's
+// description, each layer read and each write's answer. A pixel write sends the stamp held
+// when it is sent, inside the write line, so a chain of the page's own writes passes: each
+// answer brings the stamp the next one sends. A write the server refuses because the file
+// was changed outside the studio (Aseprite, an MCP client) wrote nothing, and the file is
+// read again. A file with no stamp held sends none and is not compared, which is where any
+// doubt goes: a turn of Claude's may change any file, an undo replaces files, and a write
+// answered too late (issue 304) may or may not have landed, and one that failed may have
+// stopped part way (a new tile added, its pixels refused), so each of those forgets stamps
+// rather than keep one that would refuse the next stroke wrongly.
+const stamps = new Map();
+// Files found changed outside the studio whose sprite is being read again. Until that read
+// answers, a write to one is refused here rather than sent: it was drawn on pixels the
+// file no longer has, and with the stamp forgotten nothing would stop it on the server.
+const rereading = new Set();
+const REREADING = "The file changed outside the studio and is being read again. Draw it again once it shows.";
+// Nothing is kept while a turn of Claude's runs: a stamp read part way through may be older
+// than the turn's last write. The full read when the turn ends takes the stamp afresh.
+function noteStamp(file, answer) {
+  if (!file || !answer || app.busy) return;
+  if (answer.late || answer.ok === false) stamps.delete(file);
+  else if (typeof answer.stamp === "string") stamps.set(file, answer.stamp);
+}
+function withStamp(body) {
+  const stamp = stamps.get(body.file);
+  return stamp ? Object.assign({}, body, { expect: stamp }) : body;
+}
+const CHANGED_OUTSIDE = "This file was changed outside the studio, so it has been read again.";
+// The file on the stage changed underneath the page: what is held of its layer is dropped
+// and the sprite read again (which cancels a transform under way). `said` is false when the
+// refused write's own message has said so already.
+function changedOutside(file, said) {
+  stamps.delete(file);
+  if (file !== doc.file || rereading.has(file)) return;
+  rereading.add(file);
+  forgetLayer();
+  if (said !== false) toast(CHANGED_OUTSIDE);
+  reopen(file);
+}
+// On coming back to the window, when nothing is under way (no stroke, nothing in the write
+// line, no turn of Claude's): one cheap question to the server, and the sprite is read again
+// if someone else changed it meanwhile. Anything that starts while the question is out
+// makes the answer moot, and it is dropped.
+async function checkOutside() {
+  const file = doc.file, known = stamps.get(file);
+  const idle = () => file === doc.file && !app.busy && !drag.on && !lineJobs.length && stamps.get(file) === known;
+  if (!file || !idle()) return;
+  // With no stamp held there is nothing to compare with, and adopting the file's stamp now
+  // would bless pixels the page read before it: the sprite is read again instead, quietly,
+  // which takes its stamp with its pixels.
+  if (!known) { changedOutside(file, false); return; }
+  const got = await call("/api/stamp?" + new URLSearchParams({ file }));
+  if (!got.ok || !idle() || got.stamp === known) return;
+  changedOutside(file);
 }
 
 // ---- pixel icons ----------------------------------------------------------------------
@@ -527,7 +588,9 @@ async function openFile(file, keep, how) {
   if (doc.file !== file) { sel.rect = null; sel.moving = null; }
   const info = await call("/api/sprite?" + new URLSearchParams({ file }));
   if (ticket !== doc.opening) return;
+  rereading.delete(file);         // read again (or failing to be): see `rereading`
   if (!info.ok) { toast(info.error, true); return; }
+  noteStamp(file, info);
   const same = doc.file === file;
   // The same sprite at a new size (cropped, scaled, rotated, by hand or by Claude): a box
   // selected on the old canvas would mask the wrong pixels, and the view was fitted to
@@ -563,6 +626,14 @@ async function openFile(file, keep, how) {
 async function redrawPixels(frames) {
   doc.version += 1;
   dropCache();
+  // Claude changed the file, so the stamp is taken afresh, in the write line, so a stroke
+  // queued after this sends the new one (once the turn is over: see `noteStamp`).
+  const file = doc.file;
+  queued(async () => {
+    if (app.busy) return;
+    const got = await call("/api/stamp?" + new URLSearchParams({ file }));
+    if (got.ok && !app.busy) stamps.set(file, got.stamp); else stamps.delete(file);
+  }, keeps());
   const loading = [];
   for (const cell of $("frames").children) {
     const number = Number(cell.dataset.frame);
@@ -2265,6 +2336,10 @@ function askLayer() {
     const got = await call("/api/pixels?" + query);
     if (token !== lay.token) return;
     lay.asking = "";
+    // A read that finds a stamp other than the one the line left: someone else wrote.
+    const known = stamps.get(t.file);
+    if (got.ok && typeof got.stamp === "string" && known && got.stamp !== known) { changedOutside(t.file); return; }
+    if (got.ok) noteStamp(t.file, got);
     const data = got.ok ? rowsToBytes(got.rows, w, h) : null;
     if (!data) { lay.problem = got.ok ? "The layer's pixels did not come back as a grid." : got.error || "The layer could not be read."; return; }
     Object.assign(lay, { target: t, w, h, data });
@@ -2552,9 +2627,12 @@ async function store(stroke, where, saved, job, noun = "stroke") {
   // never had, so it is not sent.
   const stale = job && Array.isArray(job.basis) && job.basis.some((before) => before.refused);
   const done = stale ? { ok: false, error: "It was worked out from a change that was not saved. Draw it again." }
-    : await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
+    : rereading.has(where.file) ? { ok: false, error: REREADING }
+    : await call("/api/edit", withStamp({ file: where.file, frame: where.frame, layer: where.layer, pixels }));
   waiting -= 1;
   settleWrite(job, done.ok);
+  if (!stale) noteStamp(where.file, done);
+  if (done.stale) changedOutside(where.file, false);
   // The stage has the stroke painted on it already, so its picture stays current when the
   // server takes the stroke; refused, the stage shows pixels the file does not have.
   // Carried only when the write cannot have changed what the stage shows otherwise: it was
@@ -4035,9 +4113,11 @@ function sendTiles(t) {
   waiting += 1;
   showSaving();
   queued(async () => {
-    const done = await call("/api/tiles", body);
+    const done = rereading.has(where.file) ? { ok: false, error: REREADING } : await call("/api/tiles", withStamp(body));
     waiting -= 1;
     settleWrite(job, done.ok);        // a tilemap layer: no pixel layer's pixels change
+    noteStamp(where.file, done);
+    if (done.stale) changedOutside(where.file, false);
     const had = tiles.stripKey === where.file + "|" + t.layer.name + "|" + doc.version;
     const current = done.ok && shownIsCurrent() && (where.file !== doc.file || where.frame === doc.frame);
     doc.version += 1; dropCache();
@@ -4083,8 +4163,12 @@ async function makeTile() {
   const made = await queued(async () => {
     const r = stillSelected(asked);
     if (!r || r.mask || r.w !== into.tileWidth || r.h !== into.tileHeight) return null;
+    if (rereading.has(target.file)) return { ok: false, error: REREADING };
     const rows = await readSelected(target, r);
-    return rows && call("/api/tile/new", { file: target.file, frame: target.frame, layer: into.name, rows });
+    const done = rows && await call("/api/tile/new", withStamp({ file: target.file, frame: target.frame, layer: into.name, rows }));
+    if (done) noteStamp(target.file, done);
+    if (done && done.stale) stamps.delete(target.file);       // read again below
+    return done;
   });
   if (!made) return;
   if (!made.ok) toast(made.error, true);
@@ -4684,7 +4768,8 @@ function setBusy(busy) {
   app.busy = busy;
   // Claude's turn changes files outside the write line: nothing read before or during it
   // is kept, and nothing is read until it is over.
-  if (busy) { forgetLayer(); dropCarry("Claude started drawing, so the transform was cancelled."); }
+  // A turn may change any file, so no stamp held before it is trusted after it.
+  if (busy) { forgetLayer(); stamps.clear(); dropCarry("Claude started drawing, so the transform was cancelled."); }
   $("send").hidden = busy; $("stop").hidden = !busy;
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
@@ -4995,7 +5080,9 @@ async function layerAction(change, done, target) {
 }
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
-  const result = await queued(() => call(path, body), path === "/api/export" ? keeps() : undefined);
+  // The answer's stamp is taken inside the line, before the next job can send one.
+  const result = await queued(async () => { const got = await call(path, body); noteStamp(body.file, got); return got; },
+                              path === "/api/export" ? keeps() : undefined);
   if (!result.ok) { toast(result.error, true); return null; }
   if (done) toast(done);
   // A tool that did what it was asked can still have something to say about the result,
@@ -5017,10 +5104,18 @@ async function stepBack(kind) {
   // With a transform under way, Undo and Redo cancel it and do nothing else: one press, one
   // thing, and the change before it is still there to undo with the next press.
   if (carrying()) { dropCarry("Transform cancelled"); return; }
-  let moved = await queued(() => call("/api/" + kind, {}));
+  // An undo puts files back, so every stamp held is forgotten and those of the files it
+  // put back taken from its answer, inside the line, before the next stroke is sent.
+  const step = (body) => queued(async () => {
+    const got = await call("/api/" + kind, body);
+    if (got.ok || got.late) stamps.clear();
+    if (got.ok) for (const [file, stamp] of Object.entries(got.stamps || {})) stamps.set(file, stamp);
+    return got;
+  });
+  let moved = await step({});
   if (!moved.ok && moved.outside) {
     if (!window.confirm(moved.error + " Go ahead?")) return;
-    moved = await queued(() => call("/api/" + kind, { force: true }));
+    moved = await step({ force: true });
   }
   if (!moved.ok) { toast(moved.error, true); return; }
   const count = moved.restored.length + moved.removed.length;
@@ -5895,6 +5990,8 @@ function modifierChanged(event) {
 }
 // A key let go while another window had the focus is never heard of again, and nor is a
 // button: a stroke under way ends there as if it had been let go.
+window.addEventListener("focus", checkOutside);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkOutside(); });
 window.addEventListener("blur", () => {
   if (drag.on) endStroke();
   if (keys.space) { keys.space = false; setTool(pen.tool); }

@@ -13,7 +13,11 @@ What it checks, over README.md, CONTRIBUTING.md, SECURITY.md, CHANGELOG.md, docs
 scripts/showcase/README.md and the pull request template:
 
 * every relative link and every ``href=`` / ``src=`` in inline HTML points at a file or
-  directory that exists, with the exact letter case GitHub would need;
+  directory that exists, with the exact letter case GitHub would need. When the root is a
+  git repository of its own and git is on PATH, the target must also be tracked (in the
+  index): a link to an untracked or ignored file passes on disk and breaks once pushed.
+  Outside a repository of its own (an unpacked tarball, even one inside another
+  repository that ignores it) the check is on disk alone;
 * every ``#anchor``, in the same file or in another Markdown file, matches a heading
   (using GitHub's slug rules) or an explicit ``id=`` / ``name=``;
 * reference-style links have a definition. Full (``[text][label]``) and collapsed
@@ -38,6 +42,8 @@ import argparse
 import html
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterator
@@ -207,6 +213,42 @@ def anchors_of(text: str) -> set[str]:
 # --------------------------------------------------------------------------- #
 
 
+# Git exports these to the hooks it runs, and they would aim every question below at the
+# repository being committed to rather than the tree being checked.
+_REPOSITORY_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                         "GIT_NAMESPACE", "GIT_PREFIX")
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess | None:
+    if shutil.which("git") is None:
+        return None
+    env = {k: v for k, v in os.environ.items() if k not in _REPOSITORY_VARIABLES}
+    try:
+        return subprocess.run(["git", *args], cwd=root, env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def tracked_files(root: Path) -> set[str] | None:
+    """The repository paths git tracks under `root`, as POSIX paths relative to it, or
+    None when `root` is not the top of a git work tree of its own or git is not there.
+
+    A tree unpacked inside another repository is not its own: that repository may ignore
+    it, and asking it would call every target untracked."""
+    top = _git(root, "rev-parse", "--show-toplevel")
+    if top is None or top.returncode != 0:
+        return None
+    same = os.path.normcase(str(Path(top.stdout.strip()).resolve())) == os.path.normcase(str(root.resolve()))
+    if not same:
+        return None
+    listed = _git(root, "ls-files", "-z", "--cached")
+    if listed is None or listed.returncode != 0:
+        return None
+    return {name for name in listed.stdout.split("\0") if name}
+
+
 class Checker:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
@@ -214,6 +256,24 @@ class Checker:
         self.externals: list[tuple[str, int, str]] = []
         self._anchors: dict[Path, set[str]] = {}
         self._listing: dict[Path, set[str]] = {}
+        files = tracked_files(self.root)
+        # Every tracked file and every directory holding one; None when git cannot say.
+        self._tracked: set[str] | None = None
+        if files is not None:
+            self._tracked = set(files)
+            for name in files:
+                parts = name.split("/")
+                self._tracked.update("/".join(parts[:i]) for i in range(1, len(parts)))
+
+    def untracked(self, dest: Path) -> bool:
+        """True when git can say and `dest` is not tracked (untracked or ignored)."""
+        if self._tracked is None:
+            return False
+        try:
+            rel = dest.resolve().relative_to(self.root).as_posix()
+        except ValueError:
+            return False
+        return rel not in ("", ".") and rel not in self._tracked
 
     # -- bookkeeping ------------------------------------------------------- #
     def rel(self, path: Path) -> str:
@@ -280,6 +340,10 @@ class Checker:
                 return
             if not self.exists_exact(dest):
                 self.report(source, line, f"broken link: '{path_part}' does not exist")
+                return
+            if self.untracked(dest):
+                self.report(source, line, f"broken link: '{path_part}' is not tracked by git "
+                                          "(untracked or ignored), so it will not be there once pushed")
                 return
 
         if not fragment:
@@ -430,6 +494,9 @@ class Checker:
                     dest = self.root / m.group(1)
                     if not self.exists_exact(dest):
                         self.report(path, number, f"names '{m.group(1)}', which does not exist")
+                    elif self.untracked(dest):
+                        self.report(path, number, f"names '{m.group(1)}', which git does not "
+                                                  "track (untracked or ignored)")
 
 
 def _norm_label(label: str) -> str:
@@ -482,6 +549,11 @@ def main(argv: list[str] | None = None) -> int:
     _keep_output_printable()
 
     problems, externals = check(args.root)
+    if tracked_files(args.root.resolve()) is None:
+        # Said, not failed: an unpacked tarball has no git to ask, and that is fine.
+        print("check-docs: note: git could not say which files are tracked (no git, or not "
+              "a repository of its own), so links were checked against the files on disk only.",
+              file=sys.stderr)
     for problem in problems:
         print(problem.render())
     if args.external:

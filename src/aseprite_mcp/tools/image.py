@@ -20,7 +20,7 @@ from ..core.limits import (
     check_size_bytes,
 )
 from ..core.models import FRAME_GUARD_LUA
-from ..core.paths import discard_selection_sidecar, ensure_output_path
+from ..core.paths import discard_selection_sidecar, ensure_output_path, scratch_folder
 from ..core.runner import run_lua
 from .common import lua_path, resolve_path
 
@@ -177,7 +177,7 @@ def draw_image_base64(
         remedy="Write the image into the workspace and use stamp_file instead.",
     )
 
-    fd, tmp = tempfile.mkstemp(suffix=".png", prefix="asemcp_stamp_")
+    fd, tmp = tempfile.mkstemp(suffix=".png", prefix="asemcp_stamp_", dir=scratch_folder())
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(raw)

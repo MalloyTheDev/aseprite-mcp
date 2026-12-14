@@ -366,6 +366,82 @@ def _aseprite_status() -> dict[str, Any]:
 # -- what a person does by hand ----------------------------------------------------------
 
 
+# ---- the file's stamp (issue 303) ----------------------------------------------------------
+# What the page last heard a file was, so a write made from pixels it read earlier can be
+# refused when someone else (Aseprite, an MCP client) changed the file since. The basis is
+# the one `_Previews` keys on: modification time in nanoseconds and size.
+#
+# Its limit: an outside save that leaves the size unchanged and lands within one tick of
+# the file system's clock after the stamp was taken is not noticed. On NTFS and APFS a tick
+# is far shorter than an Aseprite launch, but on FAT it is 2 seconds, on exFAT 10 ms, and
+# some network shares round to the second, so there it can happen. The creation time and
+# file id would not close it (an in-place save changes neither); only a hash of the bytes
+# would, at the price of reading the whole file on every write, which is not paid here.
+# The modification time can be negative (a file dated before 1970), hence the sign.
+_STAMP = re.compile(r"-?[0-9]{1,24}-[0-9]{1,20}")
+STALE = ("This file was changed outside the studio, so nothing was drawn. "
+         "It has been read again.")
+
+
+def _stamp(filename: Any) -> str | None:
+    """The file's stamp, or None when it is not a file in the workspace."""
+    if not isinstance(filename, str) or not filename:
+        return None
+    try:
+        info = resolve_path(filename).stat()
+    except (OSError, AsepriteMCPError, ValueError):
+        return None
+    return f"{info.st_mtime_ns}-{info.st_size}"
+
+
+def _expect(payload: dict[str, Any]) -> str | None:
+    """The stamp a write was worked out against, or None when the page sent none (another
+    client, or a file the page holds no stamp for): then nothing is compared."""
+    expect = payload.get("expect")
+    if expect is None:
+        return None
+    if not isinstance(expect, str) or not _STAMP.fullmatch(expect):
+        raise Refused("expect is the stamp the studio gave for the file, or left out.")
+    return expect
+
+
+class Stale(Exception):
+    """A write whose `expect` no longer matches the file. Nothing was written."""
+
+    def __init__(self, stamp: str | None) -> None:
+        super().__init__(STALE)
+        self.stamp = stamp
+
+
+def _check_stamp(filename: Any, expect: str | None) -> Callable[[], None] | None:
+    """What the session runs, holding its lock, before the write: the comparison and the
+    write are one step for every writer that goes through the studio."""
+    if expect is None or not filename:
+        return None
+
+    def check() -> None:
+        now = _stamp(filename)
+        if now != expect:
+            raise Stale(now)
+
+    return check
+
+
+def _stamps_of(paths: list[Any]) -> dict[str, str]:
+    """Stamps for the files an undo or redo put back, by workspace name ("a/b.aseprite")."""
+    root = config.workspace().resolve()
+    found: dict[str, str] = {}
+    for path in paths:
+        try:
+            name = Path(path).resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            continue
+        stamp = _stamp(name)
+        if stamp is not None:
+            found[name] = stamp
+    return found
+
+
 class Refused(ValueError):
     """A request the studio will not act on; the message is for the person."""
 
@@ -1092,7 +1168,19 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 elif url.path == "/api/sprites":
                     self._json(200, _sprites())
                 elif url.path == "/api/sprite":
-                    self._json(200, _sprite(query.get("file", [""])[0]))
+                    wanted = query.get("file", [""])[0]
+                    # Taken before the read: if the file changes during it, the stamp is
+                    # the older one and the next write is refused rather than passed.
+                    stamp = _stamp(wanted)
+                    self._json(200, {**_sprite(wanted), "stamp": stamp})
+                elif url.path == "/api/stamp":
+                    wanted = query.get("file", [""])[0]
+                    # `_stamp` resolves through the workspace's rules (.studio closed, no
+                    # path outside it) and says None for anything they refuse.
+                    stamp = _stamp(wanted)
+                    if stamp is None:
+                        raise Refused("That file is not in the workspace.")
+                    self._json(200, {"file": wanted, "stamp": stamp})
                 elif url.path == "/api/transcript":
                     self._json(200, {"events": session.events})
                 elif url.path == "/api/conversations":
@@ -1100,7 +1188,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 elif url.path == "/api/preview":
                     self._send(200, previews.get(query), "image/png")
                 elif url.path == "/api/pixels":
-                    self._json(200, _layer_pixels(query))
+                    stamp = _stamp(query.get("file", [""])[0])
+                    self._json(200, {**_layer_pixels(query), "stamp": stamp})
                 elif url.path == "/api/tileset":
                     self._send(200, previews.tileset(query), "image/png")
                 elif url.path == "/api/tilemap":
@@ -1156,6 +1245,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._route(url.path, payload)
             except Busy:
                 self._refuse(409, "The studio is busy with another change. Try again in a moment.")
+            except Stale as exc:
+                # Nothing was written. The page reads the file again.
+                self._json(409, {"error": str(exc), "stale": True, "stamp": exc.stamp})
             except Refused as exc:
                 self._refuse(400, str(exc))
             except Exception as exc:
@@ -1188,13 +1280,23 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 force = payload.get("force", False)
                 if not isinstance(force, bool):
                     raise Refused("force is true or false.")
+                taken: dict[str, Any] = {}
+
+                def stamps(moved: dict[str, list[str]]) -> None:
+                    # Inside the session's lock: no other write can land between the
+                    # files being put back and their stamps being taken.
+                    taken["stamps"] = _stamps_of(moved.get("restored", []))
+
                 try:
-                    moved = session.undo(force) if path == "/api/undo" else session.redo(force)
+                    moved = (session.undo(force, after=stamps) if path == "/api/undo"
+                             else session.redo(force, after=stamps))
                 except OutsideChange as exc:
                     # Nothing was touched. The page asks, and sends it again with force.
                     self._json(409, {"error": str(exc), "outside": True, "files": exc.names})
                     return
-                self._json(200, moved)
+                # Each file put back has a new stamp, which the page needs or its next
+                # stroke on that file would be refused as changed outside the studio.
+                self._json(200, {**moved, "stamps": taken.get("stamps", {})})
             elif path.startswith("/api/conversation/"):
                 self._conversation(path.rsplit("/", 1)[1], payload)
             elif path == "/api/opened":
@@ -1239,36 +1341,39 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 keys.forget()
                 self._json(200, {"source": keys.source()})
             elif path == "/api/edit":
-                self._manual(*_edit_call(payload))
+                self._manual(*_edit_call(payload), expect=_expect(payload))
             elif path == "/api/tiles":
-                self._manual(*_tiles_call(payload))
+                self._manual(*_tiles_call(payload), expect=_expect(payload))
             elif path == "/api/tile/new":
                 steps, note = _new_tile_steps(payload)
-                self._answer(session.manual_steps(steps, note, label="You: new tile"),
-                             payload.get("file"))
+                check = _check_stamp(payload.get("file"), _expect(payload))
+                taken = self._stamp_taker(payload.get("file"))
+                outcome = session.manual_steps(steps, note, label="You: new tile", check=check,
+                                               after=taken)
+                self._answer(outcome, payload.get("file"), taken.stamp)
             elif path == "/api/sprite/new":
-                self._manual(*_new_call(payload))
+                self._manual(*_new_call(payload), expect=_expect(payload))
             elif path == "/api/frame":
-                self._manual(*_frame_call(payload))
+                self._manual(*_frame_call(payload), expect=_expect(payload))
             elif path == "/api/layer":
-                self._manual(*_layer_call(payload))
+                self._manual(*_layer_call(payload), expect=_expect(payload))
             elif path == "/api/tag":
-                self._manual(*_tag_call(payload))
+                self._manual(*_tag_call(payload), expect=_expect(payload))
             elif path == "/api/colour":
-                self._manual(*_colour_call(payload))
+                self._manual(*_colour_call(payload), expect=_expect(payload))
             elif path == "/api/palette":
                 if payload.get("action") == "remove" and session.busy:
                     # Said before the palette is read, which is an Aseprite launch.
                     raise Busy("a turn is running")
-                self._manual(*_palette_call(payload))
+                self._manual(*_palette_call(payload), expect=_expect(payload))
             elif path == "/api/transform":
-                self._manual(*_transform_call(payload))
+                self._manual(*_transform_call(payload), expect=_expect(payload))
             elif path == "/api/export":
-                self._manual(*_export_call(payload))
+                self._manual(*_export_call(payload), expect=_expect(payload))
             elif path == "/api/assess":
                 arguments = {"filename": _text(payload, "file"),
                              "frame": _whole(payload, "frame", 1, 100_000)}
-                self._manual("assess_sprite", arguments, "")
+                self._manual("assess_sprite", arguments, "", expect=_expect(payload))
             else:
                 self._refuse(404, "No such route.")
 
@@ -1292,15 +1397,31 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 raise Refused(str(exc)) from None
             self._json(200, session.conversations() or {"conversations": None})
 
-        def _manual(self, tool: str, arguments: dict[str, Any], note: str) -> None:
-            outcome = session.manual(tool, arguments, note)
-            self._answer(outcome, arguments.get("output") or arguments.get("filename"))
+        def _manual(self, tool: str, arguments: dict[str, Any], note: str,
+                    expect: str | None = None) -> None:
+            sprite = arguments.get("filename")
+            taken = self._stamp_taker(sprite)
+            outcome = session.manual(tool, arguments, note, check=_check_stamp(sprite, expect),
+                                     after=taken)
+            self._answer(outcome, arguments.get("output") or sprite, taken.stamp)
 
-        def _answer(self, outcome: Any, file: Any) -> None:
+        @staticmethod
+        def _stamp_taker(sprite: Any) -> Any:
+            """What the session runs, still holding its lock, once the call is done: the
+            sprite's stamp then, so no other write can slip in between the call and it.
+            It is the sprite's (an export's sprite, not the file it wrote)."""
+            def take() -> None:
+                take.stamp = _stamp(sprite)  # type: ignore[attr-defined]
+            take.stamp = None  # type: ignore[attr-defined]
+            return take
+
+        def _answer(self, outcome: Any, file: Any, stamp: str | None) -> None:
+            """A failed call carries the stamp too: one that failed part way (a new tile
+            added and its pixels refused) still changed the file."""
             if outcome.is_error:
-                self._refuse(400, redact(outcome.text))
+                self._json(400, {"error": redact(outcome.text), "stamp": stamp})
                 return
-            self._json(200, {"text": outcome.text, "file": file})
+            self._json(200, {"text": outcome.text, "file": file, "stamp": stamp})
 
         def _settings(self, payload: dict[str, Any]) -> None:
             try:

@@ -246,6 +246,77 @@ def test_a_repository_path_that_no_longer_exists_is_reported(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
+# Untracked and ignored targets (issue 322)
+# ---------------------------------------------------------------------------
+
+_HOOK_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+
+
+def _git(root: Path, *args: str) -> None:
+    import os
+    import subprocess
+
+    env = {k: v for k, v in os.environ.items() if k not in _HOOK_VARIABLES}
+    proc = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert proc.returncode == 0, proc.stderr
+
+
+def _repository(root: Path) -> Path:
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("needs git on PATH to build a repository")
+    _write(root, "docs/kept.png", "x")
+    _write(root, "docs/new.png", "x")
+    _write(root, "docs/cache/ignored.png", "x")
+    _write(root, ".gitignore", "docs/cache/\n")
+    _write(root, "README.md", "# R\n\n[k](docs/kept.png) [n](docs/new.png) "
+                              "[i](docs/cache/ignored.png) [d](docs)\n\nSee `docs/new.png`.\n")
+    _git(root, "init", "-q")
+    _git(root, "add", "README.md", ".gitignore", "docs/kept.png")
+    return root
+
+
+def test_a_link_to_an_untracked_or_ignored_file_fails_in_a_repository(tmp_path: Path):
+    """It passed on disk and broke once pushed."""
+    found = _found(_repository(tmp_path))
+    assert sorted(m for _, _, m in found) == sorted([
+        "broken link: 'docs/new.png' is not tracked by git (untracked or ignored), so it "
+        "will not be there once pushed",
+        "broken link: 'docs/cache/ignored.png' is not tracked by git (untracked or ignored), "
+        "so it will not be there once pushed",
+        "names 'docs/new.png', which git does not track (untracked or ignored)",
+    ])
+
+
+def test_once_added_the_link_passes(tmp_path: Path):
+    root = _repository(tmp_path)
+    _git(root, "add", "docs/new.png")
+    assert [m for _, _, m in _found(root) if "new.png" in m] == []
+
+
+def test_without_git_or_outside_its_own_repository_the_disk_decides(tmp_path: Path, monkeypatch):
+    """A tarball: no git, or unpacked inside another repository that ignores it."""
+    import shutil
+
+    if shutil.which("git") is None:
+        pytest.skip("needs git on PATH to build the outer repository")
+    _git(tmp_path, "init", "-q")
+    _write(tmp_path, ".gitignore", "unpacked/\n")
+    inner = tmp_path / "unpacked"
+    _write(inner, "docs/pic.png", "x")
+    _write(inner, "README.md", "# R\n\n[p](docs/pic.png)\n")
+    assert check_docs.tracked_files(inner) is None
+    assert _found(inner) == []
+
+    root = _repository(tmp_path / "own")
+    monkeypatch.setattr(check_docs.shutil, "which", lambda _name: None)
+    assert check_docs.tracked_files(root) is None
+    assert _found(root) == []
+
+
+# ---------------------------------------------------------------------------
 # The real documentation
 # ---------------------------------------------------------------------------
 
@@ -253,3 +324,17 @@ def test_a_repository_path_that_no_longer_exists_is_reported(tmp_path: Path):
 def test_the_repository_documentation_is_clean():
     problems, _ = check_docs.check(REPO)
     assert [p.render() for p in problems] == []
+
+
+def test_the_run_says_when_git_could_not_say_what_is_tracked(tmp_path: Path, capsys, monkeypatch):
+    _write(tmp_path, "README.md", "# R\n")
+    monkeypatch.setattr(check_docs.shutil, "which", lambda _name: None)
+    assert check_docs.main(["--root", str(tmp_path)]) == 0
+    assert "git could not say which files are tracked" in capsys.readouterr().err
+
+
+def test_no_note_when_git_could_say(tmp_path: Path, capsys):
+    root = _repository(tmp_path)
+    _git(root, "add", "docs/new.png", "docs/kept.png")
+    check_docs.main(["--root", str(root)])
+    assert "git could not say" not in capsys.readouterr().err

@@ -1,10 +1,20 @@
-"""Regenerate the showcase images and compare them byte for byte with the committed ones.
+"""Regenerate the showcase images and compare them byte for byte with the repository's.
 
 Runs every generator in scripts/showcase/ into one fresh, empty workspace, then compares
-the SHA-256 of each published output with the file committed at HEAD (the blob, not the
-working tree, so an uncommitted edit to an image cannot make a difference look like a
-match). See scripts/showcase/README.md for why the images must reproduce and what to do
-when one does not.
+the SHA-256 of each published output with two copies of the image: the file in the working
+tree, which is what the next commit holds, and the blob committed at HEAD, when there is
+one. Both must match. The working tree alone would let an image copied over from a run
+hide a change that was never looked at; HEAD alone passed an image edited or corrupted in
+the working tree, and called a new image missing until it was committed. A new image (no
+HEAD blob yet) is compared with the working tree only, so it gives the same answer before
+and after it is committed. An image regenerated on purpose fails until it is committed:
+recommitting it is the decision this run exists to make visible.
+
+The hand-made images in HAND_MADE are not rebuilt; each is pinned by SHA-256, and its
+working-tree copy and HEAD blob must both carry that hash.
+
+See scripts/showcase/README.md for why the images must reproduce and what to do when one
+does not.
 
 Usage:
     uv run --locked python scripts/verify_showcase.py
@@ -74,11 +84,13 @@ STUDIO = tuple((f"studio_{piece}.{ext}", f"docs/assets/showcase/studio_{piece}.{
 # Everything a run publishes: the generators above and the studio group.
 PUBLISHED: dict[str, tuple[tuple[str, str], ...]] = {**GENERATORS, "studio": STUDIO}
 
-# Images in docs/assets/showcase that no script can rebuild, each with the reason. They are
-# not compared; tests/test_verify_showcase.py pins this list to exactly these files, so
-# adding one means changing that test too, on purpose.
-HAND_MADE: dict[str, str] = {
+# Images in docs/assets/showcase that no script can rebuild: (SHA-256, reason). They are
+# checked against the pinned hash instead of a regenerated copy, so a changed screenshot
+# fails until the pin is changed with it. tests/test_verify_showcase.py pins this list to
+# exactly these files, so adding one means changing that test too, on purpose.
+HAND_MADE: dict[str, tuple[str, str]] = {
     "docs/assets/showcase/studio.png": (
+        "f3264b34f6e073ee62d12fcca2173ee5701815a1928fbe0b3c0e995da9bf488a",
         "A screenshot of the running studio, taken by hand; the workspace path in its "
         "status bar was painted over afterwards. It has no generator and cannot be rebuilt."),
 }
@@ -97,10 +109,97 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+class GitCannotAnswer(Exception):
+    """Git is missing, failed, or the project is not the top of a repository of its own
+    (an unpacked tarball, maybe inside another repository): what HEAD holds is unknown,
+    which is not the same as HEAD holding no such file."""
+
+
+# Git exports these to the hooks it runs, and they would aim every question below at the
+# repository being committed to rather than this one.
+_REPOSITORY_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                         "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                         "GIT_NAMESPACE", "GIT_PREFIX")
+# Set when git could not answer during this run, so main() can say so once.
+_GIT_NOTE: dict[str, str] = {}
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k not in _REPOSITORY_VARIABLES}
+    try:
+        return subprocess.run(["git", *args], cwd=PROJECT_ROOT, env=env, capture_output=True,
+                              timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GitCannotAnswer(f"git could not be run ({type(exc).__name__})") from exc
+
+
 def _committed(path: str) -> bytes | None:
-    proc = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=PROJECT_ROOT,
-                          capture_output=True)
-    return proc.stdout if proc.returncode == 0 else None
+    """The blob committed at HEAD, or None when HEAD has no such file (a new image).
+    Raises GitCannotAnswer when that cannot be found out."""
+    top = _git("rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        raise GitCannotAnswer("this is not a git repository")
+    here = os.path.normcase(str(PROJECT_ROOT.resolve()))
+    if os.path.normcase(str(Path(top.stdout.decode("utf-8", "replace").strip()).resolve())) != here:
+        raise GitCannotAnswer("this tree is inside another repository, not one of its own")
+    listed = _git("ls-tree", "-z", "HEAD", "--", path)
+    if listed.returncode != 0:
+        raise GitCannotAnswer("git could not list HEAD")
+    if not listed.stdout:
+        return None
+    blob = _git("cat-file", "blob", f"HEAD:{path}")
+    if blob.returncode != 0:
+        raise GitCannotAnswer(f"git could not read {path} at HEAD")
+    return blob.stdout
+
+
+def _head(path: str) -> tuple[bytes | None, bool]:
+    """(the HEAD blob or None, whether git could answer at all)."""
+    try:
+        return _committed(path), True
+    except GitCannotAnswer as exc:
+        _GIT_NOTE.setdefault("why", str(exc))
+        return None, False
+
+
+def _working(path: str) -> bytes | None:
+    """The copy in the working tree, which is what the next commit holds."""
+    try:
+        return (PROJECT_ROOT / path).read_bytes()
+    except OSError:
+        return None
+
+
+def _compare(produced: bytes | None, path: str, written: str) -> tuple[str, str]:
+    """('identical' | 'different' | 'missing', the line to print) for one published file."""
+    if produced is None:
+        return "missing", f"  MISSING    {path} ({written} not produced by the run)"
+    working = _working(path)
+    if working is None:
+        return "missing", f"  MISSING    {path} (not in the working tree)"
+    expected = _sha256(produced)
+    if _sha256(working) != expected:
+        return "different", f"  DIFFERENT  {path} (the working-tree copy, from {written})"
+    blob, answered = _head(path)
+    if blob is not None and _sha256(blob) != expected:
+        return "different", (f"  DIFFERENT  {path} (the copy committed at HEAD, from {written}; "
+                             "the working tree matches the run, so commit it if the change "
+                             "is meant)")
+    note = ("" if blob is not None else " (not committed yet)" if answered
+            else " (working tree only: git could not say what HEAD holds)")
+    return "identical", f"  IDENTICAL  {path}{note}"
+
+
+def _hand_made(path: str, pinned: str) -> tuple[str, str]:
+    """A hand-made image against its pinned hash, in the working tree and at HEAD."""
+    working = _working(path)
+    if working is None:
+        return "missing", f"  MISSING    {path} (hand-made; not in the working tree)"
+    blob, _answered = _head(path)
+    for copy, where in ((working, "working-tree copy"), (blob, "copy committed at HEAD")):
+        if copy is not None and _sha256(copy) != pinned:
+            return "different", f"  DIFFERENT  {path} (hand-made; the {where} is not the pinned one)"
+    return "identical", f"  IDENTICAL  {path} (hand-made, pinned)"
 
 
 def _editor() -> tuple[str | None, str]:
@@ -174,22 +273,21 @@ def main(argv: list[str] | None = None) -> int:
                 failed.append(name)
                 print(proc.stdout[-2000:] + proc.stderr[-3000:])
 
-        identical, different, missing = [], [], []
+        results: dict[str, list[str]] = {"identical": [], "different": [], "missing": []}
+        _GIT_NOTE.clear()
         for name in selected:
             for written, committed in PUBLISHED[name]:
-                produced = _find_output(workspace, written)
-                blob = _committed(committed)
-                if produced is None or blob is None:
-                    missing.append(committed)
-                    why = ("not produced by the run" if produced is None
-                           else "not committed at HEAD")
-                    print(f"  MISSING    {committed} ({written} {why})")
-                elif _sha256(produced.read_bytes()) == _sha256(blob):
-                    identical.append(committed)
-                    print(f"  IDENTICAL  {committed}")
-                else:
-                    different.append(committed)
-                    print(f"  DIFFERENT  {committed} (from {written})")
+                found = _find_output(workspace, written)
+                outcome, line = _compare(found.read_bytes() if found else None, committed, written)
+                results[outcome].append(committed)
+                print(line)
+        if not args.only:
+            for path, (pinned, _reason) in HAND_MADE.items():
+                outcome, line = _hand_made(path, pinned)
+                results[outcome].append(path)
+                print(line)
+        identical, different, missing = (results["identical"], results["different"],
+                                         results["missing"])
     finally:
         if not args.workspace:
             shutil.rmtree(workspace, ignore_errors=True)
@@ -199,6 +297,9 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(missing)} missing of {total} published files; "
           f"{len(failed)} generator(s) failed{': ' + ', '.join(failed) if failed else ''}. "
           f"Aseprite: {version}")
+    if _GIT_NOTE:
+        print(f"verify-showcase: note: {_GIT_NOTE['why']}, so what HEAD holds is unknown and "
+              "each image was compared with the working tree only.")
     ok = not (failed or different or missing)
     print(f"verify-showcase: {'PASS' if ok else 'FAIL'}")
     if not ok:

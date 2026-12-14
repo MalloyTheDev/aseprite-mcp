@@ -138,8 +138,8 @@ REJECTIONS = [
     # Empty / malformed collections.
     _case(reference.import_reference_sequence, "h/x.aseprite", []),
     _case(tilemap.set_tiles, "h/x.aseprite", "tiles", []),
-    _case(tilemap.paint_tile_pixels, "h/x.aseprite", "tiles", 0, []),
-    _case(tilemap.paint_tile_pixels, "h/x.aseprite", "tiles", 0, [{"x": 0, "y": 0}]),
+    _case(tilemap.paint_tile_pixels, "h/x.aseprite", "tiles", 1, []),
+    _case(tilemap.paint_tile_pixels, "h/x.aseprite", "tiles", 1, [{"x": 0, "y": 0}]),
     _case(drawing.draw_pixels, "h/x.aseprite", []),
     _case(palette.set_palette, "h/x.aseprite", []),
     _case(workflow.create_tileset_project, "h/x.aseprite", tiles=[]),
