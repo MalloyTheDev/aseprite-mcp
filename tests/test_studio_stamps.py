@@ -307,3 +307,112 @@ def test_with_absolute_paths_allowed_the_same_file_has_a_stamp(served, monkeypat
         assert status == 200 and json.loads(body)["stamp"]
     finally:
         outside.unlink()
+
+
+# ---- issue 305: the layer the page names reaches the tool as it was sent -----------------
+
+
+def test_an_empty_layer_name_reaches_the_tool_through_edit_and_pixels(served, monkeypatch):
+    """A layer may have an empty name. The studio used to read `layer=""` as no layer and
+    draw on the top one, which is another layer; absent is still the top layer."""
+    from aseprite_mcp.tools import inspect as inspect_tools
+
+    session, server, _ = served
+    asked = []
+
+    def get_pixels(filename, x, y, w, h, frame=1, layer=None):
+        asked.append(layer)
+        return {"pixels": [["#00000000"] * w for _ in range(h)]}
+
+    monkeypatch.setattr(inspect_tools, "get_pixels", get_pixels)
+    for query in ("&layer=", "", "&layer=%232", "&layer=%233%2F1"):
+        status, body, _ = _http(server, f"/api/pixels?file={NAME}{query}&x=0&y=0&w=1&h=1")
+        assert status == 200, body
+    assert asked == ["", None, "#2", "#3/1"]
+
+    tools = session._tools
+    for layer in ("", "#2", None):
+        body = {"file": NAME, "frame": 1, "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}],
+                "expect": _stamp(server)}
+        if layer is not None:
+            body["layer"] = layer
+        status, reply = _http(server, "/api/edit", body=body)[:2]
+        assert status == 200, reply
+    drawn = [arguments for name, arguments in tools.calls if name == "draw_pixels"]
+    assert [a.get("layer", "absent") for a in drawn] == ["", "#2", "absent"]
+
+
+def test_a_layer_on_more_than_one_line_is_refused():
+    for bad in ("a\nb", "a\rb", "x" * 261, 3, ["#1"]):
+        with pytest.raises(web.Refused, match="layer"):
+            web._edit_call({"file": NAME, "frame": 1, "layer": bad,
+                            "pixels": [{"x": 0, "y": 0, "color": "#ff0000"}]})
+
+
+def test_the_notes_name_the_layer_by_its_name_and_its_address():
+    view = {"file": NAME, "layer": "#2", "layer_name": "body"}
+    assert web._on_screen(view) == f"the file {NAME}, the layer 'body' ('#2')."
+    assert web._on_screen({"file": NAME, "layer": "#2"}) == f"the file {NAME}, the layer named '#2'."
+    # A display name the page cannot vouch for (too long, on two lines) is left out.
+    for name in ("x" * 101, "a\nb", 7):
+        assert web._on_screen(dict(view, layer_name=name)) == f"the file {NAME}, the layer named '#2'."
+    tool, arguments, note = web._layer_call({"file": NAME, "action": "remove", "layer": "#2",
+                                             "layer_name": "body"})
+    assert (tool, arguments) == ("remove_layer", {"filename": NAME, "layer": "#2"})
+    assert note == f"I deleted the layer 'body' ('#2') from {NAME}."
+    tool, arguments, note = web._layer_call({"file": NAME, "action": "rename", "layer": "",
+                                             "name": "ink"})
+    assert arguments == {"filename": NAME, "layer": "", "new_name": "ink"}
+    assert note == f"I renamed the layer named '' to ink in {NAME}."
+    with pytest.raises(web.Refused, match="layer is missing"):
+        web._layer_call({"file": NAME, "action": "remove"})
+    # A layer a tool would be sent is one a note can name: the two bounds agree (L2).
+    long = "#1" + "/1" * 120
+    tool, arguments, note = web._layer_call({"file": NAME, "action": "remove", "layer": long})
+    assert arguments["layer"] == long and note == f"I deleted the layer named {long!r} from {NAME}."
+    with pytest.raises(web.Refused, match="layer has to be"):
+        web._layer_call({"file": NAME, "action": "remove", "layer": long + "/1" * 10})
+
+
+def test_tile_calls_take_the_layer_as_every_other_call_does():
+    """An empty name is a layer like any other; a missing or two-line one is refused."""
+    cells = [{"column": 0, "row": 0, "index": 1}]
+    for call in (web._tiles_call, web._new_tile_steps):
+        with pytest.raises(web.Refused, match="layer is missing"):
+            call({"file": NAME, "cells": cells})
+        with pytest.raises(web.Refused, match="layer has to be"):
+            call({"file": NAME, "layer": "a\nb", "cells": cells})
+
+
+# ---- round 18: every route that changes the file checks the stamp (issue 328) -----------
+
+_MANUAL_ROUTES = [
+    ("/api/layer", {"action": "remove", "layer": "#1", "layer_name": "body"}),
+    ("/api/layer", {"action": "rename", "layer": "#1", "name": "ink"}),
+    ("/api/layer", {"action": "move", "layer": "#1", "value": 2}),
+    ("/api/layer", {"action": "visible", "layer": "#1", "value": False}),
+    ("/api/layer", {"action": "duplicate", "layer": "#2"}),
+    ("/api/layer", {"action": "clear", "layer": "#1", "frame": 1}),
+    ("/api/layer", {"action": "add", "name": "new"}),
+    ("/api/frame", {"action": "add", "frame": 1}),
+    ("/api/frame", {"action": "remove", "frame": 1}),
+    ("/api/tag", {"action": "remove", "tag": "walk"}),
+    ("/api/colour", {"action": "replace", "from": "#ff0000", "to": "#00ff00", "frame": 1}),
+    ("/api/palette", {"action": "add", "color": "#ff0000"}),
+    ("/api/transform", {"action": "flip", "direction": "horizontal"}),
+]
+
+
+@pytest.mark.parametrize("path, body", _MANUAL_ROUTES,
+                         ids=[f"{p} {b['action']}" for p, b in _MANUAL_ROUTES])
+def test_a_manual_change_from_before_an_outside_change_is_refused_and_changes_nothing(
+        served, path, body):
+    session, server, target = served
+    old = _stamp(server)
+    target.write_bytes(b"saved from Aseprite")
+    before = target.read_bytes()
+    status, reply, _ = _http(server, path, body=dict(body, file=NAME, expect=old))
+    reply = json.loads(reply)
+    assert status == 409 and reply["stale"] is True, reply
+    assert target.read_bytes() == before and session._tools.calls == []
+    assert not session.checkpoints.can_undo()

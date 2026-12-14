@@ -562,15 +562,19 @@ local EFFECT_NS = "aseprite-mcp"
 local EFFECT_MARK = "effect_layer"
 
 local function effect_layer_for(spr, below, name, framenum)
-  local found = nil
-  local function scan(layers)
-    for _, l in ipairs(layers) do
-      if l.name == name then found = l end
-      if l.isGroup then scan(l.layers) end
-    end
+  -- Every layer with the name, through groups. Two of them make the name ambiguous: this
+  -- used to take the last one found, which need not be the one the caller meant (#305).
+  local named = _search_layers(spr.layers, name)
+  if #named == 0 then return nil end
+  if #named > 1 then
+    local where = {}
+    for i, m in ipairs(named) do where[i] = "'" .. m.address .. "'" end
+    error(tostring(#named) .. " layers are already named '" .. name .. "' (at " ..
+          table.concat(where, ", ") .. "), so which one this effect should go into is " ..
+          "ambiguous. Pass new_layer with a different name, or rename or remove_layer " ..
+          "the extras first.", 0)
   end
-  scan(spr.layers)
-  if found == nil then return nil end
+  local found = named[1].layer
 
   if found.properties(EFFECT_NS)[EFFECT_MARK] ~= true then
     error("A layer named '" .. name .. "' already exists in this sprite and was not " ..
@@ -578,7 +582,7 @@ local function effect_layer_for(spr, below, name, framenum)
           "is there. Pass new_layer with a different name, or remove_layer the old one " ..
           "first.", 0)
   end
-  if found.stackIndex ~= below.stackIndex - 1 then
+  if found.parent ~= below.parent or found.stackIndex ~= below.stackIndex - 1 then
     error("The layer named '" .. name .. "' is no longer directly below '" ..
           below.name .. "', so an effect written into it would not sit where this tool " ..
           "places one. Move it back, or pass new_layer with a different name.", 0)
@@ -949,10 +953,14 @@ def cast_shadow(
         error("ground_layer '" .. gl.name .. "' is a group layer; name the layer that " ..
               "actually holds the floor's pixels.", 0)
       end
-      -- Compared by name, not by identity: the two arguments can name the same layer by
-      -- different routes (a name on one side and a stack index on the other), and the
-      -- Python-side check only catches the case where the two strings match.
-      if gl.name == subject.name then
+      -- Compared by identity: the two arguments can name the same layer by different
+      -- routes (a name on one side, a stack index or an address on the other), and the
+      -- Python-side check only catches the case where the two strings match. Names are
+      -- no test, since two layers may share one (#305). `==` on two Layer objects is
+      -- identity in Aseprite's Lua, measured on 1.3.18: the same layer fetched twice
+      -- compares equal although the two userdata are not rawequal, and two layers with
+      -- one name compare unequal.
+      if gl == subject then
         error("ground_layer resolves to the subject layer itself ('" .. gl.name ..
               "'), so the shadow would be clipped to the shape casting it. Name the " ..
               "layer holding the ground instead.", 0)

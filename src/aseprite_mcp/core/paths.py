@@ -12,7 +12,9 @@ no-clobber check, so no pattern ever reaches Aseprite.
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -77,9 +79,21 @@ def refuse_placeholders(path: str) -> None:
 # private folder (`mkdtemp`: readable by this user only) made inside the first of the
 # platform's standard temporary folders that has no brace and takes one: those folders
 # are shared with every user of the machine (C:\Windows\Temp, /tmp), so files are never
-# put in them directly. The private folder is made once per process and reused. With none
-# to be had, the refusal names the temporary folder as the cause.
+# put in them directly. The private folder is made once per process and reused, and
+# removed with what is in it when the process exits (issue 328: each server start that
+# fell back used to leave one behind). With none to be had, the refusal names the
+# temporary folder as the cause.
 _SCRATCH: dict[str, str] = {}
+
+
+def remove_scratch_folder() -> None:
+    """Remove the private scratch folder, if this process made one. Run at exit."""
+    made = _SCRATCH.pop("folder", None)
+    if made:
+        shutil.rmtree(made, ignore_errors=True)
+
+
+atexit.register(remove_scratch_folder)
 
 
 def _platform_temp_folders() -> list[str]:

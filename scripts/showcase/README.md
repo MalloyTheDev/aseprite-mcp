@@ -1,7 +1,9 @@
 # Showcase generators
 
-Every image the README shows is produced by one of these scripts, through the server's
-own tools. They are here so the art can be regenerated rather than inherited: when a
+Every image in [`docs/TECHNIQUES.md`](../../docs/TECHNIQUES.md) (the worked examples of
+individual tools) is produced by one of these scripts, through the server's own tools, and
+so are the studio and MCP pieces in the README's two galleries (by the replay, from recorded
+calls). They are here so the art can be regenerated rather than inherited: when a
 drawing or shading tool changes, the pictures that advertise it should change with it, and
 a script is the only way to know they still match.
 
@@ -23,14 +25,19 @@ uv run --no-sync python scripts/showcase/bounce.py     # throw.gif          -> d
 uv run --no-sync python scripts/showcase/items.py      # items.png          -> docs/assets/showcase/item_sheet.png
 uv run --no-sync python scripts/showcase/walk.py       # walk8_sheet.png, walk8.gif -> docs/assets/showcase/
 uv run --no-sync python scripts/showcase/skeleton.py   # skeleton.png       -> assets/skeleton.png
-uv run --no-sync python scripts/showcase/zorder.py     # zorder.gif, zorder_pair.png -> docs/assets/showcase/
+uv run --no-sync python scripts/showcase/zorder.py     # zorder_pair.png      -> docs/assets/showcase/
 uv run --no-sync python scripts/showcase/quantize.py   # quantize_stages.png -> docs/assets/showcase/
-uv run --no-sync python scripts/showcase/dungeon.py    # dungeon.png, dungeon.gif  -> docs/assets/showcase/
+uv run --no-sync python scripts/showcase/dungeon.py    # dungeon.png               -> docs/assets/showcase/
 uv run --no-sync python scripts/showcase/lava.py       # lava.gif                  -> docs/assets/showcase/
-uv run --no-sync python scripts/showcase/attack.py     # attack_sheet.png, attack.gif -> docs/assets/showcase/
-uv run --no-sync python scripts/showcase/smear.py      # smear_stages.png, smear.gif -> docs/assets/showcase/
+uv run --no-sync python scripts/showcase/attack.py     # attack_sheet.png          -> docs/assets/showcase/
+uv run --no-sync python scripts/showcase/smear.py      # smear_stages.png          -> docs/assets/showcase/
 uv run --no-sync python scripts/showcase/golem.py      # golem.png             -> docs/assets/showcase/
 ```
+
+`zorder.py`, `dungeon.py`, `attack.py` and `smear.py` also write a GIF (`zorder.gif`,
+`dungeon.gif`, `attack.gif`, `smear.gif`) into the workspace. Nothing showed those four, so
+they are no longer committed or compared; the scripts still make them, and the assertions
+that read the frames still run.
 
 **Before you run them.** `uv run --no-sync` installs nothing, so build the environment once
 first with `uv sync --locked` from the repository root. The scripts need a real Aseprite
@@ -60,7 +67,7 @@ It takes about 4 minutes and runs all 13 generators, the nine studio pieces (see
 (see [MCP pieces](#mcp-pieces)) as another named `mcp`, into a temporary workspace that is
 deleted afterwards (`--workspace DIR` keeps the output in an empty directory you name,
 `--only` limits the run to the generators you list). It compares the SHA-256 of each of the
-36 regenerated images with two copies: the file in the working tree and the blob at `HEAD`.
+32 regenerated images with two copies: the file in the working tree and the blob at `HEAD`.
 Both must match the run, so a regenerated image fails until it is committed, and an image
 edited in the working tree fails too. A new image, with no blob at `HEAD` yet, is compared
 with the working tree only, so it gives the same answer before and after it is committed.
@@ -71,7 +78,7 @@ difference, missing output or generator failure, and 2 when no editor is found o
 workspace is not empty. A match ends with:
 
 ```text
-verify-showcase: 37 identical, 0 different, 0 missing of 37 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+verify-showcase: 33 identical, 0 different, 0 missing of 33 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
 verify-showcase: PASS
 ```
 
@@ -170,7 +177,7 @@ One image cannot be rebuilt: `docs/assets/showcase/studio.png` is a real screens
 studio, with the workspace path in its status bar painted over. It is declared in
 `HAND_MADE` in `scripts/verify_showcase.py`, with that reason, and is not rebuilt: it is
 pinned by its SHA-256, and the working-tree copy and the blob at `HEAD` must both carry that
-hash. A full run counts it as the 37th file; `--only` leaves it out. Retaking the screenshot
+hash. A full run counts it as the 33rd file; `--only` leaves it out. Retaking the screenshot
 therefore needs the pin changed with it. `tests/test_verify_showcase.py`
 pins that list to exactly this file, so no other image can be added to it without changing
 the test. Every other file in `docs/assets/showcase`, and every script in `scripts/showcase`,

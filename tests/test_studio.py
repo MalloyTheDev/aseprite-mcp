@@ -3659,8 +3659,8 @@ _CELL = {"column": 0, "row": 0, "index": 1}
     ({"cells": [{**_CELL, "index": 1 << 29}]}, "index has to be a whole number"),
     ({"cells": [{**_CELL, "flip_x": "true"}]}, "flip_x has to be true or false"),
     ({"cells": [{**_CELL, "flip_d": 1}]}, "flip_d has to be true or false"),
-    ({"layer": ""}, "layer is missing"),
-    ({"layer": 5}, "layer is missing"),
+    ({"layer": None}, "layer is missing"),            # an empty name is a layer's name (#305)
+    ({"layer": 5}, "layer has to be a layer's name or address"),
     ({"file": None}, "file is missing"),
     ({"frame": "1"}, "frame"),
 ])
@@ -3728,7 +3728,7 @@ def test_a_tile_made_from_a_selection_is_one_undo_step(tmp_path):
     ]
     assert len(session.checkpoints._turns) == 1, "both calls are one step for Undo"
     assert session.events[-1] == {"type": "manual", "text": (
-        "I made a new tile on the tilemap layer ground of t.aseprite from a selection.")}
+        "I made a new tile on the tilemap layer named 'ground' of t.aseprite from a selection.")}
 
 
 @pytest.mark.parametrize("fail, turns", [(("add_tile",), 0), (("paint_tile_pixels",), 1)])
@@ -3747,7 +3747,7 @@ def test_a_tile_that_fails_part_way_leaves_undo_holding_what_was_written(tmp_pat
     # The model is told of a change whenever Undo holds one, and only then.
     told = [event["text"] for event in session.events if event.get("type") == "manual"]
     if turns:
-        assert told == ["I made a new tile on the tilemap layer ground of t.aseprite from a "
+        assert told == ["I made a new tile on the tilemap layer named 'ground' of t.aseprite from a "
                         "selection. It stopped part way, so only some of it was done."]
         assert session._since == told
     else:
@@ -6988,7 +6988,7 @@ const edits4 = edits().length;
 doc.layer = "Other";
 press("Enter"); await T.settle();
 out.layerChange = { carry, writes: edits().length - edits4 };
-doc.layer = "Layer 1";
+doc.layer = "#1";
 // Undo cancels.
 press("ArrowLeft"); await T.settle();
 began.push(Boolean(carry));
@@ -7077,12 +7077,12 @@ press("Escape"); await T.settle();
 // 8. A tilemap layer: no handles, and the arrows say why instead of lifting anything.
 doc.layers = [{ name: "Tiles", isTilemap: true, isVisible: true, opacity: 255, stackIndex: 1,
   tileWidth: 8, tileHeight: 8, tileCount: 2 }];
-doc.layer = "Tiles";
+doc.layer = "#1";
 out.tileHandles = handlesShown();
 const reads8 = reads();
 press("ArrowRight"); await T.settle();
 out.tileArrow = { carry, reads: reads() - reads8 };
-doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }]; doc.layer = "Layer 1";
+doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }]; doc.layer = "#1";
 
 // 10. Never degrading: scaled down to 2 x 2 and back up to 8 x 8 writes what scaling
 // straight to 8 x 8 wrote in part 1, because every preview starts from the lifted pixels.

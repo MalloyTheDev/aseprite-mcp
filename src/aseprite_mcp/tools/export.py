@@ -418,7 +418,19 @@ def _require_layer(src, layer: str) -> str:
     names = _flat_layer_names(_sprite_facts(src).get("layers"))
     if layer not in names:
         known = ", ".join(repr(n) for n in names) if names else "none"
-        raise ExportError(f"no layer named {layer!r}; the sprite has: {known}.")
+        # The drawing tools also take an address such as `#2`; this export hands the
+        # name to Aseprite's command line, which selects layers by name only.
+        hint = (" Layer addresses such as '#2' are not supported by this export; pass the "
+                "layer's name." if layer.startswith("#") else "")
+        raise ExportError(f"no layer named {layer!r}; the sprite has: {known}.{hint}")
+    count = names.count(layer)
+    if count > 1:
+        # Aseprite's --layer matches by name, so it cannot be told which of them is meant
+        # (#305). Refused rather than exporting whichever the command line picks.
+        raise ExportError(
+            f"{count} layers are named {layer!r}, and this export selects a layer by name "
+            "only, so it cannot tell them apart. Layer addresses such as '#2' are not "
+            "supported by this export: rename_layer one of them first.")
     return layer
 
 

@@ -12,6 +12,8 @@ layer, or a frame past the end, which `FRAME_GUARD_LUA` rejects inside Aseprite)
 
 from __future__ import annotations
 
+import re
+
 from .errors import ValidationFailed
 from .limits import (
     MAX_BATCH_OPERATIONS,
@@ -241,7 +243,39 @@ def validate_operations(operations) -> list[dict]:
             except ValidationFailed as exc:
                 raise ValidationFailed(f"op {i} ({name}): {exc}") from exc
         normalized.append({"op": name, "args": norm})
+    _check_addresses(normalized)
     return normalized
+
+
+# The ops in OP_SPECS that change the layer stack (a layer added or removed), and the args
+# that name a layer. A `#` address names a place in the stack, so after one of these ops it
+# may name another layer than the caller had in mind when the batch was written: measured,
+# `[remove_layer "#1", set_pixel layer "#2"]` drew into the former #3 and reported success
+# (#305). A name follows its layer, so it keeps working. The test that holds this list to
+# the Lua below is `test_the_stack_changing_ops_are_the_ones_the_batch_lua_restacks_in`.
+STACK_CHANGING_OPS = frozenset({"add_layer", "remove_layer"})
+_LAYER_ARGS = ("layer", "to_layer", "group")
+# `find_layer`'s address form: `#` and numbers from 1 with no leading zero, `/` between.
+_ADDRESS = re.compile(r"#[1-9][0-9]*(?:/[1-9][0-9]*)*")
+
+
+def _check_addresses(ops: list[dict]) -> None:
+    """Refuse, before anything runs, an address used after the stack changed in the batch."""
+    changed = None
+    for i, op in enumerate(ops):
+        if changed is not None:
+            for arg in _LAYER_ARGS:
+                value = op["args"].get(arg)
+                if isinstance(value, str) and _ADDRESS.fullmatch(value):
+                    j = changed
+                    raise ValidationFailed(
+                        f"op {i} ({op['op']}): {arg} {value!r} is a layer address, and op {j} "
+                        f"({ops[j]['op']}) changed the layer stack earlier in this batch, so "
+                        "the address may no longer lead to the layer it was written for. "
+                        "Name the layer by its name instead, or split the batch after "
+                        f"op {j}. Nothing was applied.")
+        if changed is None and op["op"] in STACK_CHANGING_OPS:
+            changed = i
 
 
 def _normalize_pixels(pixels: list, op_name: str, index: int) -> list[dict]:
@@ -295,13 +329,18 @@ local function run_op(op)
   draw_target(spr, nil)
   -- layers
   if name == "add_layer" then
+    -- The group is found before the layer is made, so an address names the stack as the
+    -- caller saw it, not one with the new layer already on top of it (#305).
+    local grp = nil
+    if a.group ~= nil then
+      grp = find_layer(spr, a.group)
+      if not grp.isGroup then error("'" .. tostring(a.group) .. "' is not a group layer", 0) end
+    end
     local l = spr:newLayer(); l.name = a.name
     if a.opacity ~= nil then l.opacity = a.opacity end
     if a.blend_mode ~= nil then l.blendMode = blendmode_from(a.blend_mode) end
     if a.visible ~= nil then l.isVisible = a.visible end
-    if a.group ~= nil then
-      local grp = find_layer(spr, a.group)
-      if not grp.isGroup then error("'" .. tostring(a.group) .. "' is not a group layer", 0) end
+    if grp ~= nil then
       l.parent = grp
       return "added layer '" .. a.name .. "' in group '" .. a.group .. "'"
     end

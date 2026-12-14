@@ -860,19 +860,71 @@ local function save_sprite(spr)
   spr:saveAs(spr.filename)
 end
 
-local function _search_layers(layers, name)
-  for _, lyr in ipairs(layers) do
-    if lyr.name == name then return lyr end
-    if lyr.isGroup then
-      local found = _search_layers(lyr.layers, name)
-      if found then return found end
-    end
-  end
-  return nil
+-- A layer's address: its stack path from the sprite down through its groups, each step the
+-- layer's stackIndex in its parent (1-based from the bottom, as get_sprite_info reports
+-- it). `#2` is the second layer from the bottom of the sprite, `#3/1` the lowest layer
+-- inside the group at `#3`. Unlike a name it is unique, which is what lets two layers
+-- called "body" (a duplicated layer, or one in each of two groups) be told apart (#305).
+local function _layer_address(parent_address, lyr)
+  if parent_address == nil then return "#" .. tostring(lyr.stackIndex) end
+  return parent_address .. "/" .. tostring(lyr.stackIndex)
 end
 
--- Resolve a layer by name (searched recursively, incl. groups), by 1-based
--- top-level index, or fall back to the active/top layer when ref is nil.
+-- Every layer named `name`, depth first from the bottom, with its address and the name
+-- of the group it sits in (nil at the top level).
+local function _search_layers(layers, name, parent_address, group, out)
+  out = out or {}
+  for _, lyr in ipairs(layers) do
+    local address = _layer_address(parent_address, lyr)
+    if lyr.name == name then
+      out[#out + 1] = { layer = lyr, address = address, group = group }
+    end
+    if lyr.isGroup then _search_layers(lyr.layers, name, address, lyr.name, out) end
+  end
+  return out
+end
+
+-- Whether `s` has the form of an address: `#` then numbers from 1 separated by `/`. Lua
+-- patterns have no repeated groups, so the `(/%d+)*` part is checked by deleting every
+-- `/digits`. A number with a leading zero (`#02`, `#0`) is not an address, so a string
+-- like that is only ever a name: one place has one spelling.
+local function _is_layer_address(s)
+  if s:sub(1, 1) ~= "#" or #s < 2 then return false end
+  local rest = "/" .. s:sub(2)
+  if rest:find("/0") then return false end
+  return (rest:gsub("/%d+", "")) == ""
+end
+
+-- The layer an address leads to, or nil and the reason it leads nowhere.
+local function _layer_at_address(spr, address)
+  local layers, lyr, walked = spr.layers, nil, nil
+  for step in address:sub(2):gmatch("%d+") do
+    if layers == nil then
+      return nil, "'" .. walked .. "' is the layer '" .. lyr.name .. "', not a group, so " ..
+                  "there is nothing inside it"
+    end
+    local n = tonumber(step)
+    local here = (walked == nil) and "the sprite" or ("the group at '" .. walked .. "'")
+    lyr = layers[n]
+    if lyr == nil then
+      return nil, here .. " has " .. tostring(#layers) .. " layer(s), numbered from 1 at " ..
+                  "the bottom, and no layer " .. step
+    end
+    walked = (walked == nil) and ("#" .. step) or (walked .. "/" .. step)
+    layers = lyr.isGroup and lyr.layers or nil
+  end
+  return lyr
+end
+
+-- Resolve a layer reference:
+--   nil      the top layer of the sprite;
+--   number   a 1-based top-level index;
+--   string   a layer name, searched through groups, or an address such as `#2` or `#3/1`.
+-- A name that only one layer has resolves exactly as it always did. A name several layers
+-- share is refused with the address of each, rather than quietly taking the first: the
+-- one taken was not necessarily the one meant. A string that is both one layer's name and
+-- another layer's address is refused too. Only a string that names no layer is read as
+-- an address.
 local function find_layer(spr, ref)
   if ref == nil then return spr.layers[#spr.layers] end
   if type(ref) == "number" then
@@ -880,9 +932,35 @@ local function find_layer(spr, ref)
     if lyr == nil then error("No layer at index " .. tostring(ref)) end
     return lyr
   end
-  local lyr = _search_layers(spr.layers, tostring(ref))
-  if lyr == nil then error("No layer named '" .. tostring(ref) .. "'") end
-  return lyr
+  local s = tostring(ref)
+  local named = _search_layers(spr.layers, s)
+  if #named == 1 then
+    if _is_layer_address(s) then
+      local other = _layer_at_address(spr, s)
+      if other ~= nil and other ~= named[1].layer then
+        error("Layer '" .. s .. "' is ambiguous: it is the name of the layer at '" ..
+              named[1].address .. "' and the address of the layer '" .. other.name ..
+              "'. Pass '" .. named[1].address .. "' for the layer named '" .. s ..
+              "', or rename it.")
+      end
+    end
+    return named[1].layer
+  end
+  if #named > 1 then
+    local choices = {}
+    for i, m in ipairs(named) do
+      choices[i] = "'" .. m.address .. "'" ..
+                   ((m.group ~= nil) and (" (inside group '" .. m.group .. "')") or "")
+    end
+    error(tostring(#named) .. " layers are named '" .. s .. "'. Pass one of these as " ..
+          "layer instead: " .. table.concat(choices, ", ") .. ".")
+  end
+  if _is_layer_address(s) then
+    local lyr, why = _layer_at_address(spr, s)
+    if lyr == nil then error("Layer address '" .. s .. "' leads nowhere: " .. why .. ".") end
+    return lyr
+  end
+  error("No layer named '" .. s .. "'")
 end
 
 -- ===== drawing primitives (operate on an Image, sprite-space coords) ======
@@ -1254,10 +1332,13 @@ local function commit_image(spr, layer, framenum, img)
 end
 
 -- ===== info serializers ===========================================
-local function layer_info(lyr)
+local function layer_info(lyr, parent_address)
+  local address = _layer_address(parent_address, lyr)
   local t = {
     name = lyr.name,
     stackIndex = lyr.stackIndex,
+    -- What a tool's `layer` takes to name this layer even when another has its name.
+    address = address,
     isGroup = lyr.isGroup,
     isVisible = lyr.isVisible,
     isEditable = lyr.isEditable,
@@ -1279,7 +1360,7 @@ local function layer_info(lyr)
   end
   if lyr.isGroup then
     local subs = {}
-    for i, sub in ipairs(lyr.layers) do subs[i] = layer_info(sub) end
+    for i, sub in ipairs(lyr.layers) do subs[i] = layer_info(sub, address) end
     t.layers = subs
   end
   return t

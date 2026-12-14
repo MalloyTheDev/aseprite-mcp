@@ -209,7 +209,9 @@ def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
     height = _query_whole(query, "h", "0", 1, MAX_SELECTION_PIXELS)
     if width * height > MAX_SELECTION_PIXELS:
         raise Refused(f"A selection can cover up to {MAX_SELECTION_PIXELS} pixels.")
-    filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0] or None
+    # Absent is the top layer; present is a layer's name or address, the empty name too
+    # (#305): an empty name used to fall back to the top layer, which is another layer.
+    filename, layer = query.get("file", [""])[0], query.get("layer", [None])[0]
     frame = _query_whole(query, "frame", "1", 1, 100_000)
     rows: list[list[str]] = []
     band = max(1, _READ_AT_ONCE // width)
@@ -458,9 +460,9 @@ def _on_screen(view: Any) -> str:
     frame, frames = view.get("frame"), view.get("frames")
     if isinstance(frame, int) and isinstance(frames, int) and 0 < frame <= frames <= 100_000:
         said.append(f"frame {frame} of {frames}")
-    layer = view.get("layer")
-    if isinstance(layer, str) and layer and len(layer) <= 100 and "\n" not in layer:
-        said.append(f"the layer named {layer!r}")
+    layer = _layer_words(view)
+    if layer:
+        said.append(layer)
     box = view.get("selection")
     if (isinstance(box, list) and len(box) == 4
             and all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 16_384 for n in box)
@@ -471,6 +473,50 @@ def _on_screen(view: Any) -> str:
         said.append(f"{shape} {box[2]} wide and {box[3]} tall with its top left at "
                     f"x={box[0]}, y={box[1]}")
     return ", ".join(said) + "."
+
+
+def _one_line(value: Any, limit: int = 100) -> str | None:
+    """A short single-line string from the page, or None."""
+    if isinstance(value, str) and len(value) <= limit and "\n" not in value and "\r" not in value:
+        return value
+    return None
+
+
+# The longest layer reference the studio passes on: the same bound for what a tool is
+# given and what a note says, so no note can leave out a layer a tool was sent.
+_LAYER_LIMIT = 260
+
+
+def _layer_words(payload: Any, kind: str = "layer") -> str:
+    """How a note the model reads names the page's layer: by its display name and its
+    address, "the layer 'body' ('#2')". `layer_name` is used here and nowhere else; what a
+    tool is given is `layer`, the address."""
+    layer = _one_line(payload.get("layer"), _LAYER_LIMIT)
+    name = _one_line(payload.get("layer_name"))
+    if layer is None:
+        return ""
+    if name is not None and name != layer:
+        return f"the {kind} {name!r} ({layer!r})"
+    return f"the {kind} named {layer!r}"
+
+
+def _layer_arg(payload: dict[str, Any]) -> str | None:
+    """The layer a tool call goes to: absent is the top layer, and any string, the empty
+    name included, is a name or an address for `find_layer` (#305)."""
+    layer = payload.get("layer")
+    if layer is None:
+        return None
+    if _one_line(layer, _LAYER_LIMIT) is None:
+        raise Refused("layer has to be a layer's name or address, on one line.")
+    return layer
+
+
+def _layer_needed(payload: dict[str, Any]) -> str:
+    """`_layer_arg` for a call that has to name its layer."""
+    layer = _layer_arg(payload)
+    if layer is None:
+        raise Refused("layer is missing.")
+    return layer
 
 
 def _text(payload: dict[str, Any], name: str) -> str:
@@ -504,8 +550,8 @@ def _edit_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         clean.append({"x": _whole(pixel, "x", 0, 16_383), "y": _whole(pixel, "y", 0, 16_383),
                       "color": colour.lower()})
     arguments: dict[str, Any] = {"filename": filename, "pixels": clean, "frame": frame}
-    layer = payload.get("layer")
-    if isinstance(layer, str) and layer:
+    layer = _layer_arg(payload)
+    if layer is not None:
         arguments["layer"] = layer
     return "draw_pixels", arguments, f"I drew on {filename} by hand (frame {frame})."
 
@@ -523,7 +569,7 @@ def _flag(cell: dict[str, Any], name: str) -> bool:
 
 def _tiles_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     """A stamp, a drag of stamps or an erase on a tilemap layer, as one `set_tiles`."""
-    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    filename, layer = _text(payload, "file"), _layer_needed(payload)
     frame = _whole(payload, "frame", 1, 100_000)
     cells = payload.get("cells")
     if not isinstance(cells, list) or not cells:
@@ -543,7 +589,8 @@ def _tiles_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         })
     arguments = {"filename": filename, "layer": layer, "tiles": tiles, "frame": frame}
     return ("set_tiles", arguments,
-            f"I placed tiles by hand on the tilemap layer {layer} of {filename} (frame {frame}).")
+            f"I placed tiles by hand on {_layer_words(payload, 'tilemap layer')} of {filename} "
+            f"(frame {frame}).")
 
 
 def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any], str]:
@@ -552,7 +599,7 @@ def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any],
     The page sends the box's pixels rather than where it is, because it has already read
     them to show the selection; the tool clips anything past the tile's own size.
     """
-    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    filename, layer = _text(payload, "file"), _layer_needed(payload)
     frame = _whole(payload, "frame", 1, 100_000)
     rows = payload.get("rows")
     if (not isinstance(rows, list) or not rows or not all(isinstance(r, list) for r in rows)
@@ -585,7 +632,8 @@ def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any],
             painted.text = json.dumps({"ok": True, "index": index})
         return painted
 
-    return steps, f"I made a new tile on the tilemap layer {layer} of {filename} from a selection."
+    return steps, (f"I made a new tile on {_layer_words(payload, 'tilemap layer')} of {filename} "
+                   "from a selection.")
 
 
 def _new_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
@@ -692,29 +740,31 @@ def _layer_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     if action == "add":
         name = _text(payload, "name")
         return "add_layer", {"filename": filename, "name": name}, f"I added a layer, {name}, to {filename}."
-    layer = _text(payload, "layer")
+    layer = _layer_needed(payload)
     target = {"filename": filename, "layer": layer}
+    # The note names the layer as the person sees it, with its address (#305).
+    which = _layer_words(payload)
     if action == "remove":
-        return "remove_layer", target, f"I deleted the layer {layer} from {filename}."
+        return "remove_layer", target, f"I deleted {which} from {filename}."
     if action == "duplicate":
-        return "duplicate_layer", target, f"I duplicated the layer {layer} in {filename}."
+        return "duplicate_layer", target, f"I duplicated {which} in {filename}."
     if action == "rename":
         name = _text(payload, "name")
         return ("rename_layer", {**target, "new_name": name},
-                f"I renamed the layer {layer} to {name} in {filename}.")
+                f"I renamed {which} to {name} in {filename}.")
     if action == "clear":
         frame = _whole(payload, "frame", 1, 100_000)
         return ("clear_layer", {**target, "frame": frame},
-                f"I cleared the layer {layer} on frame {frame} of {filename}.")
+                f"I cleared {which} on frame {frame} of {filename}.")
     if action == "visible":
         if not isinstance(payload.get("value"), bool):
             raise Refused("value is true or false.")
         shown = "showed" if payload["value"] else "hid"
         return ("set_layer_properties", {**target, "visible": payload["value"]},
-                f"I {shown} the layer {layer} in {filename}.")
+                f"I {shown} {which} in {filename}.")
     if action == "opacity":
         return ("set_layer_properties", {**target, "opacity": _whole(payload, "value", 0, 255)},
-                f"I changed the opacity of the layer {layer} in {filename}.")
+                f"I changed the opacity of {which} in {filename}.")
     if action == "move":
         return ("move_layer", {**target, "to_index": _whole(payload, "value", 1, 10_000)},
                 f"I reordered the layers of {filename}.")
@@ -735,8 +785,9 @@ def _colour_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         old, new = _colour(payload, "from"), _colour(payload, "to")
         arguments: dict[str, Any] = {"filename": filename, "from_color": old, "to_color": new,
                                      "frame": _whole(payload, "frame", 1, 100_000)}
-        if isinstance(payload.get("layer"), str) and payload["layer"]:
-            arguments["layer"] = payload["layer"]
+        layer = _layer_arg(payload)
+        if layer is not None:
+            arguments["layer"] = layer
         return "replace_color", arguments, f"I replaced {old} with {new} in {filename}."
     raise Refused("action is replace. Palette changes go to /api/palette.")
 
@@ -1189,7 +1240,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     self._send(200, previews.get(query), "image/png")
                 elif url.path == "/api/pixels":
                     stamp = _stamp(query.get("file", [""])[0])
-                    self._json(200, {**_layer_pixels(query), "stamp": stamp})
+                    # Blank values kept, so `layer=` reaches a layer with an empty name.
+                    blank = parse_qs(url.query, keep_blank_values=True)
+                    self._json(200, {**_layer_pixels(blank), "stamp": stamp})
                 elif url.path == "/api/tileset":
                     self._send(200, previews.tileset(query), "image/png")
                 elif url.path == "/api/tilemap":

@@ -169,6 +169,32 @@ through the same `draw_pixels` tool Claude uses, so there is nothing to export a
 nothing to sync: open the file in Aseprite and it is already there.
 
 - A stroke goes on the layer selected in **Inspect**, on the frame shown.
+- **Layers are tracked by address**, not by name (`#2`, or `#3/1` for the first layer in
+  the group at `#3`; see [The `layer` argument](../README.md#the-layer-argument)), so two
+  layers with one name, a duplicate or one in each of two groups, are two rows and each can
+  be drawn on. A layer with an empty name can be chosen and drawn on too. The row being
+  drawn on is the only one marked, and the status line shows its name.
+- **Duplicate** selects the copy, which sits directly above the original in the same
+  group. Reordering a layer, and deleting another one, keep the selection on the layer you
+  were drawing on. Deleting the layer being drawn on moves drawing to the top layer, and a
+  notice says so.
+- **Which layer stays selected.** The page keeps the stack it expects the file to hold: as
+  it last read it, with its own layer changes (add, duplicate, rename, move, delete) applied.
+  After a change made outside the page (an undo, a turn of Claude's, a save from another
+  program) the sprite is read again and the layer being drawn on is looked for in it:
+  - when its chain of names (its groups' names, then its own) belongs to no other layer,
+    before or after the change, the page follows the layer to its new place, with no notice
+    (Claude reordered the layers, say);
+  - when the chain is shared with another layer, or is not yet known (the copy Duplicate
+    just made), the layer is kept only while the whole stack is as the page expects it,
+    counting its own changes;
+  - otherwise, or when the layer is gone or was deleted, drawing goes to the top layer and a
+    notice says "The layer being drawn on is not where it was, so drawing is on" and the
+    layer's name, followed by "now."
+  The limit: two layers with one name that swap places, with nothing else changed, cannot be
+  told apart by their names, so the page cannot know which one it was drawing on. The notes
+  Claude reads about what you did name a layer by its name and address, such as "the layer
+  'body' ('#2')".
 - One pointer at a time: while a stroke is under way, a second finger, a pen laid down
   with the mouse button held, or another mouse button is ignored and the first stroke
   carries on, so a touch screen or a pen draws as the mouse does. A stroke also ends,
@@ -588,11 +614,14 @@ transform", "That change to the selection", "That erase" or "That paste was not 
 with the reason.
 
 The studio notices when the open file is changed outside it, in Aseprite or by an MCP
-client. Each pixel write (a stroke, a tile stamp or a new tile) carries the stamp the
-studio last read for the file, its modification time and size, and the server compares it
-with the file before it writes. If they differ, nothing is written, the message says the
-file was changed outside the studio and so nothing was drawn, and the sprite is read again
-(which cancels a transform under way). A stroke drawn from the old pixels is therefore not
+client. Each pixel write (a stroke, a tile stamp or a new tile) and each layer, frame, tag,
+palette, colour and transform change made in the studio carries the stamp the studio last
+read for the file, its modification time and size, and the server compares it with the file
+before it writes. Exports and new sprites are not stamped. If they differ, nothing is
+written or applied, the message says the file was changed outside the studio, and the
+sprite is read again with the notice "This file was changed outside the studio, so it has
+been read again." (which cancels a transform under way). A layer change is stamped because
+it names its layer by address, and would otherwise land on whatever layer now sits there. A stroke drawn from the old pixels is therefore not
 put on the new file. The same check runs when you return to the window, if nothing is under
 way: a stroke, a waiting write or a turn of Claude's. The limits:
 
@@ -603,18 +632,16 @@ way: a stroke, a waiting write or a turn of Claude's. The limits:
 - A save that lands in the instant between the server's check and its write cannot be
   caught. Writes made through the studio are checked and written as one step, so it is
   another program's save in that gap that gets through.
-- Only pixel writes are checked. Layer, frame, palette and tag actions and the other
-  hand-editing routes do not send a stamp, so an outside change is not noticed by them.
 - After a write that failed or was given up on (see above), after a turn of Claude's and
   after an undo or redo, the studio holds no stamp for the file, and a write with no stamp
   is not compared. A refusal carries the file's current stamp, but the studio still forgets
   the one it held. When you return to the window with no stamp held, it does not trust
   the picture it has: it reads the sprite again, quietly.
 
-While the sprite is being read again after an outside change, a stroke, a tile stamp or a
-new tile is refused with "The file changed outside the studio and is being read again.
-Draw it again once it shows." and nothing is written, since the page could not otherwise
-tell the server what it drew on.
+While the sprite is being read again after an outside change, a stroke, a tile stamp, a
+new tile or any other stamped change is not sent: the page refuses it with "The file
+changed outside the studio and is being read again. Draw it again once it shows." and
+nothing is written, since the page could not otherwise tell the server what it drew on.
 
 When a frame cannot be read, for instance because Aseprite did
 not answer, the stage keeps the last picture it had and shows a note with **Retry**; it

@@ -8,6 +8,34 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **`layer` accepts a stack-path address (issue 305).** `#N` or `#N/N/...`, such as `#2` or
+  `#3/1`: the numbers are stack indices counted from 1 at the bottom, as `get_sprite_info`
+  reports them, each step going into a group. `get_sprite_info` gives every layer an
+  `address` field. A name is matched before an address; with no layer, the top layer is still
+  used, and a number is still a top-level index. The numbers have no leading zero, so `#02`
+  is only ever a name. An address that leads nowhere says why: the parent has so many
+  layers, or the step goes into a layer that is not a group. Within one `apply_operations`,
+  an address in `layer`, `to_layer` or `group` after an `add_layer` or `remove_layer` is
+  refused before anything runs (dry runs included), because the stack has moved; use the
+  name, or split the batch. See
+  [The `layer` argument](README.md#the-layer-argument).
+
+- **Studio: layers are tracked by address (issue 305).** Two layers with one name, a
+  duplicate or one in each of two groups, are two rows, and each can be drawn on, as can a
+  layer with an empty name. Duplicate selects the copy; reordering and deleting keep the
+  selection on the layer being drawn on; deleting the layer drawn on moves drawing to the top
+  layer, with a notice. After a change made outside the page, the selection is kept only when
+  the chain of group and layer names at its address is unchanged and, for a name another
+  layer shares, the whole stack is unchanged; otherwise the top layer is taken, with a notice.
+  A tilemap layer with an empty name is accepted. A note names a layer as
+  `the layer 'body' ('#2')`. A layer that no other layer shares a chain of names with is
+  followed to its new place after the layers are reordered (by Claude, say), with no notice;
+  one whose name is shared is kept only while the whole stack is as the page expects. Two
+  same-named layers that swap places with nothing else changed cannot be told apart.
+  `add_layer` (the tool, and inside `apply_operations`) resolves `group` against the stack as
+  the caller saw it, before the new layer exists, so a `#` address names the group it was
+  written for.
+
 - **The same nine prompts through the plain MCP server, replayable.** Nine more showcase
   pieces (`docs/assets/showcase/mcp_<piece>.png` or `.gif`) answer the studio prompts,
   drawn by Opus 5.5 (six), Fable 5.2 (two) and Sonnet 5.5 (one) in an MCP client on a
@@ -15,7 +43,7 @@ All notable changes to this project are documented here. The format is based on
   scratch workspace with `--workspace` and refuses the server's default one), `extract`
   writes `scripts/showcase/mcp/data/<piece>.json`, and `studio/replay.py` rebuilds them with
   the new `--data` and `--prefix` options (the studio set is unchanged and byte-identical).
-  `scripts/verify_showcase.py` has a new group `mcp`, so a full run is 37 files. The
+  `scripts/verify_showcase.py` has a new group `mcp`, so a full run is 33 files (see Removed). The
   README shows the nine beside the studio set with their tool-call counts and the minutes the
   artists noted, which are self-reported; `scripts/showcase/mcp/stats.json` is written by
   `stats.py` from the records and checked against the data by a test, and
@@ -30,15 +58,15 @@ All notable changes to this project are documented here. The format is based on
   is under way. `GET /api/stamp` answers a file's stamp, a sprite and a layer read carry
   `stamp`, a write takes an optional `expect`, and undo and redo answer `stamps` for the
   files they put back. Limits: a save landing between the check and the write is not
-  caught, only pixel writes are checked (not layers, frames, palette or tags), and after a
-  late answer, a turn of Claude's or an undo the check is skipped until the next read. The
+  caught, and after a late answer, a turn of Claude's or an undo the check is skipped until the next read.
+  (Layer, frame, tag, palette, colour and transform changes made in the studio are stamped
+  too: see issue 328 below.) The
   stamp is a modification time and a size, so an outside save of the same size within one
   tick of the file system's clock (2 s on FAT, 10 ms on exFAT, a second on some network
   shares) is not noticed. A failed write's answer carries the file's stamp, and the page
   forgets its stamp on any failed or late write; on returning to the window with no stamp
   held it reads the sprite again. A stroke, tile stamp or new tile made while that read is
-  pending is refused with "being read again". Layer, frame, palette and tag actions are not
-  checked.
+  pending is refused with "being read again".
 
 - **Showcase verifier: the studio pieces, the working tree and a pinned screenshot.**
   `scripts/verify_showcase.py` rebuilds the nine studio pieces through
@@ -48,8 +76,8 @@ All notable changes to this project are documented here. The format is based on
   before and after it is committed. The hand-made `studio.png` is pinned by SHA-256 in
   `HAND_MADE` (a retaken screenshot needs the pin updated). Untracked generator scripts and
   images are held to the table as well. Where git cannot say what `HEAD` holds it prints
-  "working tree only" and a note; `check_docs.py` prints a note in the same case. A full run counts 37 files: the 36 regenerated
-  images (the studio and MCP groups included) and the pinned screenshot (37 identical of 37);
+  "working tree only" and a note; `check_docs.py` prints a note in the same case. A full run counts 33 files: the 32 regenerated
+  images (the studio and MCP groups included) and the pinned screenshot (33 identical of 33);
   `--only` leaves the screenshot out.
 
 - **Docs check: links and paths must be tracked.** `scripts/check_docs.py` requires a
@@ -407,6 +435,28 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **A layer name shared by several layers is refused, not guessed (issue 305). Compatibility
+  note.** Until now a `layer` that was a name two or more layers share (a duplicated layer,
+  or one in each of two groups) quietly took the bottom-most match, which was not
+  necessarily the layer meant. It is now refused with the address of each candidate, for
+  example `2 layers are named 'body'. Pass one of these as layer instead: '#1', '#3/1'
+  (inside group 'Group').` A string that is one layer's name and another layer's address is
+  refused as ambiguous, and the message says which address to pass. A name only one layer has
+  behaves exactly as before, as do no layer and a number. Calls that relied on the silent
+  choice need the address, or a rename first. The same rule applies to the name of an
+  effect layer: the effect tools refuse one that several layers share. The exports (`export_spritesheet`'s
+  `layer` and `ignore_layer`, and `export_layer`) select by name only, so a shared name is refused there and an address
+  is not supported; rename one of the layers first.
+
+- **The per-tool showcase moved out of the README into `docs/TECHNIQUES.md`.** The nine
+  worked examples (shading along a ramp, the timing of a throw, per-cel ordering, palette
+  reduction, a lit room, palette cycling, a scaffolded one-shot, smears, scaffolded assets)
+  are worked technique examples rather than hero art, and each now says which tools it
+  demonstrates and which script in `scripts/showcase` builds it. The README's gallery is the
+  studio set and the MCP set, with one paragraph linking to the new page. The generators,
+  their images, their rows in `scripts/verify_showcase.py` and the tests that read them are
+  unchanged.
+
 - **`paint_tile_pixels` refuses tile 0.** The empty tile is never drawn, so paint written
   there would not show; the refusal says to add a tile with `add_tile` and paint that one.
 
@@ -508,6 +558,18 @@ All notable changes to this project are documented here. The format is based on
   non-forward tags and finite repeats therefore produce different frame lists or loop
   flags. Untagged sprites and tags without finite repeats still respect `default_loop`.
 
+### Removed
+
+- **Four showcase GIFs nothing showed.** `docs/assets/showcase/zorder.gif`, `dungeon.gif`,
+  `attack.gif` and `smear.gif` were committed and byte-compared by `verify_showcase.py` but
+  linked from no page and read by no test. They are no longer committed or compared (a full
+  run is 33 files, 32 regenerated and the pinned screenshot); `zorder.py`, `dungeon.py`,
+  `attack.py` and `smear.py` still write them into their workspace. The other generator
+  pieces stay for now: each README section they illustrate documents a tool with no
+  counterpart in the studio or MCP sets, and `orb.png`, `dungeon.png`, `golem.png`,
+  `item_sheet.png`, `assets/skeleton.png` and `lava.gif` are reference data for tests in
+  `tests/test_figure.py`, `tests/test_ramp_lint.py` and `tests/test_gif_loop.py`.
+
 ### Security
 
 - **File names built from a sprite's content could leave the workspace or replace files.**
@@ -537,6 +599,27 @@ All notable changes to this project are documented here. The format is based on
   file inside `.studio`.
 
 ### Fixed
+
+- **`cast_shadow` with a ground layer and a subject that share a name (issue 305).** The two
+  were compared by name, so a ground layer and a subject with one name were refused as the
+  same layer. They are compared as layers now, and only the same layer is refused.
+
+- **Studio: layer, frame, tag, palette, colour and transform changes are stamped (issue 328).**
+  Every manual route but an export and a new sprite now sends the file's stamp, as a stroke
+  does. If the file was changed outside the studio meanwhile, the change is refused, nothing
+  is applied, and the file is read again with the outside-change notice, instead of landing
+  on whatever layer now sits at the address it named. Changes are not sent while a read
+  again is under way.
+
+- **Studio: a failed file open no longer leaves the canvas refusing strokes (issue 328).**
+  When opening another file failed over one whose read-again it had superseded, the first
+  file stayed on the stage still marked as being read again, and every stroke on it was
+  refused until it was opened by hand. It is read again now.
+
+- **The private scratch folder is removed at exit (issue 328).** When `TMP` or `TEMP` holds
+  a brace, the server keeps its scratch files in a private folder it makes; each start that
+  did so used to leave one behind. The folder and what is in it are removed when the process
+  exits.
 
 - **Studio: a write the server never answers held every write behind it (issue 304).** A call
   now gives up after a little more than twice the time Aseprite is allowed for one run, and

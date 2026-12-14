@@ -300,6 +300,49 @@ def test_with_no_folder_to_fall_back_on_the_refusal_names_the_temporary_folder(t
         paths.scratch_folder([str(tmp_path / "absent")])
 
 
+@pytest.mark.pure
+def test_the_private_scratch_folder_is_removed_when_the_process_exits(tmp_path):
+    """Issue 328: each server start that fell back left one empty folder behind. A real
+    process makes the folder and exits; the folder is gone after."""
+    import subprocess
+    import sys
+
+    braced = tmp_path / "a{b}"
+    braced.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    script = ("import tempfile, sys\n"
+              f"tempfile.tempdir = {str(braced)!r}\n"
+              "from aseprite_mcp.core import paths\n"
+              f"made = paths.scratch_folder([{str(plain)!r}])\n"
+              "open(made + '/held.png', 'wb').write(b'x')\n"
+              "print(made)\n")
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr
+    made = pathlib.Path(done.stdout.strip())
+    assert made.parent == plain and made.name.startswith("asemcp_scratch_")
+    assert not made.exists() and list(plain.iterdir()) == []
+
+
+@pytest.mark.pure
+def test_removing_the_scratch_folder_is_a_no_op_when_none_was_made(tmp_path, monkeypatch):
+    from aseprite_mcp.core import paths
+
+    monkeypatch.setattr(paths, "_SCRATCH", {})
+    paths.remove_scratch_folder()                    # nothing made: nothing to do
+    made = tmp_path / "asemcp_scratch_x"
+    made.mkdir()
+    (made / "f").write_bytes(b"x")
+    monkeypatch.setattr(paths, "_SCRATCH", {"folder": str(made)})
+    paths.remove_scratch_folder()
+    assert not made.exists() and paths._SCRATCH == {}
+    paths.remove_scratch_folder()                    # twice is harmless
+    # A folder that cannot be removed (gone already, here) is no error at exit.
+    monkeypatch.setattr(paths, "_SCRATCH", {"folder": str(tmp_path / "gone")})
+    paths.remove_scratch_folder()
+
+
 def test_previews_work_with_a_brace_in_the_temporary_folder(tmp_path, monkeypatch):
     """Issue 321: both routes failed with a refusal that blamed the file's name."""
     import tempfile

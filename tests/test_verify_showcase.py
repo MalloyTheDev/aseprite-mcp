@@ -524,3 +524,17 @@ def test_when_git_cannot_answer_the_run_says_so_and_compares_the_working_tree(
     out = capsys.readouterr().out
     assert "(working tree only: git could not say what HEAD holds)" in out
     assert "note: this tree is inside another repository" in out and "PASS" in out
+
+
+def test_the_old_per_tool_examples_live_in_the_techniques_page_not_the_readme():
+    """The README's gallery is the studio and MCP sets; the worked examples of single tools
+    moved to docs/TECHNIQUES.md, where each says which tools it demonstrates."""
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    page = (REPO / "docs" / "TECHNIQUES.md").read_text(encoding="utf-8")
+    assert "docs/TECHNIQUES.md" in readme
+    for old in ("shading_stages.png", "throw.gif", "zorder_pair.png", "quantize_stages.png",
+                "lava.gif", "attack_sheet.png", "smear_stages.png", "item_sheet.png"):
+        assert old not in readme and f"assets/showcase/{old}" in page, old
+    sections = page.count("\n## ")
+    assert sections == page.count("*Tools demonstrated:") == 9
+    assert page.count("verify_showcase.py") >= sections
