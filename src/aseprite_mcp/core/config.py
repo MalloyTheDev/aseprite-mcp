@@ -31,18 +31,82 @@ from .errors import AsepriteNotFoundError, WorkspaceError
 # workspace default no longer trusts this arithmetic on an installed package.
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
-# Common install locations checked when ASEPRITE_PATH is not set and the binary
-# is not on PATH. Steam, standalone installer, and scoop/winget layouts.
-_CANDIDATES = [
-    r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe",
-    r"C:\Program Files\Steam\steamapps\common\Aseprite\Aseprite.exe",
-    r"C:\Program Files\Aseprite\Aseprite.exe",
-    r"C:\Program Files (x86)\Aseprite\Aseprite.exe",
-    # macOS / Linux fallbacks (harmless on Windows).
-    "/Applications/Aseprite.app/Contents/MacOS/aseprite",
-    "/usr/bin/aseprite",
-    "/usr/local/bin/aseprite",
-]
+# Install locations checked, per platform, when ASEPRITE_PATH is not set and the binary is
+# not on PATH. Only the running platform's list is tried (and named in the error), so a
+# macOS user is never told about a C:\ path. Sources: aseprite.org/docs/cli names the
+# standalone Windows and macOS paths and the Steam paths for Windows, macOS and Ubuntu
+# (~/.steam/debian-installation). The rest follow convention and are not in Aseprite's
+# documentation: Steam in "C:\Program Files", a per-user ~/Applications on macOS,
+# the other two Steam roots on Linux (~/.steam/steam and ~/.local/share/Steam), and
+# /usr/bin or /usr/local/bin for a build from source or a distribution package (macOS
+# keeps /usr/local/bin, where a source build or a symlink lands and which a client
+# started from the GUI does not have on its short launchd PATH). "~" is expanded when the
+# list is read.
+# A plain list in its place (a test, or a local patch) is tried on every platform.
+_CANDIDATES: dict[str, list[str]] | list[str] = {
+    "win32": [
+        r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe",
+        r"C:\Program Files\Steam\steamapps\common\Aseprite\Aseprite.exe",
+        r"C:\Program Files\Aseprite\Aseprite.exe",
+        r"C:\Program Files (x86)\Aseprite\Aseprite.exe",
+    ],
+    "darwin": [
+        "/Applications/Aseprite.app/Contents/MacOS/aseprite",
+        "~/Applications/Aseprite.app/Contents/MacOS/aseprite",
+        "~/Library/Application Support/Steam/steamapps/common/Aseprite/"
+        "Aseprite.app/Contents/MacOS/aseprite",
+        "/usr/local/bin/aseprite",
+    ],
+    "linux": [
+        "~/.steam/debian-installation/steamapps/common/Aseprite/aseprite",
+        "~/.steam/steam/steamapps/common/Aseprite/aseprite",
+        "~/.local/share/Steam/steamapps/common/Aseprite/aseprite",
+        "/usr/bin/aseprite",
+        "/usr/local/bin/aseprite",
+    ],
+}
+
+# What to suggest for ASEPRITE_PATH, per platform.
+_EXAMPLES = {
+    "win32": r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe",
+    "darwin": "/Applications/Aseprite.app/Contents/MacOS/aseprite",
+    "linux": "~/.steam/debian-installation/steamapps/common/Aseprite/aseprite",
+}
+
+# The names PATH is searched for, in order.
+_PATH_NAMES = ("aseprite", "Aseprite")
+
+
+def _platform_key(platform: str | None = None) -> str:
+    """"win32", "darwin" or "linux" (every other POSIX system is treated as Linux)."""
+    platform = sys.platform if platform is None else platform
+    if platform.startswith(("win", "cygwin", "msys")):
+        return "win32"
+    return "darwin" if platform == "darwin" else "linux"
+
+
+def _candidates(platform: str | None = None) -> list[str]:
+    """The install locations tried on `platform`, with "~" expanded."""
+    listed = _CANDIDATES if isinstance(_CANDIDATES, list) else _CANDIDATES[_platform_key(platform)]
+    return [os.path.expanduser(path) for path in listed]
+
+
+def _not_found_message(env: str | None = None, tried: list[str] | None = None,
+                       platform: str | None = None) -> str:
+    """Where the search looked, and what to set, for the running platform. `tried`
+    defaults to this platform's install locations."""
+    tried = _candidates(platform) if tried is None else tried
+    start = "ASEPRITE_PATH is not set" if env is None else "ASEPRITE_PATH is set but empty"
+    names = " and ".join(f"'{name}'" for name in _PATH_NAMES)
+    places = ", ".join(f"'{path}'" for path in tried) if tried else "(none for this platform)"
+    example = os.path.expanduser(_EXAMPLES[_platform_key(platform)])
+    return (
+        f"Could not locate Aseprite. {start}; PATH was searched for {names} and neither was "
+        f"found; these install locations were checked and none exists: {places}. Set the "
+        "ASEPRITE_PATH environment variable to the full path of the Aseprite executable "
+        f"(e.g. {example})."
+    )
+
 
 # Cache of the last successful lookup, keyed by the ASEPRITE_PATH value it was
 # resolved under. Keying on the env var means a caller (or a test) that changes
@@ -78,35 +142,19 @@ def find_aseprite() -> str:
             f"ASEPRITE_PATH is set to '{env}' but no file exists there."
         )
 
-    on_path = shutil.which("aseprite") or shutil.which("Aseprite")
-    if on_path:
-        _cached_exe, _cached_for_env = on_path, env
-        return on_path
+    for name in _PATH_NAMES:
+        on_path = shutil.which(name)
+        if on_path:
+            _cached_exe, _cached_for_env = on_path, env
+            return on_path
 
-    for candidate in _CANDIDATES:
+    tried = _candidates()
+    for candidate in tried:
         if _is_executable_file(candidate):
             _cached_exe, _cached_for_env = candidate, env
             return candidate
 
-    raise AsepriteNotFoundError(_not_found_message())
-
-
-def _not_found_message() -> str:
-    """The 'not found' message: what was searched, and an example for this platform."""
-    if os.name == "nt":
-        example = r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe"
-    elif sys.platform == "darwin":
-        example = "/Applications/Aseprite.app/Contents/MacOS/aseprite"
-    else:
-        example = "/usr/bin/aseprite"
-    searched = "\n".join(f"  {candidate}" for candidate in _CANDIDATES)
-    return (
-        "Could not locate Aseprite. ASEPRITE_PATH is not set, no 'aseprite' or "
-        "'Aseprite' is on PATH, and these install locations were tried:\n"
-        f"{searched}\n"
-        "Set the ASEPRITE_PATH environment variable to the full path of the Aseprite "
-        f"executable (e.g. {example})."
-    )
+    raise AsepriteNotFoundError(_not_found_message(env, tried))
 
 
 def _source_checkout_root(module_file: str | Path | None = None) -> Path | None:

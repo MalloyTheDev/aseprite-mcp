@@ -7,6 +7,9 @@ claims it exists to check go unverified.
 
 from __future__ import annotations
 
+import json
+import pathlib
+
 import pytest
 
 import corpus
@@ -737,7 +740,7 @@ def test_the_frame_findings_gate_uses_the_subject() -> None:
     assert prop["defects"] == []
 
 
-@pytest.mark.parametrize("subject", ["tile", "Character", "", "props"])
+@pytest.mark.parametrize("subject", ["portrait", "Character", "", "props", "tiles", "ICON"])
 def test_an_unknown_subject_is_refused_by_name(subject) -> None:
     metrics = quality.score(_turned(PROPS["vase"]))
     for call in (
@@ -747,7 +750,7 @@ def test_an_unknown_subject_is_refused_by_name(subject) -> None:
     ):
         with pytest.raises(ValidationFailed) as excinfo:
             call()
-        assert '"character"' in str(excinfo.value) and '"prop"' in str(excinfo.value)
+        assert all(f'"{name}"' in str(excinfo.value) for name in quality.SUBJECTS)
 
 
 def test_the_isolated_pixel_reading_says_what_it_counts() -> None:
@@ -780,3 +783,111 @@ def test_the_jagged_reading_does_not_promise_normalize_edge_runs_will_act() -> N
     assert len(hits) == 1, (metrics["jaggy_corners"], hits)
     assert "normalize_edge_runs" in hits[0] and "sawtooth" in hits[0]
     assert "declines consecutive one-pixel runs" in hits[0]
+
+
+# ---- #253: "tile" and "icon" -------------------------------------------------------------
+_LIMB_ASSUMPTION = (' This assumes a figure with limbs; for one object such as a vase or a '
+                    'lantern, pass subject="prop".')
+_PLACEMENT = ("of the canvas (", "off-centre", "canvas border")
+
+
+def _cases():
+    c = corpus.build()
+    out = [(f"{group}/{s.name}", s.metrics, s.width, s.height)
+           for group in ("good", "known_bad", "mutants") for s in getattr(c, group)]
+    out += [(f"constructed/{name}", quality.score(grid, ramp), 32, 32)
+            for name, grid, ramp in _constructed()]
+    return out
+
+
+def test_the_default_subject_reads_every_calibration_fixture_as_it_did_before() -> None:
+    """Pinned against `corpus/default_readings.json`, written by the code before #253:
+    every reading, its tier and its order, for 170 fixtures. The one change is the
+    sentence appended to the limb reading, which says what it assumes."""
+    golden = json.loads((pathlib.Path(__file__).parent / "corpus" / "default_readings.json")
+                        .read_text(encoding="utf-8"))
+    cases = {name: (m, w, h) for name, m, w, h in _cases()}
+    assert sorted(cases) == sorted(g["case"] for g in golden)
+    limb_seen = 0
+    for entry in golden:
+        metrics, width, height = cases[entry["case"]]
+        want = []
+        for tier, text in entry["found"]:
+            if "separate the limbs" in text:
+                text += _LIMB_ASSUMPTION
+                limb_seen += 1
+            want.append((tier, text))
+        assert quality.tiered_readings(metrics, width=width, height=height) == want, entry["case"]
+    assert limb_seen, "no fixture carries the limb reading, so its wording is untested"
+
+
+def test_an_icon_reads_exactly_as_a_prop() -> None:
+    for name, metrics, width, height in _cases():
+        size = {"width": width, "height": height}
+        assert (quality.tiered_readings(metrics, **size, subject="icon")
+                == quality.tiered_readings(metrics, **size, subject="prop")), name
+
+
+def test_a_tile_reads_as_a_prop_without_the_canvas_placement_readings() -> None:
+    withheld = 0
+    for name, metrics, width, height in _cases():
+        size = {"width": width, "height": height}
+        prop = quality.tiered_readings(metrics, **size, subject="prop")
+        tile = quality.tiered_readings(metrics, **size, subject="tile")
+        kept = [(tier, text) for tier, text in prop
+                if not any(mark in text for mark in _PLACEMENT)]
+        assert tile == kept, name
+        withheld += len(prop) - len(kept)
+        assert all(tier == quality.OBSERVATION for tier, text in prop
+                   if (tier, text) not in kept), "a withheld reading was a defect"
+    assert withheld, "no fixture had a placement reading to withhold"
+
+
+def _sparse_tile() -> quality.Grid:
+    """A tile-sized piece of ground with gaps: off-centre, not filling the canvas, touching
+    the border, with a waist. Each of the readings a tile is spared fires on it as a
+    character."""
+    g = [[T] * 48 for _ in range(48)]
+    for y, row in enumerate(_turned(PROPS["peanut"], top=0)):
+        for x, px in enumerate(row):
+            g[y][x] = px
+    return g
+
+
+def test_a_gappy_tile_is_spared_placement_limb_and_keyline_readings() -> None:
+    metrics = quality.score(_sparse_tile())
+    size = {"width": 48, "height": 48}
+    character = quality.readings(metrics, **size)
+    for mark in (*_PLACEMENT, "masses have fused", "darkest colour"):
+        assert [r for r in character if mark in r], (mark, character)
+    tile = quality.readings(metrics, **size, subject="tile")
+    for mark in (*_PLACEMENT, "masses have fused", "darkest colour"):
+        assert not [r for r in tile if mark in r], (mark, tile)
+    assert quality.readings(metrics, **size, tier=quality.DEFECT, subject="tile") == []
+
+
+def test_a_full_bleed_tile_yields_no_placement_limb_or_keyline_reading() -> None:
+    colours = ["#2e4a2e", "#4f7a3c", "#8fb35a", "#1b2b1b"]
+    g = [[colours[(x * 3 + y * 5 + (x * y) % 3) % 4] for x in range(32)] for y in range(32)]
+    metrics = quality.score(g)
+    tile = quality.readings(metrics, width=32, height=32, subject="tile")
+    for mark in (*_PLACEMENT, "masses have fused", "darkest colour", "limbs"):
+        assert not [r for r in tile if mark in r], (mark, tile)
+
+
+def test_the_frame_findings_gate_takes_tile_and_icon() -> None:
+    per_frame = [(1, quality.score(_turned(PROPS["lantern"])))]
+    prop = quality.frame_findings(per_frame, width=32, height=32, subject="prop")
+    assert quality.frame_findings(per_frame, width=32, height=32, subject="icon") == prop
+    assert quality.frame_findings(per_frame, width=32, height=32, subject="tile")["defects"] == []
+
+
+def test_a_huge_subject_is_not_echoed_whole() -> None:
+    with pytest.raises(ValidationFailed) as excinfo:
+        quality.check_subject("s" * 200_000)
+    message = str(excinfo.value)
+    assert len(message) < 600 and "(200,002 characters in all)" in message
+    with pytest.raises(ValidationFailed) as ordinary:
+        quality.check_subject("monster")
+    assert str(ordinary.value).startswith(
+        'subject must be "character", "prop", "tile" or "icon", not \'monster\'. ')

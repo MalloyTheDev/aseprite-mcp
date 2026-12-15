@@ -277,11 +277,12 @@ def export_game_asset_bundle(
         allow_defects: Bundle even when the assessment finds a defect (default False).
             The defects are then the manifest's `warnings`, and `assessment.waived` is
             true.
-        subject: "character" (the default) or "prop", as `assess_sprite` takes it. A
-            prop is not given the limb or keyline readings, so a vase or a lantern whose
-            narrowings are its shape is not refused for a missing keyline between masses
-            it does not have; a pixel off `ramp` still refuses it. Anything else is
-            refused before anything is launched or written.
+        subject: "character" (the default), "prop", "icon" or "tile", as `assess_sprite`
+            takes it. A prop or an icon is not given the limb or keyline readings, so a
+            vase or a lantern whose narrowings are its shape is not refused for a missing
+            keyline between masses it does not have; a tile is spared those and the
+            canvas-placement readings as well. A pixel off `ramp` still refuses any of
+            them. Anything else is refused before anything is launched or written.
 
     Returns a ``workflow_manifest.v1`` manifest (the same object is also written to
     disk as manifest.json inside the bundle).

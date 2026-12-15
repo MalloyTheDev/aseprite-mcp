@@ -149,8 +149,10 @@ uv run --locked python scripts/gen_tool_docs.py --check
 The editor-backed suite was developed and tested on Aseprite 1.3.18.6. Other versions are
 not tested. If detection misses your installation, set `ASEPRITE_PATH` to the full
 executable path in the shell you test from. Detection order is `ASEPRITE_PATH` (a wrong
-value is an error, with no fallback), then `aseprite` on `PATH`, then the usual install
-locations. [`core/config.py`](../src/aseprite_mcp/core/config.py)
+value is an error, with no fallback; an empty one counts as unset), then `aseprite` and
+`Aseprite` on `PATH`, then the install locations for the running platform only. When none is
+found the error lists what was searched and gives an example path for the platform.
+[`core/config.py`](../src/aseprite_mcp/core/config.py)
 
 Example for a Windows Steam install in PowerShell.
 

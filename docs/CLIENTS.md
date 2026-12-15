@@ -28,7 +28,7 @@ Two environment variables matter for every client:
 
 | Variable | Why you want it set |
 | --- | --- |
-| `ASEPRITE_PATH` | Full path to `Aseprite.exe` / `aseprite`. If it is unset the server tries `aseprite` on `PATH`, then the usual Steam, standalone and system locations; naming it explicitly is the only way to be sure which install the server drives. A value that is set but wrong is an error, never a fallback. |
+| `ASEPRITE_PATH` | Full path to `Aseprite.exe` / `aseprite`. If it is unset (or empty) the server tries `aseprite` and `Aseprite` on `PATH`, then the usual Steam, standalone and system install locations for the platform it is running on, and only that platform's; naming it explicitly is the only way to be sure which install the server drives. A value that is set but wrong is an error, never a fallback. |
 | `ASEPRITE_MCP_WORKSPACE` | The folder relative sprite filenames resolve inside. **Always set this explicitly.** |
 
 `ASEPRITE_MCP_WORKSPACE` deserves the emphasis. Relative paths are the normal way to
@@ -311,9 +311,10 @@ is generated from the same registry; a lower number means a tool module failed t
 The count is not repeated here because it changes every time a tool is added.
 
 If `aseprite_found` is false, the `reason` field carries the error from the search. For an
-unset `ASEPRITE_PATH` it only says to set it; it does not list the places that were tried
-(those are `PATH`, then the usual install folders). If `ASEPRITE_PATH` is set but wrong, the
-`reason` names the value that failed.
+unset or empty `ASEPRITE_PATH` it says which of the two it was, that `aseprite` and
+`Aseprite` were not on `PATH`, and lists each install location that was checked for the
+running platform (only that platform's), with an example path to set. If `ASEPRITE_PATH` is
+set but wrong, the `reason` names the value that failed.
 
 ---
 

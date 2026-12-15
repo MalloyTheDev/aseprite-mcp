@@ -60,6 +60,20 @@ class ExportError(AsepriteCLIError):
     """An export/render-specific CLI failure."""
 
 
+# How much of a caller's value a refusal repeats back. Enough to recognise a mistyped
+# word or colour; a 200,000 character argument is not echoed into a 200,000 character
+# error, which the caller then has to read past to find the accepted values.
+SHOWN_VALUE_LIMIT = 80
+
+
+def shown(value) -> str:
+    """`repr(value)` for a refusal, cut to `SHOWN_VALUE_LIMIT` characters with a marker."""
+    text = repr(value)
+    if len(text) <= SHOWN_VALUE_LIMIT:
+        return text
+    return f"{text[:SHOWN_VALUE_LIMIT]}... ({len(text):,} characters in all)"
+
+
 class ValidationFailed(AsepriteMCPError):
     """Validation failed, when failure is represented as an exception.
 

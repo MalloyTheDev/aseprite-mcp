@@ -109,6 +109,47 @@ _PIXEL_WRITE_LUA = """
     """
 
 
+# A character map, decoded here rather than expanded into one table entry per pixel in
+# Python. That expansion cost 62 to 73 bytes of script per map character (4.26 MB and
+# 1.25 s for a 256x256, most of it spent building and parsing the literal); the rows are
+# now sent as strings and read with `string.byte`. Every pixel still goes through
+# `img_set` in the same row-major order as before, so the selection mask, the clipping and
+# the written and clipped counters are exactly what the per-pixel list produced.
+# `ARG.rows` are the map re-encoded by `core.pixelmap.encode`: `ARG.cell` characters per
+# pixel from `ARG.alphabet`, and `ARG.palette` maps a code to its colour (absent: leave the
+# pixel alone). With one character per pixel the code is the byte itself.
+_MAP_WRITE_LUA = """
+    local pal = {}
+    for code, c in pairs(ARG.palette) do pal[code] = to_pixel(spr, c) end
+    local byte = string.byte
+    local cell, ox, oy = ARG.cell, ARG.x, ARG.y
+    if cell == 1 then
+      for r, row in ipairs(ARG.rows) do
+        local y = oy + r - 1
+        for i = 1, #row do
+          local px = pal[byte(row, i)]
+          if px ~= nil then img_set(img, ox + i - 1, y, px) end
+        end
+      end
+    else
+      local alphabet, digit = ARG.alphabet, {}
+      for i = 1, #alphabet do digit[byte(alphabet, i)] = i - 1 end
+      local base = #alphabet
+      for r, row in ipairs(ARG.rows) do
+        local y = oy + r - 1
+        local col = 0
+        for i = 1, #row, cell do
+          local n = 0
+          for j = i, i + cell - 1 do n = n * base + digit[byte(row, j)] end
+          local px = pal[n]
+          if px ~= nil then img_set(img, ox + col, y, px) end
+          col = col + 1
+        end
+      end
+    end
+    """
+
+
 @_geometry_tool
 def draw_pixels(
     filename: str,
@@ -192,6 +233,14 @@ def draw_pixel_map(
 
     Returns the usual write counters plus `map_width`, `map_height`,
     `pixels_transparent` (cells left alone) and `colors_used`.
+
+    **Size.** The map costs one character per pixel in the call itself, so it suits a
+    sprite up to about 128x128 (16,384 characters); one call draws at most 65,536 pixels,
+    and a bigger map is refused with a suggestion to split it into bands. For larger work:
+    author it small and enlarge it with `scale_sprite` (`method="nearest"` keeps the
+    pixels square); build repeating ground from tiles (`create_tileset_project`,
+    `paint_tile_pixels`, `set_tiles`); and for a symmetric subject draw one half and copy
+    it across with `mirror_layer`, or place mirrored pixels with `draw_symmetric_pixels`.
     """
     return _write_map(filename, rows, legend, x=x, y=y, layer=layer, frame=frame)
 
@@ -208,22 +257,26 @@ def _write_map(filename, rows, legend, *, x, y, layer, frame, ramp=None):
     tones banding onto one palette entry merges two planes into one, and nothing in the
     picture or the counts would say so.
     """
-    plan = pixelmap.expand(rows, legend, int(x), int(y))
+    plan = pixelmap.encode(rows, legend)
     args = {
         "src": lua_path(resolve_path(filename)),
         "layer": layer,
         "frame": int(frame),
-        "color": None,
+        "x": int(x),
+        "y": int(y),
+        "rows": plan["rows"],
+        "cell": plan["cell"],
+        "alphabet": pixelmap.CODE_ALPHABET,
         # Colours are parsed here rather than in `core.pixelmap`, which stays free of
-        # anything that knows what a colour is.
-        "pixels": [{"x": p["x"], "y": p["y"], "c": parse_color(p["color"])}
-                   for p in plan["pixels"]],
+        # anything that knows what a colour is; once per colour, in the order the map
+        # first uses each, so a colour that does not parse is refused as before.
+        "palette": {code: parse_color(colour) for code, colour in plan["palette"].items()},
     }
     if ramp is None:
-        result = _draw(args, _PIXEL_WRITE_LUA)
+        result = _draw(args, _MAP_WRITE_LUA)
     else:
         args["ramp"] = [parse_color(entry) for entry in ramp]
-        result = run_ramp_lua(_OPEN + _PIXEL_WRITE_LUA + _CLOSE, args)
+        result = run_ramp_lua(_OPEN + _MAP_WRITE_LUA + _CLOSE, args)
     result["map_width"] = plan["width"]
     result["map_height"] = plan["height"]
     result["pixels_transparent"] = plan["transparent"]

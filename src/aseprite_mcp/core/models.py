@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .errors import ValidationFailed
+from .errors import ValidationFailed, shown
 
 
 # --------------------------------------------------------------------------- #
@@ -131,7 +131,9 @@ class ColorSpec:
                 else:
                     raise ValueError
             except ValueError as exc:
-                raise ValueError(f"Invalid hex colour: {spec!r}") from exc
+                raise ValueError(
+                    f"Invalid hex colour: {shown(spec)}. A hex colour is '#' and 3, 4, 6 or 8 hex "
+                    "digits: '#RGB', '#RGBA', '#RRGGBB' or '#RRGGBBAA'.") from exc
             return cls(r=r, g=g, b=b, a=a)
 
         if "," in s:
@@ -139,15 +141,18 @@ class ColorSpec:
             try:
                 nums = [max(0, min(255, round(float(p)))) for p in parts]
             except ValueError as exc:
-                raise ValueError(f"Invalid numeric colour: {spec!r}") from exc
+                raise ValueError(
+                    f"Invalid numeric colour: {shown(spec)}. Each component is a number from 0 "
+                    "to 255: 'r,g,b' or 'r,g,b,a'.") from exc
             if len(nums) == 3:
                 return cls(r=nums[0], g=nums[1], b=nums[2], a=255)
             if len(nums) == 4:
                 return cls(r=nums[0], g=nums[1], b=nums[2], a=nums[3])
-            raise ValueError(f"Numeric colour needs 3 or 4 components: {spec!r}")
+            raise ValueError(f"Numeric colour needs 3 or 4 components: {shown(spec)}. Use 'r,g,b' "
+                             "or 'r,g,b,a', each from 0 to 255.")
 
         raise ValueError(
-            f"Could not parse colour {spec!r}. Use '#RRGGBB', '#RRGGBBAA', 'r,g,b', "
+            f"Could not parse colour {shown(spec)}. Use '#RRGGBB', '#RRGGBBAA', 'r,g,b', "
             "'r,g,b,a', 'index:N', or a name like 'red'."
         )
 

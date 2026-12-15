@@ -174,8 +174,10 @@ which.
   cannot look at its own sprite, so every fault comes back as a line saying what it is and
   which tool puts it right, and `remove_stray_pixels` is the one that answers for noise.
   The findings also come back split into `defects` (the faults that score as faults) and
-  `observations` (everything else), and `subject="prop"` withholds the "masses have fused"
-  and keyline findings, which assume a character, for a vase or a lantern.
+  `observations` (everything else), and `subject` says what is being judged: `"prop"` withholds the "masses have fused"
+  and keyline findings, which assume a character, for a vase or a lantern, `"icon"` is judged
+  the same way, and `"tile"` also withholds the fill, centring and canvas-border findings and
+  measures the wrap seam.
 - **Edits you can check** - `diff_sprites` compares two frames and says what changed, in
   buckets that mean different things: pixels that entered or left the *silhouette*, pixels
   repainted inside it, and pixels that changed only their alpha. An edit that silently went
@@ -207,7 +209,7 @@ which.
   [showcase generators](scripts/showcase/README.md) are where they were spent.
   Pixel art is authored, not rendered, and the server now takes it that way:
   `draw_pixel_map` accepts the same character grid `get_pixels(format="map")` emits, so
-  per-pixel intent can be written down and read back. A caller handed only a
+  per-pixel intent can be written down and read back (a map suits art up to about 128x128; larger work is authored small and enlarged with `scale_sprite`, `method="nearest"`). A caller handed only a
   thousand-entry coordinate list does not write a thousand considered pixels, it writes a
   formula that emits them, and a formula produces the smooth monotone surfaces that make
   generated pixel art look generated.
@@ -237,6 +239,7 @@ timing, smears, scaffolded assets), with the numbers behind each, see
 
 | | |
 | --- | --- |
+| [Tool notes](docs/TOOL_NOTES.md) | What some arguments and terms do: the senses of "outline" and shading order, `generate_ramp`'s curves, each `validate_sprite_for_game_export` criterion, `surface_emission`'s source rule, where Aseprite is looked for |
 | [Worked technique examples](docs/TECHNIQUES.md) | Individual tools on a picture, with the numbers behind it: a lit scene, an equipment sheet, per-cel ordering, palette reduction |
 | [Requirements](#requirements) · [Install](#install) · [Configuration](#configuration) | Getting it running, and which version you are getting |
 | [Register with an MCP client](#register-with-an-mcp-client) | Claude Code, Claude Desktop, Cursor, Codex, Continue, Zed, Goose ([full guide](docs/CLIENTS.md)) |
@@ -334,9 +337,11 @@ authentication in front of it too.
 
 **How Aseprite is found.** If `ASEPRITE_PATH` is set it is used, and nothing else is tried:
 a value that is a directory or does not exist is an error, not a reason to fall back. If it
-is unset, the server looks for `aseprite` on `PATH`, then in the usual install locations
-(Steam and standalone folders on Windows, `/Applications/Aseprite.app` on macOS,
-`/usr/bin` and `/usr/local/bin` elsewhere). Setting `ASEPRITE_PATH` explicitly is still the
+is unset (or set to an empty string), the server looks for `aseprite` and `Aseprite` on
+`PATH`, then in the install locations for the platform it is running on, and only that
+platform's: Steam and standalone folders on Windows, `/Applications/Aseprite.app` (and the
+per-user `~/Applications` and Steam folders) on macOS, and the Steam folders under the home
+directory plus `/usr/bin` and `/usr/local/bin` on Linux (and `/usr/local/bin` on macOS). Setting `ASEPRITE_PATH` explicitly is still the
 only way to be sure which install the server drives. `health_check` reports which one it
 found.
 
@@ -436,10 +441,10 @@ deterministic scaffolding, no AI generation.
 | `create_icon_set` | Grid sheet of icon cells, each a placeholder inside a named slice (`icon_0`, …). |
 | `create_rpg_item_sheet` | Grid sheet with a named slice per item (sword/shield/potion/…). |
 | `make_8_direction_walk_template` | 8-direction walk template: frames + one tag per direction (N/NE/E/…). |
-| `export_game_asset_bundle` | PNG + animated GIF + sprite sheet (+ JSON) + per-tag GIFs + `manifest.json`. Assesses every frame first and refuses on a measured defect (an absent keyline, or with `ramp`, a pixel off it) unless `allow_defects=True`; every other reading is listed in the manifest's `assessment`. `subject` is `"character"` (default) or `"prop"`, which withholds both the limb-separation ("masses have fused") finding and the character keyline findings. |
+| `export_game_asset_bundle` | PNG + animated GIF + sprite sheet (+ JSON) + per-tag GIFs + `manifest.json`. Assesses every frame first and refuses on a measured defect (an absent keyline, or with `ramp`, a pixel off it) unless `allow_defects=True`; every other reading is listed in the manifest's `assessment`. `subject` is `"character"` (default), `"prop"`, `"icon"` or `"tile"`: a prop or an icon withholds both the limb-separation ("masses have fused") finding and the character keyline findings, and a tile also withholds the fill, off-centre and canvas-border findings. The bundle gate, like `assess_frames`, only withholds readings; it does not turn on the wrap-seam measure, which only `assess_sprite` does. |
 | `export_godot_spriteframes` | Godot 4 `SpriteFrames` resource (.tres) + packed sheet; one animation per tag, timed from frame durations. |
 | `export_slice_metadata` | Engine-agnostic `<sprite>_slices.json`: hitbox/hurtbox/collision/attach/9-slice/pivot from slice names or JSON data. |
-| `validate_sprite_for_game_export` | Check a sprite is game-ready (dimensions/tile multiple, colour mode, frames, required tags, transparency, palette budget, exports exist) → pass/fail report. |
+| `validate_sprite_for_game_export` | Check a sprite is game-ready (dimensions/tile multiple, colour mode, frames, required tags, transparency, palette budget, exports exist) → pass/fail report; [each criterion](docs/TOOL_NOTES.md#validate_sprite_for_game_export-each-criterion). |
 | `validate_asset_spec` / `plan_asset_spec` / `build_asset_from_spec` | Describe an asset once (`aseprite_mcp.asset_spec.v1`), then validate it, dry-run the plan, or build it (structure only, canvas/layers/frames/tags/slices/palette + exports; you draw the art). |
 | `validate_asset_against_spec` | Closes the loop: does the sprite that got built actually match the spec it was built from. Canvas, layer names, frame count, tags, slices, palette capacity. Reports what it checked as well as what failed, so "nothing was wrong" and "nothing was checked" cannot be confused. |
 
@@ -619,7 +624,7 @@ themselves, not their names, and still refuses when the two arguments are the sa
 | `get_sprite_info` | Full structured state: size, mode, frames, layer tree, tags, palette. |
 | `render_preview` | Render a frame to a PNG image you can view, scaled up for small sprites; a large one is fitted to 2048 px on its longer side. A frame the sprite does not have is refused. `views` shows it several ways side by side from the same render: `color`, `value` (greys of each colour's own lightness, for whether the forms read without hue), `silhouette` (black on white, for whether the shape reads and its parts have air between them) and `actual` (1x). |
 | `get_pixels` | Read the pixel colours of a region, composited or from one named layer, as rows or as a compact symbol map (≤ 64×64 per call). |
-| `assess_sprite` | Measure the drawing: colours and ramps, noise, jagged diagonals, how much of the canvas is used, centring, symmetry, palette conformance against a declared ramp, and tile seams. Each measurement worth acting on comes back with a line saying why, in `readings` and again split into `defects` and `observations`. `subject` is `"character"` (default) or `"prop"`, which withholds the "masses have fused" reading and the keyline readings, which assume a character. |
+| `assess_sprite` | Measure the drawing: colours and ramps, noise, jagged diagonals, how much of the canvas is used, centring, symmetry, palette conformance against a declared ramp, and tile seams. Each measurement worth acting on comes back with a line saying why, in `readings` and again split into `defects` and `observations`. `subject` is `"character"` (default), `"prop"`, `"icon"` or `"tile"`. `"prop"` withholds the "masses have fused" reading and the keyline readings, which assume a character; `"icon"` is judged as a prop; `"tile"` is judged as a prop and also withholds the fill, off-centre and canvas-border readings, and in this tool turns on the wrap-seam measure (`check_tiling`). The "masses have fused" reading says it assumes a figure with limbs and names `subject="prop"`. |
 | `diff_sprites` | Compare two frames pixel for pixel: pixels added to or removed from the silhouette, repainted inside it, or changed in alpha alone, plus the colours involved and the box they sit in. Says so loudly when nothing changed, and takes `expect=` to turn the measurement into a pass or a fail. |
 | `list_sprites` | List sprite/image files in the workspace. |
 
@@ -675,7 +680,7 @@ and says so rather than doing it quietly.
 | Tool | Description |
 | --- | --- |
 | `draw_pixels` | Plot individual pixels (per-pixel or shared colour). |
-| `draw_pixel_map` | Draw from a **character grid**, one character per pixel, with a legend of symbol to colour. The write side of `get_pixels(format="map")` and the same shape it returns, so a read, an edit and a write round-trip. A ragged map is refused rather than padded, and a character the legend does not define is refused rather than skipped: a typo in a grid would otherwise paint nothing and report success. |
+| `draw_pixel_map` | Draw from a **character grid**, one character per pixel, with a legend of symbol to colour. The write side of `get_pixels(format="map")` and the same shape it returns, so a read, an edit and a write round-trip. A ragged map is refused rather than padded, and a character the legend does not define is refused rather than skipped: a typo in a grid would otherwise paint nothing and report success. It costs one character per pixel in the call, so it suits art up to about 128x128, and one call draws at most 65,536 pixels. For larger work, author small and enlarge with `scale_sprite(method="nearest")`, build repeating ground from the tile tools, or draw half and copy it across with `mirror_layer` or `draw_symmetric_pixels`. |
 | `draw_line` · `draw_polyline` | Line / connected segments; `pixel_perfect` & `antialias` options. |
 | `draw_curve` | Quadratic Bézier curve. |
 | `draw_rectangle` · `draw_ellipse` | Outline or filled rectangle / ellipse; ellipse has `antialias`. |
@@ -694,15 +699,15 @@ and says so rather than doing it quietly.
 ### Shading & light
 | Tool | Description |
 | --- | --- |
-| `shade_region_by_light` | Shade a flat region as a lit form, from a ramp and a light direction. |
+| `shade_region_by_light` | Shade a flat region as a lit form, from a ramp and a light direction. After a keyline, scope it with `base_color` ([why](docs/TOOL_NOTES.md#outline-three-senses-and-the-ordering-rule)). |
 | `shade_facets` | Shade a form built from flat planes, one tone per plane, from a map whose legend names directions instead of colours. For anything hard: a crate, a helm, cut stone. `shade_region_by_light` reads its normals from the silhouette's distance field, so it rounds a form over and a block comes out a pillow. |
 | `gradient_map` | Put every pixel on a ramp by its brightness, whatever it started as: the tool that brings imported or filtered art onto a palette at all. Optional ordered dithering. |
 | `shift_along_ramp` | Move pixels along a colour ramp, keeping every one of them on the palette. |
 | `specular_highlight` | Place a small glint where the light reflects at the viewer, never on an edge pixel. The ramp's top step, or a brighter colour for metal. |
 | `contact_shadow` | Darken the pixels where one form meets another, along its ramp. |
 | `seam_occlusion` | Darken the seam where two masses of the **same** material overlap, from a character map whose legend names the masses and says which is nearer the viewer. `contact_shadow` finds its occluder by colour, so it cannot see an arm against a torso cut from one stone. Falls off with distance, so the contact does not read as drawn brickwork. |
-| `surface_emission` | Light an interior source onto the surface around it, up that surface's own ramp by distance. `glow` builds its halo on a layer below the art, so a core inside a silhouette gets nothing; this warms the stone instead, and two tones at one distance move together so the form survives. |
-| `outline_smart` | Outline a shape in colours taken from its own ramp, not one flat colour. |
+| `surface_emission` | Light an interior source onto the surface around it, up that surface's own ramp by distance. `glow` builds its halo on a layer below the art, so a core inside a silhouette gets nothing; this warms the stone instead, and two tones at one distance move together so the form survives. With `source_tolerance` at its default, a source equal to a ramp step is refused; a near one tightens `source_tolerance`; an `index:N` colour on either side is not checked, and the result says so ([rule](docs/TOOL_NOTES.md#surface_emission-a-source-that-matches-the-ramp)). |
+| `outline_smart` | Outline a shape in colours taken from its own ramp, not one flat colour. "Outline" has [three senses](docs/TOOL_NOTES.md#outline-three-senses-and-the-ordering-rule); this is the keyline, drawn last. |
 | `dither_band` | Dither the boundary between two adjacent ramp steps, widening the transition. |
 
 ### Selections
@@ -780,7 +785,7 @@ satisfied by a tool that wrote the right number of pixels in the wrong places.
 | `quantize_palette` | Derive a palette from the artwork itself, reduced to at most N colours. |
 | `list_palette_usage` | Which palette indices the art actually draws with, as runs of consecutive entries, so the run worth cycling is visible before you cycle it. Indexed sprites only, because an RGB pixel carries no index. |
 | `cycle_palette` | Animate an indexed sprite by rotating a run of palette indices across new frames, the classic palette-cycling effect for water, fire and glows. Aseprite's Lua API exposes no per-frame palette, so the rotation is applied to the pixels' own indices and the result says so (`method: "pixel_remap"`). |
-| `generate_ramp` | Build a hue-shifted shading ramp from a base colour. Says how many steps came back distinct, since lightness clamps at both ends. |
+| `generate_ramp` | Build a hue-shifted shading ramp from a base colour. Says how many steps came back distinct, since lightness clamps at both ends. `sat_curve` and `easing` are explained [in the tool notes](docs/TOOL_NOTES.md#generate_ramp-sat_curve-and-easing). |
 | `ramp_between` | Build a ramp from its two ends, the cool shadow and the warm highlight, interpolated in Oklab so the middle is a blend rather than a hue rotation. |
 | `ramp_from_art` | Recover the ramp a sprite is already painted with, ordered dark to light, with the share of the art each step covers. |
 
@@ -1034,7 +1039,13 @@ Run `health_check` to confirm the configuration (Aseprite path, workspace, sandb
 
 ## Troubleshooting
 
-- **"Could not locate Aseprite."** Set `ASEPRITE_PATH` to the full executable path.
+- **"Could not locate Aseprite."** Set `ASEPRITE_PATH` to the full executable path. The
+  message lists what was searched: `aseprite` and `Aseprite` on `PATH`, then each install
+  location checked for the platform you are running on (and no other platform's), and an
+  example path for that platform. It says whether `ASEPRITE_PATH` was unset or set but
+  empty. Install Aseprite in one of the listed places, or set the variable to where it is.
+  The locations, and which Aseprite documents, are in
+  [the tool notes](docs/TOOL_NOTES.md#finding-aseprite-the-locations-checked).
 - **Nothing happens / permission denied on save.** Ensure the workspace path is writable.
   Relative filenames go under `ASEPRITE_MCP_WORKSPACE`; `health_check` reports the
   directory files are actually landing in.

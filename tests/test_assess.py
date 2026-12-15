@@ -382,11 +382,33 @@ def test_an_unknown_subject_is_refused_before_aseprite_launches(monkeypatch):
         raise AssertionError("Aseprite was launched for a subject that is refused")
     monkeypatch.setattr(inspect, "run_lua", refuse)
     for call in (
-        lambda: inspect.assess_sprite("as/any.aseprite", subject="tile"),
+        lambda: inspect.assess_sprite("as/any.aseprite", subject="portrait"),
         lambda: inspect.assess_frames("as/any.aseprite", frame_count=1, width=8, height=8,
-                                      subject="icon"),
+                                      subject="tiles"),
     ):
         with pytest.raises(ValidationFailed) as excinfo:
             call()
         message = str(excinfo.value)
-        assert '"character"' in message and '"prop"' in message, message
+        assert all(f'"{name}"' in message for name in quality.SUBJECTS), message
+
+
+def test_a_tile_is_spared_placement_readings_and_has_its_seams_measured(request):
+    """#253: a tile at the top-left of its canvas, touching two borders and off-centre."""
+    name = f"as/{request.node.name}.aseprite"
+    sprite.create_sprite(name, 48, 48)
+    drawing.draw_pixel_map(name, _vase_rows(), {"k": VASE_RAMP[0], "m": VASE_RAMP[1],
+                                                "c": VASE_RAMP[2]}, x=-8, y=0)
+    character = inspect.assess_sprite(name, ramp=VASE_RAMP)
+    prop = inspect.assess_sprite(name, ramp=VASE_RAMP, subject="prop")
+    icon = inspect.assess_sprite(name, ramp=VASE_RAMP, subject="icon")
+    tile = inspect.assess_sprite(name, ramp=VASE_RAMP, subject="tile")
+    assert icon == prop
+    assert "tile_seam" in tile["metrics"] and "tile_seam" not in prop["metrics"], (
+        "a tile turns the wrap check on")
+    placement = ("of the canvas (", "off-centre", "canvas border")
+    assert [r for r in character["readings"] if any(p in r for p in placement)]
+    assert not [r for r in tile["readings"] if any(p in r for p in placement)], tile
+    assert not [r for r in tile["readings"] if "fused" in r or "darkest colour" in r], tile
+    assert tile["defects"] == prop["defects"]
+    explicit = inspect.assess_sprite(name, ramp=VASE_RAMP, subject="tile", check_tiling=True)
+    assert explicit == tile
