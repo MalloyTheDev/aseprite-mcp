@@ -277,8 +277,10 @@ Args:
     check_cvd: Also measure through red-green and blue-yellow colour vision
         deficiency and report colours that collapse into one. Off by default: it
         costs about half again as much.
-    subject: "character" (the default) or "prop". "prop" drops the limb and keyline
-        readings, which would read a vase's waist as separate masses. Anything else
+    subject: "character" (the default), "prop", "icon" or "tile". "prop" drops the
+        limb and keyline readings, which would read a vase's waist as separate masses;
+        "icon" is judged the same way. "tile" also drops the readings about filling,
+        centring and touching the canvas, and turns on `check_tiling`. Anything else
         is refused.
 
 One Aseprite launch; returns measurements only, no pixels, so it is cheap after
@@ -1534,6 +1536,14 @@ Args:
 Returns the usual write counters plus `map_width`, `map_height`,
 `pixels_transparent` (cells left alone) and `colors_used`.
 
+**Size.** The map costs one character per pixel in the call itself, so it suits a
+sprite up to about 128x128 (16,384 characters); one call draws at most 65,536 pixels,
+and a bigger map is refused with a suggestion to split it into bands. For larger work:
+author it small and enlarge it with `scale_sprite` (`method="nearest"` keeps the
+pixels square); build repeating ground from tiles (`create_tileset_project`,
+`paint_tile_pixels`, `set_tiles`); and for a symmetric subject draw one half and copy
+it across with `mirror_layer`, or place mirrored pixels with `draw_symmetric_pixels`.
+
 Coordinates: (0, 0) is the top-left pixel. x grows right, y grows DOWN. A span given as
 position plus size covers x .. x + width - 1, so width is a count of pixels, not an
 offset to the far edge.
@@ -2330,9 +2340,13 @@ Args:
         source. Defaults to `tolerance`, and it wants to be **tight** for the reason
         `contact_shadow` documents at `occluder_tolerance`: the source is a flat colour
         you named, while `tolerance` has to stay loose enough for shaded art that
-        varies, and one number cannot be both. The result warns when `source_color`
-        cannot be told apart from a ramp entry, because then the surface is partly its
-        own source and the light spreads from the wrong pixels.
+        varies, and one number cannot be both. When `source_color` cannot be told apart
+        from a ramp entry, the surface is partly its own source and the light spreads
+        from the wrong pixels, so with this left at its default the call either tightens
+        it to half the distance to the nearest ramp entry (and says so) or, when the
+        source is itself a ramp step, refuses before changing anything. Passing it
+        explicitly proceeds, with a warning. A source or ramp entry given as
+        `index:N` cannot be checked before the file is open; the result says so.
     layer: The layer whose surface is lit, and the one written (default: top layer).
     frame: Target frame, 1-based.
 
@@ -4405,11 +4419,12 @@ Args:
     allow_defects: Bundle even when the assessment finds a defect (default False).
         The defects are then the manifest's `warnings`, and `assessment.waived` is
         true.
-    subject: "character" (the default) or "prop", as `assess_sprite` takes it. A
-        prop is not given the limb or keyline readings, so a vase or a lantern whose
-        narrowings are its shape is not refused for a missing keyline between masses
-        it does not have; a pixel off `ramp` still refuses it. Anything else is
-        refused before anything is launched or written.
+    subject: "character" (the default), "prop", "icon" or "tile", as `assess_sprite`
+        takes it. A prop or an icon is not given the limb or keyline readings, so a
+        vase or a lantern whose narrowings are its shape is not refused for a missing
+        keyline between masses it does not have; a tile is spared those and the
+        canvas-placement readings as well. A pixel off `ramp` still refuses any of
+        them. Anything else is refused before anything is launched or written.
 
 Returns a ``workflow_manifest.v1`` manifest (the same object is also written to
 disk as manifest.json inside the bundle).

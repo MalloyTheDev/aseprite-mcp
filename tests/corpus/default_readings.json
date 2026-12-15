@@ -1,0 +1,3478 @@
+[
+ {
+  "case": "good/good_orb",
+  "found": [],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "good/good_dungeon",
+  "found": [
+   [
+    "observation",
+    "701 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "good/good_item_0",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "good/good_item_1",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "good/good_item_2",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "good/good_item_3",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "good/good_item_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "good/good_attack_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "good/good_attack_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "good/good_attack_2",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "good/good_attack_3",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "good/good_attack_4",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "known_bad/bad_golem",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "The darkest colour #0e0d12 only reaches 1.2:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 4% saturation, with 10 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "87 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "71 jagged corners across a 58x56 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ],
+   [
+    "observation",
+    "36 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 64,
+  "width": 64
+ },
+ {
+  "case": "known_bad/bad_skeleton",
+  "found": [
+   [
+    "observation",
+    "9 of 31 drawn rows are a single unbroken run across most of the width, the widest spanning 21px, and only 5 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "15 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #241f2b is 50% of the drawing, well past the 24% that work in this style spends on separating its masses. An outline that heavy is doing the drawing: the interior has no values left to describe form with. Thin it to one pixel with add_outline, or spend the difference on mid tones."
+   ],
+   [
+    "observation",
+    "28 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "36 jagged corners across a 25x31 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:offset_1",
+  "found": [
+   [
+    "observation",
+    "Nearly symmetric, but 52 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:offset_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:offset_3",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "5 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:collapse_0",
+  "found": [],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:collapse_1",
+  "found": [],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:keyline",
+  "found": [],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:strays_5",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "20 of 28 drawn rows are a single unbroken run across most of the width, the widest spanning 26px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #17145d only reaches 1.7:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "11 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 6 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:strays_10",
+  "found": [
+   [
+    "observation",
+    "20 of 29 drawn rows are a single unbroken run across most of the width, the widest spanning 26px, and only 5 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #17145d only reaches 1.7:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "16 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 16 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:strays_20",
+  "found": [
+   [
+    "observation",
+    "16 of 30 drawn rows are a single unbroken run across most of the width, the widest spanning 27px, and only 10 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #17145d only reaches 1.7:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "26 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 28 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "16 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "20 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:desat_50",
+  "found": [
+   [
+    "defect",
+    "218 of 560 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:desat_100",
+  "found": [
+   [
+    "defect",
+    "218 of 560 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_orb:lightflip",
+  "found": [],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "mutants/good_dungeon:collapse_0",
+  "found": [
+   [
+    "observation",
+    "701 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "46 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:collapse_1",
+  "found": [
+   [
+    "observation",
+    "700 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "46 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:keyline",
+  "found": [
+   [
+    "observation",
+    "701 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "46 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "678 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 288 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "286 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "682 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 576 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:desat_50",
+  "found": [
+   [
+    "observation",
+    "701 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "48 of 8064 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:desat_100",
+  "found": [
+   [
+    "observation",
+    "701 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "48 of 8064 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_dungeon:lightflip",
+  "found": [
+   [
+    "observation",
+    "717 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "47 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 72,
+  "width": 112
+ },
+ {
+  "case": "mutants/good_item_0:offset_1",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:offset_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:offset_3",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:offset_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:weld_2",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:weld_4",
+  "found": [
+   [
+    "observation",
+    "5 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:weld_8",
+  "found": [],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:collapse_0",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #442017 only reaches 1.5:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:collapse_1",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.8:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:keyline",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #442017 is 1% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:strays_5",
+  "found": [
+   [
+    "observation",
+    "4 of 35 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 6 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:strays_10",
+  "found": [
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "12 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:strays_20",
+  "found": [
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "22 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 23px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "6 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 21px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "4 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:desat_50",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "defect",
+    "33 of 368 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:desat_100",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "defect",
+    "33 of 368 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_0:lightflip",
+  "found": [
+   [
+    "observation",
+    "4 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 2 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:offset_1",
+  "found": [
+   [
+    "observation",
+    "16 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:offset_2",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:offset_3",
+  "found": [
+   [
+    "observation",
+    "19 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:offset_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "19 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:collapse_0",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "18 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:collapse_1",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "18 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:keyline",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "18 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:strays_5",
+  "found": [
+   [
+    "observation",
+    "25 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 72 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:strays_10",
+  "found": [
+   [
+    "observation",
+    "30 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:strays_20",
+  "found": [
+   [
+    "observation",
+    "40 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "14 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "19 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "18 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:desat_50",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "37 of 639 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:desat_100",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "37 of 639 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_1:lightflip",
+  "found": [
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "19 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 62 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:offset_1",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:offset_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:offset_3",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "25 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:offset_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "25 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 2.5:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:weld_4",
+  "found": [
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:weld_8",
+  "found": [
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:collapse_0",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #282c4a only reaches 1.9:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:collapse_1",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:keyline",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #282c4a is 7% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "16 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:strays_5",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "22 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 72 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:strays_10",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "25 of 35 drawn rows are a single unbroken run across most of the width, the widest spanning 26px, and only 4 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "27 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 78 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:strays_20",
+  "found": [
+   [
+    "observation",
+    "25 of 35 drawn rows are a single unbroken run across most of the width, the widest spanning 26px, and only 10 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "37 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "25 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "14 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "27 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "10 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:desat_50",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "67 of 699 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:desat_100",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "67 of 699 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_2:lightflip",
+  "found": [
+   [
+    "observation",
+    "27 of 33 drawn rows are a single unbroken run across most of the width, the widest spanning 25px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "17 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 66 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:offset_1",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:offset_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "7 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:offset_3",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "7 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:offset_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "7 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:weld_2",
+  "found": [
+   [
+    "observation",
+    "10 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:weld_4",
+  "found": [
+   [
+    "observation",
+    "10 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:weld_8",
+  "found": [
+   [
+    "observation",
+    "10 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:collapse_0",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #45381c only reaches 1.5:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:collapse_1",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 2.4:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:keyline",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #45381c is 9% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "11 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:strays_5",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "9 of 35 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 4 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "18 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:strays_10",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "7 of 35 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 8 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "23 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:strays_20",
+  "found": [
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "33 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "16 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 15px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "10 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "11 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:clip_4",
+  "found": [
+   [
+    "observation",
+    "The art fills 28% of the canvas (13x34 of 40x40). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "16 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 13px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "12 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:desat_50",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "32 of 339 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:desat_100",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "32 of 339 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_3:lightflip",
+  "found": [
+   [
+    "observation",
+    "9 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 17px, and only 1 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.6:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "observation",
+    "13 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:offset_1",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:offset_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "23 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:offset_3",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "23 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "5 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:weld_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:weld_8",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:collapse_0",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #23190c only reaches 1.2:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:collapse_1",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.3:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:keyline",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #23190c is 1% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:strays_5",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 34 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 3 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:strays_10",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "10 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:strays_20",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "20 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 29px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "21 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "32 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 27px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "31 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:desat_50",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "defect",
+    "23 of 835 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:desat_100",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ],
+   [
+    "defect",
+    "23 of 835 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_item_4:lightflip",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "31 of 32 drawn rows are a single unbroken run across most of the width, the widest spanning 30px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "The darkest colour #191326 only reaches 1.1:1 against a colour it touches, under the 3:1 that WCAG requires for one graphical object to be told from another. A separator that does not clear that is not separating anything, whatever its own value is."
+   ]
+  ],
+  "height": 40,
+  "width": 40
+ },
+ {
+  "case": "mutants/good_attack_0:collapse_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:collapse_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:keyline",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 224 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 448 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:desat_50",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:desat_100",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_0:lightflip",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:collapse_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "23 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:collapse_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "23 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:keyline",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "23 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 224 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 448 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:desat_50",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:desat_100",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "174 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_1:lightflip",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "173 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "24 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:collapse_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "25 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:collapse_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "25 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:keyline",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "25 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 224 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 448 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:desat_50",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "188 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:desat_100",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "49 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "188 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_2:lightflip",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "48 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "26 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:collapse_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:collapse_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:keyline",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 224 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 448 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:desat_50",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:desat_100",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "34 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_3:lightflip",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "35 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:collapse_0",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:collapse_1",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:keyline",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "21 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:clip_2",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 224 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:clip_4",
+  "found": [
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "56 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ],
+   [
+    "observation",
+    "Nearly symmetric, but 448 pixels differ from their horizontal mirror. If that was meant to be symmetric, mirror_layer fixes it."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:desat_50",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:desat_100",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "defect",
+    "76 of 4480 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "mutants/good_attack_4:lightflip",
+  "found": [
+   [
+    "observation",
+    "112 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 180 degrees of hue but falls to 7% saturation, with 2 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "32 pixels have no neighbour of their own colour above, below or to either side, which reads as noise rather than as texture unless it is a dither. A diagonal dither counts here, and remove_stray_pixels leaves it alone: that tool only replaces a pixel with no neighbour of its colour in any of the eight directions."
+   ],
+   [
+    "observation",
+    "22 colours across about 2 ramps, which is more than a pixel-art palette usually carries."
+   ]
+  ],
+  "height": 58,
+  "width": 80
+ },
+ {
+  "case": "constructed/vase",
+  "found": [
+   [
+    "observation",
+    "The art fills 25% of the canvas (16x16 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "6 of 16 drawn rows are a single unbroken run across most of the width, the widest spanning 16px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #303030 is 5% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "22 jagged corners across a 16x16 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/lantern",
+  "found": [
+   [
+    "observation",
+    "The art fills 19% of the canvas (14x14 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "10 of 14 drawn rows are a single unbroken run across most of the width, the widest spanning 14px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #303030 is 6% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/peanut",
+  "found": [
+   [
+    "observation",
+    "The art fills 23% of the canvas (16x15 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "6 of 15 drawn rows are a single unbroken run across most of the width, the widest spanning 16px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #303030 is 4% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "24 jagged corners across a 16x15 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/disc",
+  "found": [
+   [
+    "observation",
+    "The art fills 22% of the canvas (16x14 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/bottle",
+  "found": [
+   [
+    "observation",
+    "The art fills 18% of the canvas (12x15 of 32x32). trim_sprite or resize_canvas would centre it."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/joined_thin_keyline",
+  "found": [
+   [
+    "observation",
+    "13 of 24 drawn rows are a single unbroken run across most of the width, the widest spanning 14px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #0a0a0a is 3% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/joined_banded_keyline",
+  "found": [
+   [
+    "observation",
+    "13 of 24 drawn rows are a single unbroken run across most of the width, the widest spanning 14px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/vase_off_ramp",
+  "found": [
+   [
+    "observation",
+    "The art fills 25% of the canvas (16x16 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "6 of 16 drawn rows are a single unbroken run across most of the width, the widest spanning 16px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "defect",
+    "The darkest colour #303030 is 5% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 0 degrees of hue but falls to 0% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "22 jagged corners across a 16x16 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ],
+   [
+    "defect",
+    "1 of 158 drawn pixels are off the declared ramp. shift_along_ramp and gradient_map put pixels back on it; a brightness or hue filter is what usually takes them off."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/vase_on_border",
+  "found": [
+   [
+    "observation",
+    "The art fills 25% of the canvas (16x16 of 32x32). trim_sprite or resize_canvas would centre it."
+   ],
+   [
+    "observation",
+    "The drawn content is off-centre, which shows up when the sprite is scaled or flipped."
+   ],
+   [
+    "observation",
+    "6 of 16 drawn rows are a single unbroken run across most of the width, the widest spanning 16px, and only 0 have background between two parts of the silhouette. The masses have fused, so the shape reads as one object however well it is shaded: separate the limbs by two or three pixels of background before shading anything."
+   ],
+   [
+    "observation",
+    "6 drawn pixel(s) sit on the canvas border, so the silhouette is cut off there and cannot take an outline. resize_canvas, or move the art inward."
+   ],
+   [
+    "defect",
+    "The darkest colour #303030 is 5% of the drawing, against the 10% to 24% that work in this style spends on separating its masses. A thin or absent keyline is what makes a silhouette dissolve on a light background. add_outline, or outline_smart."
+   ],
+   [
+    "observation",
+    "The declared ramp rotates 0 degrees of hue but falls to 0% saturation, with 3 step(s) below the level where hue is visible at all. Interpolating between endpoints on opposite sides of the colour wheel routes through the neutral axis, and the middle of that path is grey: generate_ramp with shadow_hue, light_hue and sat_curve=\"peak\" holds the chroma instead."
+   ],
+   [
+    "observation",
+    "22 jagged corners across a 16x16 shape: the diagonals are stepping rather than running evenly. normalize_edge_runs only merges a lone one-pixel run between longer ones and declines consecutive one-pixel runs, a sawtooth included, so it may have nothing to change here."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ },
+ {
+  "case": "constructed/empty",
+  "found": [
+   [
+    "observation",
+    "Nothing is drawn on this frame."
+   ]
+  ],
+  "height": 32,
+  "width": 32
+ }
+]

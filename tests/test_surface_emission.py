@@ -318,3 +318,136 @@ def test_an_indexed_palette_that_cannot_hold_the_ramp_is_reported(request):
     assert result["lifted_pixels"] > 0, result
     assert any("indexed" in note for note in result.get("warnings", [])), (
         f"the palette cannot hold the declared ramp and nothing said so: {result}")
+
+
+# ---- #262: a source the ramp cannot be told apart from is settled before anything is written
+MOLTEN = ["#312a33", "#6b3a33", "#a7532e", "#d4521e", "#e48b41", "#eabc6e"]
+
+
+def _launches(monkeypatch):
+    seen = []
+
+    def launch(_body, args):
+        seen.append(args)
+        return {"ok": True}
+    monkeypatch.setattr(shading, "run_ramp_lua", launch)
+    return seen
+
+
+@pytest.mark.pure
+def test_the_call_from_262_is_refused_before_aseprite_is_launched(monkeypatch):
+    seen = _launches(monkeypatch)
+    with pytest.raises(ValidationFailed) as caught:
+        shading.surface_emission("x.aseprite", MOLTEN, "#d4521e", radius=5, depth=3,
+                                 falloff="quadratic", tolerance=30)
+    text = str(caught.value)
+    assert not seen, "nothing may be launched, so nothing can be consumed"
+    assert "ramp[3] #d4521e at 0.0" in text and "ramp[2] #a7532e at 25.2" in text
+    assert "Nothing was changed" in text and "pass source_tolerance explicitly" in text
+
+
+@pytest.mark.pure
+def test_a_default_source_tolerance_near_a_ramp_entry_is_tightened_and_said(monkeypatch):
+    seen = _launches(monkeypatch)
+    # Near ramp[3] but not on it: 6 below in red alone is a weighted distance of about 3.3.
+    result = shading.surface_emission("x.aseprite", MOLTEN, "#ce521e", tolerance=30)
+    (args,) = seen
+    nearest = min(d for _i, _c, d in shading._ramp_entries_within(
+        shading.parse_color("#ce521e"), [shading.parse_color(c) for c in MOLTEN], 30.0))
+    assert nearest / 2 - 1e-5 < args["source_tolerance"] < nearest / 2
+    assert not shading._ramp_entries_within(
+        shading.parse_color("#ce521e"), [shading.parse_color(c) for c in MOLTEN],
+        args["source_tolerance"]), "no ramp entry is within the tolerance chosen"
+    assert args["tolerance"] == 30.0, "the surface tolerance is untouched"
+    (note,) = [n for n in result["warnings"] if "source_tolerance was not given" in n]
+    assert f"set to {nearest / 2:.1f}" in note and "ramp[3]" in note
+    assert not any("treated as the light source" in n for n in result["warnings"])
+
+
+@pytest.mark.pure
+def test_an_explicit_source_tolerance_is_the_callers_choice_and_still_warned(monkeypatch):
+    seen = _launches(monkeypatch)
+    result = shading.surface_emission("x.aseprite", MOLTEN, "#d4521e", tolerance=30,
+                                      source_tolerance=0)
+    assert seen and seen[0]["source_tolerance"] == 0.0
+    assert any("treated as the light source" in n for n in result["warnings"])
+
+
+@pytest.mark.pure
+def test_a_source_the_ramp_comes_nowhere_near_is_unchanged(monkeypatch):
+    seen = _launches(monkeypatch)
+    result = shading.surface_emission("x.aseprite", STONE, SOURCE, tolerance=LOOSE)
+    assert seen[0]["source_tolerance"] == LOOSE and "warnings" not in result
+
+
+def test_the_torso_from_262_is_left_untouched(request):
+    """A torso painted on ramp[3] around a small core of the same colour: the case that
+    turned a whole figure orange. Now refused, and the file is byte for byte as it was."""
+    name = f"emit_262_{request.node.name}.aseprite"
+    sprite.create_sprite(name, W, H, overwrite=True)
+    drawing.draw_ellipse(name, CX, CY, 10, 10, MOLTEN[3], filled=True)
+    drawing.draw_pixel_map(name, ["s"], {"s": MOLTEN[3]}, x=CX, y=CY)
+    before = _grid(name)
+    with pytest.raises(ValidationFailed, match="Nothing was changed"):
+        shading.surface_emission(name, MOLTEN, MOLTEN[3], radius=5, depth=3, tolerance=30)
+    assert _grid(name) == before
+
+
+def test_a_tightened_default_lights_from_the_core_alone(request):
+    """The source a hair off a ramp step, the surface on that step: with the default
+    tightened, only the core is the source and the falloff happens around it."""
+    name = f"emit_262_tight_{request.node.name}.aseprite"
+    sprite.create_sprite(name, W, H, overwrite=True)
+    drawing.draw_ellipse(name, CX, CY, 10, 10, MOLTEN[1], filled=True)
+    drawing.draw_pixel_map(name, ["s"], {"s": "#ce521e"}, x=CX, y=CY)
+    drawing.draw_pixel_map(name, ["t"], {"t": MOLTEN[3]}, x=CX + 8, y=CY)
+    result = shading.surface_emission(name, MOLTEN, "#ce521e", radius=3, depth=2, tolerance=30)
+    assert result["source_pixels"] == 1, result
+    assert any("source_tolerance was not given" in n for n in result["warnings"]), result
+
+
+
+def _weighted(a: str, b: str) -> float:
+    """`ramp_match`'s distance, as the Lua computes it."""
+    pa, pb = shading.parse_color(a), shading.parse_color(b)
+    dr, dg, db = pa["r"] - pb["r"], pa["g"] - pb["g"], pa["b"] - pb["b"]
+    return (0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db) ** 0.5
+
+
+@pytest.mark.pure
+def test_a_pixel_exactly_halfway_to_the_ramp_is_surface_not_source(monkeypatch):
+    """#d1521e sits exactly between the source #ce521e and ramp[3] #d4521e (red differs by
+    6, an even amount), so it is no closer to one than the other and must not be counted
+    as the source: the Lua counts a pixel as source at a distance `<=` the tolerance."""
+    seen = _launches(monkeypatch)
+    shading.surface_emission("x.aseprite", MOLTEN, "#ce521e", tolerance=30)
+    halfway = _weighted("#d1521e", "#ce521e")
+    assert halfway == pytest.approx(_weighted("#d4521e", "#ce521e") / 2)
+    assert not halfway <= seen[0]["source_tolerance"]
+    assert _weighted("#d0521e", "#ce521e") <= seen[0]["source_tolerance"], (
+        "a pixel nearer the source than the ramp is still the source")
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("source, ramp", [
+    ("index:3", MOLTEN),
+    ("#d4521e", [*MOLTEN[:5], "index:4"]),
+])
+def test_a_palette_index_says_the_overlap_was_not_checked(monkeypatch, source, ramp):
+    seen = _launches(monkeypatch)
+    if source.startswith("#"):        # an exact overlap on the colour entries still refuses
+        with pytest.raises(ValidationFailed, match="Nothing was changed"):
+            shading.surface_emission("x.aseprite", ramp, source, tolerance=30)
+        result = shading.surface_emission("x.aseprite", ramp, source, tolerance=30,
+                                          source_tolerance=0)
+    else:
+        result = shading.surface_emission("x.aseprite", ramp, source, tolerance=30)
+    assert seen
+    assert any("palette index" in n and "was not checked" in n for n in result["warnings"])
+
+
+@pytest.mark.pure
+def test_colours_on_both_sides_say_nothing_about_an_index(monkeypatch):
+    _launches(monkeypatch)
+    result = shading.surface_emission("x.aseprite", STONE, SOURCE, tolerance=LOOSE)
+    assert not any("palette index" in n for n in result.get("warnings", []))

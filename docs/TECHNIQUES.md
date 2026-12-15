@@ -35,6 +35,10 @@ dither_band("orb.aseprite", ramp, from_step=1, to_step=2, pattern="bayer4", widt
 outline_smart("orb.aseprite", ramp, darken_steps=2, light_angle=125)
 ```
 
+The order matters: the keyline goes last, and a shading pass run after one must be
+scoped. [Tool notes](TOOL_NOTES.md#outline-three-senses-and-the-ordering-rule) has the
+three senses of "outline" and the measurements.
+
 A brightness filter would have moved every pixel off the palette. These tools move pixels
 *along the ramp*, so the result still uses exactly the five colours it was given: the
 shading is made of the palette rather than applied on top of it.
