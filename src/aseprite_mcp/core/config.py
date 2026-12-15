@@ -88,10 +88,24 @@ def find_aseprite() -> str:
             _cached_exe, _cached_for_env = candidate, env
             return candidate
 
-    raise AsepriteNotFoundError(
-        "Could not locate Aseprite. Set the ASEPRITE_PATH environment variable to "
-        "the full path of Aseprite.exe (e.g. "
-        r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe)."
+    raise AsepriteNotFoundError(_not_found_message())
+
+
+def _not_found_message() -> str:
+    """The 'not found' message: what was searched, and an example for this platform."""
+    if os.name == "nt":
+        example = r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe"
+    elif sys.platform == "darwin":
+        example = "/Applications/Aseprite.app/Contents/MacOS/aseprite"
+    else:
+        example = "/usr/bin/aseprite"
+    searched = "\n".join(f"  {candidate}" for candidate in _CANDIDATES)
+    return (
+        "Could not locate Aseprite. ASEPRITE_PATH is not set, no 'aseprite' or "
+        "'Aseprite' is on PATH, and these install locations were tried:\n"
+        f"{searched}\n"
+        "Set the ASEPRITE_PATH environment variable to the full path of the Aseprite "
+        f"executable (e.g. {example})."
     )
 
 
