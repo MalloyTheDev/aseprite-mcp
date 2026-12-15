@@ -65,7 +65,9 @@ python scripts/check_docs.py
 ```
 
 That is lint, the Python-only tests, the generated tool reference, and a check of the
-Markdown. Docs are tested like code: the tool counts in the README, links and anchors, no
+Markdown. In a git checkout the Markdown check also requires every relative link and every
+backticked repository path to point at a tracked file; with no git, or in an unpacked
+tarball, it checks the disk alone, and says so in a note. Docs are tested like code: the tool counts in the README, links and anchors, no
 em dash characters, and the locked `uv` form of contributor commands are all checked.
 
 The Python-only run skips tests that need Aseprite. Some tests also skip based on

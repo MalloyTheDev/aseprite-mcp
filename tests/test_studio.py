@@ -373,6 +373,23 @@ def test_the_compaction_line_is_set_per_model(model, line):
     assert session._request()["context_management"]["edits"][0]["trigger"]["value"] == line
 
 
+def test_no_legal_line_keeps_one_full_step_under_a_price_step():
+    """Issue 321: the comment above COMPACT_AT says no trigger can stop one step crossing
+    Haiku's price step, because the floor plus one full reply is already over it. If
+    MAX_TOKENS or the floor changes so that one could, this fails: compute that line."""
+    for model, (step, _rates) in agent.LONG_PROMPT_PRICES.items():
+        assert step < agent.COMPACT_FLOOR + agent.MAX_TOKENS, model
+        assert agent.compact_at(model) <= step - 20_000, "the margin is kept"
+
+
+def test_a_model_without_prices_gets_a_line_as_cautious_as_any_known_price_step():
+    """It may have a long-prompt price the studio does not know of, so its line keeps the
+    same margin under every price step the studio does know."""
+    unknown = agent.compact_at("claude-unknown-9")
+    for model, (step, _rates) in agent.LONG_PROMPT_PRICES.items():
+        assert unknown <= step - 20_000, model
+
+
 def test_the_system_prompt_is_cached_on_its_own_as_well_as_the_conversation():
     """A compaction rewrites everything after the system prompt; with a breakpoint of
     its own the tools and system prompt are still read from the cache after one."""
@@ -1936,10 +1953,16 @@ def test_the_page_can_redo_and_is_told_when_there_is_something_to_redo(studio):
 
     status, body, _ = _http(server, "/api/redo", body={})
 
-    assert status == 200 and json.loads(body) == {"restored": [str(target)], "removed": []}
+    # Each file put back comes with its new stamp (issue 303), or the page's next stroke on
+    # it would be refused as changed outside the studio.
+    info = target.stat()
+    assert status == 200 and json.loads(body) == {
+        "restored": [str(target)], "removed": [],
+        "stamps": {"redo_route.aseprite": f"{info.st_mtime_ns}-{info.st_size}"}}
     assert target.read_bytes() == b"two"
     assert json.loads(_http(server, "/api/state")[1])["can_redo"] is False
-    assert json.loads(_http(server, "/api/redo", body={})[1]) == {"restored": [], "removed": []}
+    assert json.loads(_http(server, "/api/redo", body={})[1]) == {"restored": [], "removed": [],
+                                                                   "stamps": {}}
     target.unlink()
 
 
@@ -3722,8 +3745,8 @@ _CELL = {"column": 0, "row": 0, "index": 1}
     ({"cells": [{**_CELL, "index": 1 << 29}]}, "index has to be a whole number"),
     ({"cells": [{**_CELL, "flip_x": "true"}]}, "flip_x has to be true or false"),
     ({"cells": [{**_CELL, "flip_d": 1}]}, "flip_d has to be true or false"),
-    ({"layer": ""}, "layer is missing"),
-    ({"layer": 5}, "layer is missing"),
+    ({"layer": None}, "layer is missing"),            # an empty name is a layer's name (#305)
+    ({"layer": 5}, "layer has to be a layer's name or address"),
     ({"file": None}, "file is missing"),
     ({"frame": "1"}, "frame"),
 ])
@@ -3791,7 +3814,7 @@ def test_a_tile_made_from_a_selection_is_one_undo_step(tmp_path):
     ]
     assert len(session.checkpoints._turns) == 1, "both calls are one step for Undo"
     assert session.events[-1] == {"type": "manual", "text": (
-        "I made a new tile on the tilemap layer ground of t.aseprite from a selection.")}
+        "I made a new tile on the tilemap layer named 'ground' of t.aseprite from a selection.")}
 
 
 @pytest.mark.parametrize("fail, turns", [(("add_tile",), 0), (("paint_tile_pixels",), 1)])
@@ -3810,7 +3833,7 @@ def test_a_tile_that_fails_part_way_leaves_undo_holding_what_was_written(tmp_pat
     # The model is told of a change whenever Undo holds one, and only then.
     told = [event["text"] for event in session.events if event.get("type") == "manual"]
     if turns:
-        assert told == ["I made a new tile on the tilemap layer ground of t.aseprite from a "
+        assert told == ["I made a new tile on the tilemap layer named 'ground' of t.aseprite from a "
                         "selection. It stopped part way, so only some of it was done."]
         assert session._since == told
     else:
@@ -7051,7 +7074,7 @@ const edits4 = edits().length;
 doc.layer = "Other";
 press("Enter"); await T.settle();
 out.layerChange = { carry, writes: edits().length - edits4 };
-doc.layer = "Layer 1";
+doc.layer = "#1";
 // Undo cancels.
 press("ArrowLeft"); await T.settle();
 began.push(Boolean(carry));
@@ -7140,12 +7163,12 @@ press("Escape"); await T.settle();
 // 8. A tilemap layer: no handles, and the arrows say why instead of lifting anything.
 doc.layers = [{ name: "Tiles", isTilemap: true, isVisible: true, opacity: 255, stackIndex: 1,
   tileWidth: 8, tileHeight: 8, tileCount: 2 }];
-doc.layer = "Tiles";
+doc.layer = "#1";
 out.tileHandles = handlesShown();
 const reads8 = reads();
 press("ArrowRight"); await T.settle();
 out.tileArrow = { carry, reads: reads() - reads8 };
-doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }]; doc.layer = "Layer 1";
+doc.layers = [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }]; doc.layer = "#1";
 
 // 10. Never degrading: scaled down to 2 x 2 and back up to 8 x 8 writes what scaling
 // straight to 8 x 8 wrote in part 1, because every preview starts from the lifted pixels.

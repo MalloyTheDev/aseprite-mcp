@@ -1,0 +1,1 @@
+Draw a 32x32 health potion icon as heroes/potion.aseprite: a round glass flask with a short neck, red liquid filling two thirds with a darker band at the bottom and a bright surface line, a cork stopper, a glass highlight on the upper left and a small rim light on the lower right. Lit from the top left, transparent background, a clean dark outline, one colour ramp per material.

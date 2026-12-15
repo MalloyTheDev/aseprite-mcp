@@ -14,6 +14,7 @@ from .. import __version__
 from ..app import mcp
 from ..core import config
 from ..core.errors import WorkspaceError
+from ..core.paths import scratch_folder
 from ..core.runner import run_cli, run_lua
 from .common import lua_path
 
@@ -63,7 +64,7 @@ async def health_check() -> dict:
         result["reason"] = str(exc)
         return result
 
-    tmp = tempfile.mkdtemp(prefix="asemcp_health_")
+    tmp = tempfile.mkdtemp(prefix="asemcp_health_", dir=scratch_folder())
     try:
         spr = os.path.join(tmp, "health.aseprite")
         png = os.path.join(tmp, "health.png")

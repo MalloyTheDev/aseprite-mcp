@@ -310,3 +310,38 @@ def test_a_missing_argument_with_no_args_at_all_says_where_arguments_go():
     with pytest.raises(ValidationFailed, match=r"missing required arg 'name'\. Put the tool's "
                                                r"arguments under args"):
         oplib.validate_operations([{"op": "add_layer"}])
+
+
+# ---- a layer address after the layer stack changed in the batch (#305) -------------------
+
+
+def test_the_stack_changing_ops_are_the_ones_the_batch_lua_restacks_in():
+    """Read from the batch's own Lua, so an op added later that adds, removes, moves or
+    regroups a layer cannot be left out of the list the address check uses."""
+    import re
+
+    branches = re.split(r'(?:if|elseif) name == "(\w+)" then', oplib.BATCH_LUA_BODY)
+    bodies = dict(zip(branches[1::2], branches[2::2], strict=True))
+    assert set(bodies) == set(oplib.OP_SPECS)
+    restacks = re.compile(r"newLayer|newGroup|deleteLayer|stackIndex\s*=|\.parent\s*=|flatten|"
+                          r"BackgroundLayer|newTilemap")
+    assert {op for op, body in bodies.items() if restacks.search(body)} == oplib.STACK_CHANGING_OPS
+
+
+@pytest.mark.parametrize("value, refused", [
+    ("#2", True), ("#3/1", True), ("#12/10", True),
+    ("body", False), ("#02", False), ("#0", False), ("#", False), ("2", False), ("#2 ", False),
+])
+def test_an_address_after_a_stack_change_is_refused_and_a_name_is_not(value, refused):
+    ops = [{"op": "set_pixel", "args": {"x": 0, "y": 0, "color": "red", "layer": "#2"}},
+           {"op": "remove_layer", "args": {"layer": "#1"}},
+           {"op": "add_layer", "args": {"name": "n"}},
+           {"op": "set_pixel", "args": {"x": 0, "y": 0, "color": "red", "layer": value}}]
+    if refused:
+        with pytest.raises(ValidationFailed, match=r"op 3 \(set_pixel\): layer .* op 1 "
+                           r"\(remove_layer\) changed the layer stack"):
+            oplib.validate_operations(ops)
+    else:
+        assert len(oplib.validate_operations(ops)) == 4
+    # Without the stack change, the same address is fine.
+    assert len(oplib.validate_operations([ops[0], ops[3]])) == 2

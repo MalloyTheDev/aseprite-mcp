@@ -46,14 +46,75 @@ async function call(path, body) {
   // whether the frame is read at once depends on what else is waiting and on the frame shown.
   if (got === null) return { ok: false, late: true, error: "The studio did not answer in time, so it may or may not have been kept." };
   const { reply, data } = got;
-  // `outside`: an undo or redo the person has to confirm first (see stepBack).
-  if (!reply.ok) return { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
+  // `outside`: an undo or redo the person has to confirm first (see stepBack). `stale`: a
+  // write refused because the file changed outside the studio (see `stamps`).
+  if (!reply.ok) {
+    const refused = { ok: false, error: data.error || "The studio refused that.", outside: data.outside === true };
+    if (data.stale === true) refused.stale = true;
+    return refused;
+  }
   return Object.assign({ ok: true }, data);
 }
 function toast(text, bad) {
   const node = el("div", bad ? "toast bad" : "toast", text);
   $("toasts").append(node);
   setTimeout(() => node.remove(), bad ? 6000 : 2600);
+}
+// ---- the file's stamp (issue 303) --------------------------------------------------------
+// What the server last said each file was ("<mtime ns>-<size>"), from the sprite's
+// description, each layer read and each write's answer. A pixel write sends the stamp held
+// when it is sent, inside the write line, so a chain of the page's own writes passes: each
+// answer brings the stamp the next one sends. A write the server refuses because the file
+// was changed outside the studio (Aseprite, an MCP client) wrote nothing, and the file is
+// read again. A file with no stamp held sends none and is not compared, which is where any
+// doubt goes: a turn of Claude's may change any file, an undo replaces files, and a write
+// answered too late (issue 304) may or may not have landed, and one that failed may have
+// stopped part way (a new tile added, its pixels refused), so each of those forgets stamps
+// rather than keep one that would refuse the next stroke wrongly.
+const stamps = new Map();
+// Files found changed outside the studio whose sprite is being read again. Until that read
+// answers, a write to one is refused here rather than sent: it was drawn on pixels the
+// file no longer has, and with the stamp forgotten nothing would stop it on the server.
+const rereading = new Set();
+const REREADING = "The file changed outside the studio and is being read again. Draw it again once it shows.";
+// Nothing is kept while a turn of Claude's runs: a stamp read part way through may be older
+// than the turn's last write. The full read when the turn ends takes the stamp afresh.
+function noteStamp(file, answer) {
+  if (!file || !answer || app.busy) return;
+  if (answer.late || answer.ok === false) stamps.delete(file);
+  else if (typeof answer.stamp === "string") stamps.set(file, answer.stamp);
+}
+function withStamp(body) {
+  const stamp = stamps.get(body.file);
+  return stamp ? Object.assign({}, body, { expect: stamp }) : body;
+}
+const CHANGED_OUTSIDE = "This file was changed outside the studio, so it has been read again.";
+// The file on the stage changed underneath the page: what is held of its layer is dropped
+// and the sprite read again (which cancels a transform under way). `said` is false when the
+// refused write's own message has said so already.
+function changedOutside(file, said) {
+  stamps.delete(file);
+  if (file !== doc.file || rereading.has(file)) return;
+  rereading.add(file);
+  forgetLayer();
+  if (said !== false) toast(CHANGED_OUTSIDE);
+  reopen(file);
+}
+// On coming back to the window, when nothing is under way (no stroke, nothing in the write
+// line, no turn of Claude's): one cheap question to the server, and the sprite is read again
+// if someone else changed it meanwhile. Anything that starts while the question is out
+// makes the answer moot, and it is dropped.
+async function checkOutside() {
+  const file = doc.file, known = stamps.get(file);
+  const idle = () => file === doc.file && !app.busy && !drag.on && !lineJobs.length && stamps.get(file) === known;
+  if (!file || !idle()) return;
+  // With no stamp held there is nothing to compare with, and adopting the file's stamp now
+  // would bless pixels the page read before it: the sprite is read again instead, quietly,
+  // which takes its stamp with its pixels.
+  if (!known) { changedOutside(file, false); return; }
+  const got = await call("/api/stamp?" + new URLSearchParams({ file }));
+  if (!got.ok || !idle() || got.stamp === known) return;
+  changedOutside(file);
 }
 
 // ---- pixel icons ----------------------------------------------------------------------
@@ -102,7 +163,14 @@ const KEY_ZOOMS = { 1: 1, 2: 2, 3: 4, 4: 8, 5: 16, 6: 32 };      // the number k
 const ERASE = "#00000000";
 const app = { busy: false, state: null, steps: new Map(), files: [], thumbs: 0, unsaved: false };
 const doc = {                      // the sprite on the stage
-  file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, palette: [],
+  // `layer` is the address of the layer drawn on (`#2`, `#3/1`: see `leaves`), which is
+  // what every read and write names; `layerName` is only what is shown (issue 305).
+  // `known` is the layer stack the page expects the file to hold (`shapeOf`): as it was
+  // last read, with the page's own layer changes since applied to it (`expectChange`), so
+  // `layer` and `known` always count addresses the same way. `layerLost` is set when the
+  // page deleted the layer drawn on, so the layer taken instead is said.
+  file: null, w: 0, h: 0, frame: 1, frames: [], layers: [], layer: null, layerName: null, palette: [],
+  known: null, layerLost: false,
   buf: null, onion: [], version: 0, cache: new Map(), playing: null, reel: Promise.resolve(),
   loading: 0, opening: 0, used: [], usedFor: "", retired: [],
   shown: null,                     // which file, frame and size `buf` is a picture of
@@ -463,23 +531,33 @@ function showInspector(info) {
   keepFocus(box, () => {
     box.replaceChildren();
     for (const layer of [...drawable].reverse()) {
-      const row = el("div", "layer" + (layer.name === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
-      const eye = control("eye", layer.isVisible ? "o" : "-", "eye\n" + layer.name, (layer.isVisible ? "Hide " : "Show ") + layer.name);
+      // Rows are told apart by address, so two layers with one name are two rows, and only
+      // the one being drawn on is marked.
+      const row = el("div", "layer" + (layer.address === doc.layer ? " on" : "") + (layer.isVisible ? "" : " off"));
+      const which = { layer: layer.address, layer_name: layer.name };
+      const eye = control("eye", layer.isVisible ? "o" : "-", "eye\n" + layer.address, (layer.isVisible ? "Hide " : "Show ") + layer.name);
       eye.title = layer.isVisible ? "Hide this layer" : "Show this layer";
-      eye.onclick = (event) => { event.stopPropagation(); layerAction({ action: "visible", layer: layer.name, value: !layer.isVisible }); };
-      const up = control("nudge", "^", "up\n" + layer.name, "Move " + layer.name + " up");
-      const down = control("nudge", "v", "down\n" + layer.name, "Move " + layer.name + " down");
+      eye.onclick = (event) => { event.stopPropagation(); layerAction(Object.assign({ action: "visible", value: !layer.isVisible }, which)); };
+      const up = control("nudge", "^", "up\n" + layer.address, "Move " + layer.name + " up");
+      const down = control("nudge", "v", "down\n" + layer.address, "Move " + layer.name + " down");
       up.title = "Move up"; down.title = "Move down";
       // A position is counted among the top-level entries, groups included, which is how
       // the server counts it. A layer inside a group is reordered in Aseprite.
-      up.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.min(doc.layers.length, layer.stackIndex + 1) }); };
-      down.onclick = (event) => { event.stopPropagation(); layerAction({ action: "move", layer: layer.name, value: Math.max(1, layer.stackIndex - 1) }); };
-      const name = control("name", layer.name, "name\n" + layer.name, "Draw on " + layer.name);
+      // Every top-level layer between the two places moves by one, so the address of the
+      // layer being drawn on follows the move (`restack`).
+      const move = (to) => {
+        const from = layer.stackIndex;
+        layerAction(Object.assign({ action: "move", value: to }, which), undefined, undefined,
+                    () => { doc.layer = restack(doc.layer, "", from, to); });
+      };
+      up.onclick = (event) => { event.stopPropagation(); move(Math.min(doc.layers.length, layer.stackIndex + 1)); };
+      down.onclick = (event) => { event.stopPropagation(); move(Math.max(1, layer.stackIndex - 1)); };
+      const name = control("name", layer.name, "name\n" + layer.address, "Draw on " + layer.name);
       name.title = "Draw on this layer";
-      name.setAttribute("aria-pressed", String(layer.name === doc.layer));
+      name.setAttribute("aria-pressed", String(layer.address === doc.layer));
       row.append(eye, name, el("small", "", Math.round(layer.opacity / 2.55) + "%"));
       if (!layer.nested) row.append(up, down);
-      row.onclick = () => { doc.layer = layer.name; carrying(); showInspector(info); askLayer(); draw(); toast("Drawing on " + layer.name); };
+      row.onclick = () => { doc.layer = layer.address; doc.layerName = layer.name; carrying(); showInspector(info); askLayer(); draw(); toast("Drawing on " + layer.name); };
       box.append(row);
     }
   });
@@ -505,14 +583,86 @@ function keepFocus(box, build) {
   const again = [...box.querySelectorAll("[data-key]")].find((node) => node.dataset.key === had);
   if (again) again.focus();
 }
-function leaves(layers, nested) {       // every layer that can be drawn on, groups opened up
+// Every layer that can be drawn on, groups opened up, each with its address: the stack
+// path from the sprite down through its groups, each step a stackIndex counted from 1 at
+// the bottom, as the server's `find_layer` reads it (`#2`, `#3/1`). A name need not be
+// unique (a duplicated layer, or one in each of two groups); an address is (issue 305).
+function leaves(layers, parent) {
   const found = [];
   for (const layer of layers || []) {
-    if (layer.isGroup) found.push(...leaves(layer.layers, true));
-    else found.push(Object.assign({}, layer, { nested: Boolean(nested) }));
+    const address = (parent ? parent + "/" : "#") + layer.stackIndex;
+    if (layer.isGroup) found.push(...leaves(layer.layers, address));
+    else found.push(Object.assign({}, layer, { nested: Boolean(parent), address }));
   }
   return found;
 }
+// The stack, groups included, as names only: a list from the bottom of { name, layers }
+// (`layers` for a group). A name of null is one the page cannot know yet, the copy a
+// Duplicate made, and matches any name.
+function shapeOf(layers) {
+  return (layers || []).map((layer) => (layer.isGroup ? { name: layer.name, layers: shapeOf(layer.layers) } : { name: layer.name }));
+}
+function sameName(a, b) { return a === null || b === null || a === b; }
+function sameShape(a, b) {
+  return a.length === b.length && a.every((x, i) => sameName(x.name, b[i].name)
+    && Boolean(x.layers) === Boolean(b[i].layers) && (!x.layers || sameShape(x.layers, b[i].layers)));
+}
+// The list an address's last step counts in, and the entry it leads to (undefined: none).
+function placeOf(shape, address) {
+  let list = shape, entry;
+  const steps = address.slice(1).split("/").map(Number);
+  for (const [i, n] of steps.entries()) {
+    entry = list && list[n - 1];
+    if (i < steps.length - 1) list = entry && entry.layers;
+  }
+  return { list, entry, at: steps[steps.length - 1] - 1 };
+}
+// Every layer that can be drawn on with its address and its chain of names: its groups'
+// names, then its own.
+function chainsOf(shape, parent = "", above = []) {
+  const out = [];
+  shape.forEach((entry, i) => {
+    const address = (parent ? parent + "/" : "#") + (i + 1), chain = [...above, entry.name];
+    if (entry.layers) out.push(...chainsOf(entry.layers, address, chain));
+    else out.push({ address, chain });
+  });
+  return out;
+}
+function sameChain(a, b) { return a.length === b.length && a.every((name, i) => sameName(name, b[i])); }
+// The stack the page expects after one of its own layer changes, made on a copy.
+function expectChange(shape, change) {
+  const next = JSON.parse(JSON.stringify(shape)), a = change.action;
+  if (a === "add") { next.push({ name: change.name }); return next; }
+  if (!["remove", "duplicate", "rename", "move"].includes(a)) return next;
+  const { list, entry, at } = placeOf(next, change.layer);
+  if (!list || !entry) return next;
+  if (a === "remove") list.splice(at, 1);
+  if (a === "duplicate") list.splice(at + 1, 0, Object.assign(JSON.parse(JSON.stringify(entry)), { name: null }));
+  if (a === "rename") entry.name = change.name;
+  if (a === "move") { list.splice(at, 1); list.splice(change.value - 1, 0, entry); }
+  return next;
+}
+// The address of the layer being drawn on after one layer in the group at `parent` (""
+// for the sprite) left index `from` and arrived at `to`: `from` null for a layer added,
+// `to` null for one removed, and null back when the layer drawn on is the one removed.
+// The layers in between move up or down by one, and so does a layer inside one of them.
+function restack(address, parent, from, to) {
+  const prefix = parent ? parent + "/" : "#";
+  if (!address || !address.startsWith(prefix)) return address;
+  const rest = address.slice(prefix.length), cut = rest.indexOf("/");
+  let n = Number(cut < 0 ? rest : rest.slice(0, cut));
+  const tail = cut < 0 ? "" : rest.slice(cut);
+  if (from !== null && n === from) {
+    if (to === null) return null;
+    n = to;
+  } else {
+    if (from !== null && n > from) n -= 1;
+    if (to !== null && n >= to) n += 1;
+  }
+  return prefix + n + tail;
+}
+function parentOf(address) { const cut = address.lastIndexOf("/"); return cut < 0 ? "" : address.slice(0, cut); }
+function indexOf(address) { return Number(address.slice(Math.max(address.lastIndexOf("/"), 0) + 1)); }
 // `how.pixels` is the set of frames whose pixels changed and nothing else: no layer,
 // frame, size or palette. Then the sprite's description (two Aseprite launches) is not
 // asked for again, and only those frames are rendered again. `how.frame` is the frame to
@@ -527,7 +677,16 @@ async function openFile(file, keep, how) {
   if (doc.file !== file) { sel.rect = null; sel.moving = null; }
   const info = await call("/api/sprite?" + new URLSearchParams({ file }));
   if (ticket !== doc.opening) return;
-  if (!info.ok) { toast(info.error, true); return; }
+  rereading.delete(file);         // read again (or failing to be): see `rereading`
+  if (!info.ok) {
+    toast(info.error, true);
+    // Another file failed to open over one whose read-again this open superseded: that
+    // one is still on the stage and still marked, and every stroke on it would be refused
+    // until it was opened again by hand (issue 328). It is read again now.
+    if (doc.file && doc.file !== file && rereading.has(doc.file)) reopen(doc.file);
+    return;
+  }
+  noteStamp(file, info);
   const same = doc.file === file;
   // The same sprite at a new size (cropped, scaled, rotated, by hand or by Claude): a box
   // selected on the old canvas would mask the wrong pixels, and the view was fitted to
@@ -542,8 +701,39 @@ async function openFile(file, keep, how) {
   doc.mode = info.colorMode || "";
   doc.tags = info.tags || [];
   if (!same) { doc.entry = -1; doc.tag = null; }
-  const drawable = leaves(doc.layers);
-  if (!same || !drawable.some((layer) => layer.name === doc.layer)) doc.layer = drawable.length ? drawable[drawable.length - 1].name : null;
+  // Which layer is the one drawn on now, against the stack the page expected (`known`):
+  // anything (an undo, a turn of Claude's, a change outside) may have moved it. Never a
+  // guess:
+  //  * its chain of names, its groups' included, is had by no other layer, as expected and
+  //    as read: it is that layer, wherever it is now (layers reordered by Claude);
+  //  * a chain another layer has too, or one not yet known (a copy just made), is that
+  //    layer only while the whole stack is as expected: two "body" swapped, or one removed,
+  //    or any other change, and the page cannot tell which is which;
+  //  * otherwise (gone, or not to be told apart) the top layer is taken, and said so.
+  const drawable = leaves(doc.layers), now = shapeOf(doc.layers), known = same ? doc.known : null;
+  let still = null;
+  if (same && known && doc.layer) {
+    const expected = chainsOf(known), read = chainsOf(now);
+    const mine = expected.find((c) => c.address === doc.layer);
+    const twins = (list) => list.filter((c) => mine && sameChain(c.chain, mine.chain));
+    const before = twins(expected), after = twins(read);
+    const unique = mine && !mine.chain.includes(null) && before.length === 1 && after.length === 1;
+    const address = unique ? after[0].address : mine && sameShape(known, now) ? doc.layer : null;
+    still = address && drawable.find((layer) => layer.address === address);
+  } else if (same) {
+    still = drawable.find((layer) => layer.address === doc.layer);
+    if (still && doc.layerName !== null && still.name !== doc.layerName) still = null;
+  }
+  if (still) {
+    doc.layer = still.address;
+    doc.layerName = still.name;
+  } else {
+    const had = same && (doc.layer !== null || doc.layerLost), top = drawable.length ? drawable[drawable.length - 1] : null;
+    doc.layer = top ? top.address : null;
+    doc.layerName = top ? top.name : null;
+    if (had && top) toast("The layer being drawn on is not where it was, so drawing is on " + top.name + " now.");
+  }
+  doc.known = now; doc.layerLost = false;
   if (!same) doc.frame = 1;
   doc.version += 1;
   dropCache();
@@ -563,6 +753,14 @@ async function openFile(file, keep, how) {
 async function redrawPixels(frames) {
   doc.version += 1;
   dropCache();
+  // Claude changed the file, so the stamp is taken afresh, in the write line, so a stroke
+  // queued after this sends the new one (once the turn is over: see `noteStamp`).
+  const file = doc.file;
+  queued(async () => {
+    if (app.busy) return;
+    const got = await call("/api/stamp?" + new URLSearchParams({ file }));
+    if (got.ok && !app.busy) stamps.set(file, got.stamp); else stamps.delete(file);
+  }, keeps());
   const loading = [];
   for (const cell of $("frames").children) {
     const number = Number(cell.dataset.frame);
@@ -2268,6 +2466,10 @@ function askLayer() {
     const got = await call("/api/pixels?" + query);
     if (token !== lay.token) return;
     lay.asking = "";
+    // A read that finds a stamp other than the one the line left: someone else wrote.
+    const known = stamps.get(t.file);
+    if (got.ok && typeof got.stamp === "string" && known && got.stamp !== known) { changedOutside(t.file); return; }
+    if (got.ok) noteStamp(t.file, got);
     const data = got.ok ? rowsToBytes(got.rows, w, h) : null;
     if (!data) { lay.problem = got.ok ? "The layer's pixels did not come back as a grid." : got.error || "The layer could not be read."; return; }
     Object.assign(lay, { target: t, w, h, data });
@@ -2555,9 +2757,12 @@ async function store(stroke, where, saved, job, noun = "stroke") {
   // never had, so it is not sent.
   const stale = job && Array.isArray(job.basis) && job.basis.some((before) => before.refused);
   const done = stale ? { ok: false, error: "It was worked out from a change that was not saved. Draw it again." }
-    : await call("/api/edit", { file: where.file, frame: where.frame, layer: where.layer, pixels });
+    : rereading.has(where.file) ? { ok: false, error: REREADING }
+    : await call("/api/edit", withStamp({ file: where.file, frame: where.frame, layer: where.layer, pixels }));
   waiting -= 1;
   settleWrite(job, done.ok);
+  if (!stale) noteStamp(where.file, done);
+  if (done.stale) changedOutside(where.file, false);
   // The stage has the stroke painted on it already, so its picture stays current when the
   // server takes the stroke; refused, the stage shows pixels the file does not have.
   // Carried only when the write cannot have changed what the stage shows otherwise: it was
@@ -3878,7 +4083,7 @@ const TILE_REASON = "That tool draws pixels, and this layer holds tiles. On a ti
 const NO_FLIPS = { x: false, y: false, d: false };
 const tiles = { pick: 1, flips: NO_FLIPS, strip: null, stripKey: "" };
 function tileLayer() {
-  const layer = leaves(doc.layers).find((entry) => entry.name === doc.layer);
+  const layer = leaves(doc.layers).find((entry) => entry.address === doc.layer);
   return layer && layer.isTilemap ? layer : null;
 }
 // The brush's flips after a button. Aseprite swaps a cell's axes first (d) and then mirrors
@@ -3928,12 +4133,12 @@ function stripIndexAt(layout, x, y, count) {
 // The strip is one Aseprite launch, so it is kept for as long as the stage's picture is,
 // and the server keeps it until the file changes.
 async function tileStrip(layer) {
-  const key = doc.file + "|" + layer.name + "|" + doc.version;
+  const key = doc.file + "|" + layer.address + "|" + doc.version;
   if (tiles.stripKey === key) return tiles.strip;
-  const reply = await api("/api/tileset?" + new URLSearchParams({ file: doc.file, layer: layer.name }));
+  const reply = await api("/api/tileset?" + new URLSearchParams({ file: doc.file, layer: layer.address }));
   if (!reply.ok) { toast((await reply.json().catch(() => ({}))).error || "The tiles could not be read.", true); return null; }
   const bitmap = await createImageBitmap(await reply.blob());
-  if (key !== doc.file + "|" + layer.name + "|" + doc.version) return bitmap;
+  if (key !== doc.file + "|" + layer.address + "|" + doc.version) return bitmap;
   if (tiles.strip && tiles.strip !== bitmap && typeof tiles.strip.close === "function") tiles.strip.close();
   tiles.strip = bitmap; tiles.stripKey = key;
   return bitmap;
@@ -3952,7 +4157,7 @@ async function showTiles() {
   const now = tileLayer();
   // A strip read for a picture that has moved on since is used once and let go.
   const spare = bitmap && bitmap !== tiles.strip && typeof bitmap.close === "function";
-  if (!now || now.name !== layer.name) { if (spare) bitmap.close(); return; }      // another layer was chosen meanwhile
+  if (!now || now.address !== layer.address) { if (spare) bitmap.close(); return; }      // another layer was chosen meanwhile
   const canvas = $("tilestrip"), at = stripLayout(layer.tileCount, layer.tileWidth, layer.tileHeight);
   canvas.width = at.width; canvas.height = at.height;
   const ctx = canvas.getContext("2d");
@@ -4033,20 +4238,22 @@ function tileDown(event, layer) {
 // The one write a stamp makes, queued behind every other write.
 function sendTiles(t) {
   if (!t.cells.size) { draw(); return; }
-  const where = t.target, body = { file: where.file, frame: where.frame, layer: t.layer.name, cells: tileCells(t.cells, t.index, t.flips) };
-  const job = writeJob({ file: where.file, frame: where.frame, layer: t.layer.name }, new Map());
+  const where = t.target, body = { file: where.file, frame: where.frame, layer: t.layer.address, layer_name: t.layer.name, cells: tileCells(t.cells, t.index, t.flips) };
+  const job = writeJob({ file: where.file, frame: where.frame, layer: t.layer.address }, new Map());
   waiting += 1;
   showSaving();
   queued(async () => {
-    const done = await call("/api/tiles", body);
+    const done = rereading.has(where.file) ? { ok: false, error: REREADING } : await call("/api/tiles", withStamp(body));
     waiting -= 1;
     settleWrite(job, done.ok);        // a tilemap layer: no pixel layer's pixels change
-    const had = tiles.stripKey === where.file + "|" + t.layer.name + "|" + doc.version;
+    noteStamp(where.file, done);
+    if (done.stale) changedOutside(where.file, false);
+    const had = tiles.stripKey === where.file + "|" + t.layer.address + "|" + doc.version;
     const current = done.ok && shownIsCurrent() && (where.file !== doc.file || where.frame === doc.frame);
     doc.version += 1; dropCache();
     if (current && doc.shown) doc.shown.version = doc.version;
     // Placing tiles changes none of them, so the strip shown is still the tileset.
-    if (had) tiles.stripKey = where.file + "|" + t.layer.name + "|" + doc.version;
+    if (had) tiles.stripKey = where.file + "|" + t.layer.address + "|" + doc.version;
     if (!done.ok) { app.unsaved = true; toast("Those tiles were not placed. " + done.error, true); }
     else {
       $("undo").disabled = false; $("redo").disabled = true;
@@ -4063,7 +4270,7 @@ async function pickTile(point, layer) {
   const cell = cellAt(point, layer, doc.w, doc.h);
   if (!cell) return;
   await saving;
-  const got = await call("/api/tilemap?" + new URLSearchParams({ file: doc.file, layer: layer.name, frame: String(doc.frame), column: String(cell.column), row: String(cell.row) }));
+  const got = await call("/api/tilemap?" + new URLSearchParams({ file: doc.file, layer: layer.address, frame: String(doc.frame), column: String(cell.column), row: String(cell.row) }));
   if (!got.ok) { toast(got.error, true); return; }
   const found = tileOfCell(got);
   if (!found) { toast("That cell is outside the tilemap."); return; }
@@ -4086,8 +4293,12 @@ async function makeTile() {
   const made = await queued(async () => {
     const r = stillSelected(asked);
     if (!r || r.mask || r.w !== into.tileWidth || r.h !== into.tileHeight) return null;
+    if (rereading.has(target.file)) return { ok: false, error: REREADING };
     const rows = await readSelected(target, r);
-    return rows && call("/api/tile/new", { file: target.file, frame: target.frame, layer: into.name, rows });
+    const done = rows && await call("/api/tile/new", withStamp({ file: target.file, frame: target.frame, layer: into.address, layer_name: into.name, rows }));
+    if (done) noteStamp(target.file, done);
+    if (done && done.stale) stamps.delete(target.file);       // read again below
+    return done;
   });
   if (!made) return;
   if (!made.ok) toast(made.error, true);
@@ -4209,7 +4420,7 @@ try { new ResizeObserver(() => fitOptions()).observe($("options")); } catch (pro
 function showWhere() {
   const c = shownCarry(), r = c ? angleBox(c.t, c.t.angle) : sel.rect;
   setText("selsize", r ? "Sel " + r.w + " x " + r.h : "");
-  setText("spot", doc.file ? (doc.layer || "No layer") + ", frame " + doc.frame + " of " + (doc.frames.length || 1) : "");
+  setText("spot", doc.file ? (doc.layer ? doc.layerName : "No layer") + ", frame " + doc.frame + " of " + (doc.frames.length || 1) : "");
 }
 for (const id of ["xfx", "xfy", "xfw", "xfh", "xfangle"]) {
   $(id).onchange = () => typedTransform();
@@ -4687,7 +4898,8 @@ function setBusy(busy) {
   app.busy = busy;
   // Claude's turn changes files outside the write line: nothing read before or during it
   // is kept, and nothing is read until it is over.
-  if (busy) { forgetLayer(); dropCarry("Claude started drawing, so the transform was cancelled."); }
+  // A turn may change any file, so no stamp held before it is trusted after it.
+  if (busy) { forgetLayer(); stamps.clear(); dropCarry("Claude started drawing, so the transform was cancelled."); }
   $("send").hidden = busy; $("stop").hidden = !busy;
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
@@ -4786,7 +4998,7 @@ async function send(text) {
   await saving;
   setBusy(true);
   let reply;
-  const on = doc.file ? { file: doc.file, frame: doc.frame, frames: doc.frames.length, layer: doc.layer } : null;
+  const on = doc.file ? { file: doc.file, frame: doc.frame, frames: doc.frames.length, layer: doc.layer, layer_name: doc.layerName } : null;
   if (on && sel.rect) {
     on.selection = [sel.rect.x, sel.rect.y, sel.rect.w, sel.rect.h];
     if (sel.rect.mask) on.freeform = true;
@@ -4991,15 +5203,37 @@ function ask(title, label, value, numeric, step) {
     $("askvalue").select();
   });
 }
-async function layerAction(change, done, target) {
+// `after` runs once the change is made, while its file is still on the stage, before the
+// sprite is read again: it is where the address of the layer drawn on follows the change.
+async function layerAction(change, done, target, after) {
   target = target || { file: doc.file, frame: doc.frame };
   if (!target.file) return;
-  if (await manual("/api/layer", Object.assign({ file: target.file, frame: target.frame }, change), done)) await reopen(target.file);
+  if (!await manual("/api/layer", Object.assign({ file: target.file, frame: target.frame }, change), done)) return;
+  if (doc.file === target.file) {
+    // The stack the page now expects, and the layer drawn on followed into it.
+    if (doc.known) doc.known = expectChange(doc.known, change);
+    if (after) after();
+  }
+  await reopen(target.file);
 }
 function typing(event) { return /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName) || document.querySelector("dialog[open]"); }
 async function manual(path, body, done) {
-  const result = await queued(() => call(path, body), path === "/api/export" ? keeps() : undefined);
-  if (!result.ok) { toast(result.error, true); return null; }
+  // Every route here but an export and a new sprite changes a file the page has read, and
+  // a layer one names its layer by address: each carries the file's stamp, as a stroke
+  // does, so a change made meanwhile by anyone else is refused (the server compares inside
+  // its lock) rather than landing on whatever layer now sits at that address. Refused so,
+  // or while the file is being read again, nothing is applied and the file is read again.
+  const guarded = path !== "/api/export" && path !== "/api/sprite/new";
+  // The answer's stamp is taken inside the line, before the next job can send one.
+  const result = await queued(async () => {
+    if (guarded && rereading.has(body.file)) return { ok: false, error: REREADING };
+    const got = await call(path, guarded ? withStamp(body) : body); noteStamp(body.file, got); return got;
+  }, path === "/api/export" ? keeps() : undefined);
+  if (!result.ok) {
+    toast(result.error, true);
+    if (result.stale) changedOutside(body.file, false);
+    return null;
+  }
   if (done) toast(done);
   // A tool that did what it was asked can still have something to say about the result,
   // such as a palette entry that can no longer be drawn with.
@@ -5020,10 +5254,18 @@ async function stepBack(kind) {
   // With a transform under way, Undo and Redo cancel it and do nothing else: one press, one
   // thing, and the change before it is still there to undo with the next press.
   if (carrying()) { dropCarry("Transform cancelled"); return; }
-  let moved = await queued(() => call("/api/" + kind, {}));
+  // An undo puts files back, so every stamp held is forgotten and those of the files it
+  // put back taken from its answer, inside the line, before the next stroke is sent.
+  const step = (body) => queued(async () => {
+    const got = await call("/api/" + kind, body);
+    if (got.ok || got.late) stamps.clear();
+    if (got.ok) for (const [file, stamp] of Object.entries(got.stamps || {})) stamps.set(file, stamp);
+    return got;
+  });
+  let moved = await step({});
   if (!moved.ok && moved.outside) {
     if (!window.confirm(moved.error + " Go ahead?")) return;
-    moved = await queued(() => call("/api/" + kind, { force: true }));
+    moved = await step({ force: true });
   }
   if (!moved.ok) { toast(moved.error, true); return; }
   const count = moved.restored.length + moved.removed.length;
@@ -5285,18 +5527,38 @@ $("addlayer").onclick = async () => {
   const name = await ask("Add a layer", "Layer name", "Layer " + (doc.layers.length + 1));
   if (name) await layerAction({ action: "add", name }, "Layer added", target);
 };
-$("duplayer").onclick = () => doc.layer && layerAction({ action: "duplicate", layer: doc.layer }, "Layer duplicated");
+function drawnOn() { return { layer: doc.layer, layer_name: doc.layerName }; }
+// The copy lands directly above the layer, in the same group, and is drawn on next, as in
+// Aseprite; the layers above it move up one. Its name is whatever Aseprite gave it.
+$("duplayer").onclick = () => {
+  if (!doc.layer) return;
+  const was = doc.layer, parent = parentOf(was), at = indexOf(was);
+  layerAction(Object.assign({ action: "duplicate" }, drawnOn()), "Layer duplicated", undefined, () => {
+    if (doc.layer === was) { doc.layer = (parent ? parent + "/" : "#") + (at + 1); doc.layerName = null; }
+  });
+};
 $("renlayer").onclick = async () => {
   if (!doc.file || !doc.layer) return;
-  const target = { file: doc.file }, was = doc.layer;
-  const name = await ask("Rename the layer", "New name", was);
-  if (!name || name === was) return;
-  if (!await manual("/api/layer", { file: target.file, action: "rename", layer: was, name })) return;
-  if (doc.file === target.file && doc.layer === was) doc.layer = name;
+  const target = { file: doc.file }, was = doc.layer, called = doc.layerName;
+  const name = await ask("Rename the layer", "New name", called);
+  if (!name || name === called) return;
+  if (!await manual("/api/layer", { file: target.file, action: "rename", layer: was, layer_name: called, name })) return;
+  if (doc.file === target.file) {
+    if (doc.known) doc.known = expectChange(doc.known, { action: "rename", layer: was, name });
+    if (doc.layer === was) doc.layerName = name;
+  }
   await reopen(target.file);
 };
-$("clearlayer").onclick = () => doc.layer && layerAction({ action: "clear", layer: doc.layer }, "Layer cleared on this frame");
-$("dellayer").onclick = () => { if (doc.layer && window.confirm("Delete the layer " + doc.layer + "? Undo brings it back.")) layerAction({ action: "remove", layer: doc.layer }, "Layer deleted"); };
+$("clearlayer").onclick = () => doc.layer && layerAction(Object.assign({ action: "clear" }, drawnOn()), "Layer cleared on this frame");
+$("dellayer").onclick = () => {
+  if (!doc.layer || !window.confirm("Delete the layer " + doc.layerName + "? Undo brings it back.")) return;
+  const was = doc.layer;
+  layerAction(Object.assign({ action: "remove" }, drawnOn()), "Layer deleted", undefined,
+              () => {
+                if (doc.layer === was) { doc.layer = null; doc.layerLost = true; }
+                else doc.layer = restack(doc.layer, parentOf(was), indexOf(was), null);
+              });
+};
 $("timeframe").onclick = async () => {
   if (!doc.file) return;
   const target = { file: doc.file, frame: doc.frame };
@@ -5898,6 +6160,8 @@ function modifierChanged(event) {
 }
 // A key let go while another window had the focus is never heard of again, and nor is a
 // button: a stroke under way ends there as if it had been let go.
+window.addEventListener("focus", checkOutside);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkOutside(); });
 window.addEventListener("blur", () => {
   if (drag.on) endStroke();
   if (keys.space) { keys.space = false; setTool(pen.tool); }

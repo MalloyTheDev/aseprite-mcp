@@ -116,6 +116,18 @@ COMPACTION_BETA = "compact-2026-01-12"
 # any length, and a compaction there is pure cost: one more request to write the
 # summary, and the art seen before it has to be rendered again. 300,000 leaves them
 # far inside the window. The API's floor is 50,000; its own default is 150,000.
+#
+# Haiku's line cannot be set so that one step never crosses its price step (issue 321).
+# The trigger is checked against a request's input, and the next request's input is that
+# input plus the whole reply (up to MAX_TOKENS, 64,000) plus the tool results it asked
+# for, which have no cap here (a pixel map grows with the sprite). Even the API's floor
+# fails: 50,000 + 64,000 = 114,000, over the 100,000 step before any tool result. Only a
+# lower MAX_TOKENS for Haiku could close the gap, and that would cut the long pixel-map
+# arguments it exists for. So the line is a margin, not a guarantee: 20,000 under the
+# step covers an ordinary step (a few thousand tokens of reply and a preview or two),
+# and an unusually large step may still pay the long-prompt price for one request
+# before the compaction it triggers brings the prompt back down.
+# tests/test_studio.py pins this arithmetic, so a change to MAX_TOKENS revisits it.
 COMPACT_AT = 80_000
 COMPACT_AT_LONG = 300_000
 COMPACT_FLOOR = 50_000
@@ -961,9 +973,11 @@ class Session:
         finally:
             self._busy.release()
 
-    def undo(self, force: bool = False) -> dict[str, list[str]]:
+    def undo(self, force: bool = False,
+             after: Callable[[dict[str, list[str]]], None] | None = None) -> dict[str, list[str]]:
         """Raises `history.OutsideChange` when a file was changed outside the studio
-        since the step and `force` is not given."""
+        since the step and `force` is not given. `after` gets what moved, still under the
+        lock (the web page takes the files' stamps there)."""
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
@@ -978,11 +992,14 @@ class Session:
                     f"gone: {', '.join(moved['removed']) or 'none'}."
                 )
                 self._record({"type": "notice", "text": "Undid the last change."})
+            if after is not None:
+                after(moved)
             return moved
         finally:
             self._busy.release()
 
-    def redo(self, force: bool = False) -> dict[str, list[str]]:
+    def redo(self, force: bool = False,
+             after: Callable[[dict[str, list[str]]], None] | None = None) -> dict[str, list[str]]:
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
@@ -997,6 +1014,8 @@ class Session:
                     f"gone again: {', '.join(moved['removed']) or 'none'}."
                 )
                 self._record({"type": "notice", "text": "Redid the change."})
+            if after is not None:
+                after(moved)
             return moved
         finally:
             self._busy.release()
@@ -1068,15 +1087,22 @@ class Session:
         finally:
             self._busy.release()
 
-    def manual(self, name: str, arguments: dict[str, Any], note: str = "") -> Any:
+    def manual(self, name: str, arguments: dict[str, Any], note: str = "",
+               check: Callable[[], None] | None = None,
+               after: Callable[[], None] | None = None) -> Any:
         """Run one tool for the person, not the model: a stroke, a new frame, an export.
 
         It goes through the same toolbox, so the same validation applies, and a call
         that writes is its own undo step. `note` is what the model is told about it.
+        `check` runs first, holding the lock, and may raise to refuse the call before
+        anything is touched (the web page's stamp comparison, issue 303); `after` runs
+        once the tool has run, still holding it, whether the tool succeeded or not.
         """
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
+            if check is not None:
+                check()
             if self._read_only is None:
                 self._read_only = self._tools.read_only_names()
             writes = name not in self._read_only
@@ -1099,12 +1125,16 @@ class Session:
                 self._remember_files(named_files(arguments))
             if writes and note and not outcome.is_error:
                 self._noted(note)
+            if after is not None:
+                after()
             return outcome
         finally:
             self._busy.release()
 
     def manual_steps(self, steps: Callable[[Callable[[str, dict[str, Any]], Any]], Any],
-                     note: str = "", label: str = "You: a change") -> Any:
+                     note: str = "", label: str = "You: a change",
+                     check: Callable[[], None] | None = None,
+                     after: Callable[[], None] | None = None) -> Any:
         """Several tool calls for the person as one undo step, such as a new tile and its
         pixels. `steps` gets a `run(name, arguments)` and returns the outcome to report.
 
@@ -1117,6 +1147,8 @@ class Session:
         if not self._busy.acquire(blocking=False):
             raise Busy("a turn is running")
         try:
+            if check is not None:
+                check()
             self.checkpoints.begin_turn(label=label, conversation=self.conversation_id)
             wrote = False
             touched: list[Any] = []
@@ -1145,6 +1177,8 @@ class Session:
                 # picture of the file would miss a change Undo can take back.
                 self._noted(note if not outcome.is_error else
                             f"{note} It stopped part way, so only some of it was done.")
+            if after is not None:
+                after()
             return outcome
         finally:
             self._busy.release()

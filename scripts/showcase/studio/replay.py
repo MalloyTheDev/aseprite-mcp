@@ -11,6 +11,10 @@ the prompt the person typed. Replaying them through the server's own tools (the 
     # prove it is the recorded sprite, frame by frame (needs the recorded .aseprite files)
     uv run --no-sync python scripts/showcase/studio/replay.py --all --compare RECORDED_DIR
 
+    # the pieces drawn through the plain MCP server, from their own data folder
+    uv run --no-sync python scripts/showcase/studio/replay.py --all \
+        --data scripts/showcase/mcp/data --prefix mcp_ --out docs/assets/showcase
+
 The image is `studio_<piece>.png` (one frame) or `studio_<piece>.gif` (more than one),
 scaled by a whole number, nearest neighbour, to a height near DISPLAY_HEIGHT so every piece
 shows at about the same size. The calls run in a workspace of their own under the one you
@@ -29,12 +33,18 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 DISPLAY_HEIGHT = 192
-PIECES = ("chest", "potion", "potion_sonnet", "potion_fable", "campfire", "knight",
-          "dungeon", "mage_opus", "mage_fable")
+# The studio pieces, and where their data is. `--data DIR` and `--prefix P` replay another
+# set the same way (the pieces drawn through the plain MCP server, in ../mcp/data): its
+# pieces are the data files in DIR, and its images are named <prefix><piece>.
+STUDIO_PIECES = ("chest", "potion", "potion_sonnet", "potion_fable", "campfire", "knight",
+                 "dungeon", "mage_opus", "mage_fable")
+PIECES: tuple[str, ...] = STUDIO_PIECES
+DATA = HERE / "data"
+PREFIX = "studio_"
 
 
 def load(piece: str) -> dict:
-    return json.loads((HERE / "data" / f"{piece}.json").read_text(encoding="utf-8"))
+    return json.loads((DATA / f"{piece}.json").read_text(encoding="utf-8"))
 
 
 def replay(piece: str) -> list[str]:
@@ -99,13 +109,13 @@ def write_image(piece: str, out: pathlib.Path) -> pathlib.Path:
     data = info(name)
     scale = max(1, round(DISPLAY_HEIGHT / data["height"]))
     if data["frameCount"] > 1:
-        made, ext = f"made/studio_{piece}.gif", ".gif"
+        made, ext = f"made/{PREFIX}{piece}.gif", ".gif"
         export.export_gif(name, made, scale=scale, overwrite=True)
     else:
-        made, ext = f"made/studio_{piece}.png", ".png"
+        made, ext = f"made/{PREFIX}{piece}.png", ".png"
         export.export_png(name, made, scale=scale, overwrite=True)
     out.mkdir(parents=True, exist_ok=True)
-    target = out / f"studio_{piece}{ext}"
+    target = out / f"{PREFIX}{piece}{ext}"
     shutil.copyfile(config.resolve(made), target)
     return target
 
@@ -117,11 +127,23 @@ def main() -> int:
     ap.add_argument("--out", type=pathlib.Path, help="where the images go (default: the workspace)")
     ap.add_argument("--compare", type=pathlib.Path,
                     help="a folder of the recorded .aseprite files: check each piece is identical")
+    ap.add_argument("--data", type=pathlib.Path,
+                    help="folder of piece data files to replay instead of the studio's own")
+    ap.add_argument("--prefix", help="image name prefix (default studio_)")
     args = ap.parse_args()
+    global DATA, PREFIX, PIECES
+    if args.data:
+        DATA = args.data.resolve()
+        PIECES = tuple(sorted(p.stem for p in DATA.glob("*.json")))
+    if args.prefix is not None:
+        PREFIX = args.prefix
     chosen = list(PIECES) if args.all else args.pieces
     if not chosen or any(p not in PIECES for p in chosen):
         ap.error("name pieces from: " + ", ".join(PIECES) + " (or --all)")
 
+    # A data file is replayed with relative paths only, whatever the caller has set: a call
+    # in it that names a path outside the piece's workspace is refused, not written.
+    os.environ.pop("ASEPRITE_MCP_ALLOW_ABSOLUTE", None)
     given = os.environ.get("ASEPRITE_MCP_WORKSPACE")
     base = pathlib.Path(given) if given else pathlib.Path(tempfile.mkdtemp(prefix="studio-showcase-"))
     base.mkdir(parents=True, exist_ok=True)

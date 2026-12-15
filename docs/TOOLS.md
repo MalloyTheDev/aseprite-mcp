@@ -3142,6 +3142,9 @@ The per-pixel form is `pixels`, a list of {"x", "y", "color"?}, each falling bac
 the shared `color`. Give one form or the other, not both, and no argument of the
 other form (`color` with a map, `legend` with `pixels`).
 
+Tile 0 is the empty tile and is refused: Aseprite never draws it. Add a tile with
+`add_tile` and paint that one (index 1 or above).
+
 Returns `pixels_written`, and `pixels_clipped` for any that fell outside the tile.
 
 | Parameter | Type | Required | Default |

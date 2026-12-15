@@ -182,8 +182,19 @@ def paint_tile_pixels(
     the shared `color`. Give one form or the other, not both, and no argument of the
     other form (`color` with a map, `legend` with `pixels`).
 
+    Tile 0 is the empty tile and is refused: Aseprite never draws it. Add a tile with
+    `add_tile` and paint that one (index 1 or above).
+
     Returns `pixels_written`, and `pixels_clipped` for any that fell outside the tile.
     """
+    # Tile 0 is the empty tile. Measured with Aseprite 1.3.18: painting it is saved in the
+    # tileset (the pixel reads back after a reload), but every cell holding index 0 still
+    # draws nothing on the canvas, so the call reported pixels written that no one would
+    # ever see. No use was found that needs it, so it is refused.
+    if int(tile_index) == 0:
+        raise ValidationFailed(
+            "Tile 0 is the empty tile: Aseprite never draws it, so paint written there would "
+            "not show. Add a tile with add_tile and paint that one (index 1 or above).")
     if (pixels is None) == (rows is None):
         raise ValidationFailed(
             "Give the tile's pixels one way: `rows` with a `legend` (a character map), or "

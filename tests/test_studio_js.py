@@ -509,8 +509,8 @@ return { reads: reads(), writes: writes() };
 # A 64 by 64 canvas on a tilemap layer of 8 by 8 tiles (an 8 by 8 grid of cells), tile 2
 # chosen. `endStroke()` is called directly to end a drag, as the page does on release.
 _TILEMAP = _POINTER + """
-doc.file = "a.aseprite"; doc.frame = 1; doc.layer = "Tiles"; doc.w = 64; doc.h = 64;
-doc.layers = [{ name: "Tiles", isTilemap: true, tileWidth: 8, tileHeight: 8, tileCount: 4 }];
+doc.file = "a.aseprite"; doc.frame = 1; doc.layer = "#1"; doc.w = 64; doc.h = 64;
+doc.layers = [{ name: "Tiles", isTilemap: true, tileWidth: 8, tileHeight: 8, tileCount: 4, stackIndex: 1 }];
 doc.buf = { getContext: () => ({
   save() {}, restore() {}, clearRect() {}, translate() {}, scale() {}, transform() {},
   drawImage() {}, fillRect() {}, getImageData: () => ({ data: [0, 0, 0, 0] }),
@@ -540,12 +540,13 @@ await T.settle();
 const body = sent().length ? sent()[0].body : null;
 return {{ requests: sent().length, cells: body && cellKeys(body),
          tiles: body && [...new Set(body.cells.map((c) => c.index))],
-         layer: body && body.layer }};
+         layer: body && body.layer, layerName: body && body.layer_name }};
 """, tmp_path)
 
     assert seen["requests"] == 1
     assert seen["cells"] == sorted(cells)
-    assert seen["tiles"] == [2] and seen["layer"] == "Tiles"
+    assert seen["tiles"] == [2] and seen["layer"] == "#1"      # the layer's address
+    assert seen["layerName"] == "Tiles"                        # and its name, for the note
 
 
 @pytest.mark.parametrize("tool, button", [("eraser", 0), ("pencil", 2)],
@@ -741,14 +742,14 @@ return { failed, picture: picture() };
 
 def test_a_swapped_brush_loses_its_swap_on_a_layer_whose_tiles_are_not_square(tmp_path):
     seen = _run(_LAYER + """
-doc.layers = [{ name: "square", isTilemap: true, tileWidth: 8, tileHeight: 8, tileCount: 3 },
-              { name: "wide", isTilemap: true, tileWidth: 16, tileHeight: 8, tileCount: 3 }];
+doc.layers = [{ name: "square", isTilemap: true, tileWidth: 8, tileHeight: 8, tileCount: 3, stackIndex: 1 },
+              { name: "wide", isTilemap: true, tileWidth: 16, tileHeight: 8, tileCount: 3, stackIndex: 2 }];
 T.route("/api/tileset", () => ({ status: 500, body: { error: "no strip in the fake" } }));
-doc.layer = "square";
+doc.layer = "#1";
 tiles.flips = { x: true, y: false, d: true };
 await showTiles();
 const onSquare = { ...tiles.flips };
-doc.layer = "wide";
+doc.layer = "#2";
 await showTiles();
 return { onSquare, onWide: { ...tiles.flips } };
 """, tmp_path)
@@ -1012,7 +1013,9 @@ const sprite = (w, h, layers) => {
   doc.frames = [{ duration: 0.1 }]; doc.mode = "rgb";
   doc.celsOpaque = true;       // as the server says of a sprite whose cels are all at full strength
   doc.layers = layers || [{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }];
-  doc.layer = doc.layers[doc.layers.length - 1].name;
+  // The page names the layer it draws on by its address (issue 305), and shows its name.
+  const drawn = doc.layers[doc.layers.length - 1];
+  doc.layer = "#" + drawn.stackIndex; doc.layerName = drawn.name;
   doc.buf = fakeCanvas(w, h);
   doc.shown = { file: doc.file, frame: 1, w, h, version: doc.version };
   return doc.buf;
@@ -1297,7 +1300,7 @@ T.route("/api/pixels", async (q) => {
   const row = (y) => Array.from({ length: 4 }, (_, x) => top.get(x + "," + y) || "#00000000");
   const rows = Array.from({ length: 4 }, (_, y) => row(y));
   await gate.promise;
-  return { status: p.get("layer") === "Top" ? 200 : 404, body: { rows } };
+  return { status: p.get("layer") === "#2" ? 200 : 404, body: { rows } };
 });
 T.route("/api/edit", (q) => {
   for (const p of q.body.pixels) {
@@ -1528,7 +1531,7 @@ T.route("/api/edit", async (q) => {
   return { status: 200, body: {} };
 });
 const reset = (top) => {
-  sprite(8, 8, LAYERS); file = new Map([["Top", new Map(top || [])], ["Bottom", new Map()]]);
+  sprite(8, 8, LAYERS); file = new Map([["#2", new Map(top || [])], ["#1", new Map()]]);
   lay.data = null; lay.target = null; lay.asking = ""; lay.token += 1; heldEdit = null; heldRead = null;
   T.requests.length = 0;
 };
@@ -1536,7 +1539,7 @@ const held = (x, y) => {
   const L = layerFor(targetNow());
   return L ? colourIn(L.data, L.w, x, y) : "unknown";
 };
-const inFile = (x, y) => file.get("Top").get(x + "," + y) || ERASE;
+const inFile = (x, y) => file.get("#2").get(x + "," + y) || ERASE;
 const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels?")
                                       && r.path.includes("w=8")).length;
 const drain = async () => { for (let i = 0; i < 4; i++) { await T.settle(); await saving; } };
@@ -1584,8 +1587,8 @@ reset();
 heldRead = T.deferred();
 askLayer();
 commit(new Map([["3,3", "#ff0000"]]), targetNow());
-doc.layer = "Bottom"; askLayer();
-doc.layer = "Top"; askLayer();
+doc.layer = "#1"; askLayer();
+doc.layer = "#2"; askLayer();
 heldRead.go(); await drain();
 return { file: inFile(3, 3), held: held(3, 3), reads: reads() };
 """, tmp_path)
@@ -1619,7 +1622,7 @@ askLayer(); await drain();
 const before = held(2, 2);
 const gate = T.deferred();
 T.route("/api/undo", () => {
-  file.get("Top").set("2,2", "#0000ffff");
+  file.get("#2").set("2,2", "#0000ffff");
   return { status: 200, body: { restored: ["a.aseprite"], removed: [] } };
 });
 T.route("/api/sprites", async () => { await gate.promise; return { status: 200, body: { files: [] } }; });
@@ -1664,7 +1667,7 @@ T.route("/api/state", async () => { await never.promise; return { status: 200, b
 const reads = () => T.requests.filter((r) => r.path.startsWith("/api/pixels?")).length;
 const drain = async () => { for (let i = 0; i < 4; i++) { await T.settle(); await saving; } };
 const ready = async () => {
-  sprite(8, 8, LAYERS); file = new Map([["Top", new Map()], ["Bottom", new Map()]]);
+  sprite(8, 8, LAYERS); file = new Map([["#2", new Map()], ["#1", new Map()]]);
   lay.data = null; lay.target = null; lay.asking = ""; lay.token += 1; heldRead = null; editStatus = 200;
   setBusy(false);
   askLayer(); await drain();
@@ -1702,7 +1705,7 @@ for (const [x, c] of [[1, "#ff0000"], [2, "#00ff00"], [3, "#0000ff"]]) {
 await drain();
 const L = layerFor(targetNow());
 return { read, reads: reads(), pixels: [1, 2, 3].map((x) => colourIn(L.data, L.w, x, 1)),
-         file: [1, 2, 3].map((x) => file.get("Top").get(x + ",1")) };
+         file: [1, 2, 3].map((x) => file.get("#2").get(x + ",1")) };
 """, tmp_path)
 
     assert seen["read"] is True and seen["reads"] == 0
@@ -1768,10 +1771,10 @@ doc.frame = 2; doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
 const otherFrame = known();
 doc.frame = 1;
 const backFrame = known();
-doc.layer = "Bottom";
+doc.layer = "#1";
 const otherLayer = known();
 commit(new Map([["5,5", "#ff0000"]]), targetNow()); await drain();          // a write to Bottom
-doc.layer = "Top";
+doc.layer = "#2";
 return { otherFrame, backFrame, otherLayer, backAfterBottomWrite: known(), reads: reads() };
 """, tmp_path)
 
@@ -1783,7 +1786,7 @@ def test_a_write_to_another_frame_of_the_layer_lets_it_go_since_the_two_may_shar
     seen = _life("""
 await ready();
 doc.frames = [{ duration: 0.1 }, { duration: 0.1 }];
-commit(new Map([["5,5", "#ff0000"]]), { file: doc.file, frame: 2, layer: "Top" }); await drain();
+commit(new Map([["5,5", "#ff0000"]]), { file: doc.file, frame: 2, layer: "#2" }); await drain();
 return known();
 """, tmp_path)
 
@@ -1873,7 +1876,7 @@ return { overNothing: nothing, overOne: written(edits().length - 1), boxes };
 
     assert seen["overNothing"] == 0                  # nothing sent, so no undo step that changes nothing
     assert seen["overOne"] == ["10,10=#00000000"]
-    assert seen["boxes"] == [["Top", 5, 1], ["Top", 5, 1]]     # the box the stroke covers, not the sprite
+    assert seen["boxes"] == [["#2", 5, 1], ["#2", 5, 1]]     # the box the stroke covers, not the sprite
 
 
 def test_an_eraser_stroke_waits_for_the_layer_to_be_read_like_shade(tmp_path):
@@ -3956,7 +3959,7 @@ paint(spy({}));
 out.pixels = [arcs(), handlesShown()];
 doc.layers = [{ name: "Tiles", isTilemap: true, isVisible: true, opacity: 255, stackIndex: 1,
   tileWidth: 8, tileHeight: 8, tileCount: 2 }];
-doc.layer = "Tiles";
+doc.layer = "#1";
 out.tiles = [arcs(), handlesShown()];
 const reads0 = reads();
 press("ArrowRight"); await settle();
@@ -5746,3 +5749,642 @@ return { before, after: callBound() };
 """), tmp_path)
 
     assert seen == {"before": 210000, "after": 70000}
+
+
+# ---- layer addresses (issue 305) and the read-again mark (issue 328) ----------------------
+
+# A server that keeps a stack of layers whose names may repeat, as after Duplicate here
+# (Aseprite would add " Copy"; the fake keeps the name, which only an address tells apart).
+# A layer is found by its address, and each keeps the pixels written to it. The layer list
+# is a node that remembers its rows.
+_STACK = _canvas(r"""
+let stack = [{ name: "body", px: new Map() }];
+const info = () => ({ width: 8, height: 8, frames: [{ duration: 0.1 }], colorMode: "rgb",
+  palette: [], tags: [], cels_opaque: true,
+  layers: stack.map((l, i) => ({ name: l.name, isVisible: true, opacity: 255, stackIndex: i + 1 })) });
+const at = (address) => stack[Number(address.slice(1)) - 1];
+T.route("/api/sprite?", () => ({ status: 200, body: info() }));
+T.route("/api/layer", (q) => {
+  const i = Number(q.body.layer.slice(1)) - 1;
+  if (q.body.action === "duplicate") {
+    stack.splice(i + 1, 0, { name: stack[i].name, px: new Map(stack[i].px) });
+  }
+  if (q.body.action === "remove") stack.splice(i, 1);
+  if (q.body.action === "rename") stack[i].name = q.body.name;
+  return { status: 200, body: { text: "{}" } };
+});
+T.route("/api/edit", (q) => {
+  for (const p of q.body.pixels) at(q.body.layer).px.set(p.x + "," + p.y, p.color);
+  return { status: 200, body: {} };
+});
+T.route("/api/state", () => ({ status: 503, body: { error: "not in this scenario" } }));
+T.route("/api/sprites", () => ({ status: 200, body: { files: [] } }));
+T.route("/api/transcript", () => ({ status: 200, body: { events: [] } }));
+const box = { children: [], replaceChildren(...items) { this.children = items; },
+  append(...items) { this.children.push(...items); }, contains: () => false, querySelectorAll: () => [] };
+const byId = document.getElementById;
+document.getElementById = (id) => (id === "layers" ? box : byId(id));
+const makeElement = document.createElement;
+document.createElement = (tag) => (tag === "canvas" ? makeElement(tag)
+  : { tag, children: [], className: "", textContent: "", dataset: {}, style: {},
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {}, append(...items) { this.children.push(...items); } });
+const marked = () => box.children.filter((row) => /(^| )on( |$)/.test(row.className)).length;
+const restage = () => {
+  doc.buf = fakeCanvas(8, 8);
+  doc.shown = { file: doc.file, frame: 1, w: 8, h: 8, version: doc.version };
+};
+const said = [];
+toast = (text, bad) => { said.push(String(text)); };
+sprite(8, 8, info().layers);
+""")
+
+
+def test_after_two_duplicates_one_row_is_marked_and_the_write_carries_the_copys_address(tmp_path):
+    seen = _run(_STACK + """
+$("duplayer").onclick(); await T.settle();
+const once = { layer: doc.layer, marked: marked(), rows: box.children.length };
+$("duplayer").onclick(); await T.settle();
+restage();
+pen.tool = "pencil"; pen.ink = "#ff0000"; pen.perfect = false;
+fire("pointerdown", over(1, 1)); fire("pointerup", over(1, 1));
+await T.settle();
+return { once, layer: doc.layer, name: doc.layerName, marked: marked(), rows: box.children.length,
+         wrote: edits().map((r) => r.body.layer), names: stack.map((l) => l.name),
+         pixels: stack.map((l) => [...l.px.keys()]),
+         duplicated: T.requests.filter((r) => r.path === "/api/layer").map((r) => r.body.layer) };
+""", tmp_path)
+
+    assert seen["once"] == {"layer": "#2", "marked": 1, "rows": 2}
+    assert seen["names"] == ["body", "body", "body"]
+    assert seen["duplicated"] == ["#1", "#2"]            # the second Duplicate copies the copy
+    assert seen["layer"] == "#3" and seen["name"] == "body"
+    assert seen["marked"] == 1 and seen["rows"] == 3     # three rows called body, one marked
+    assert seen["wrote"] == ["#3"]
+    assert seen["pixels"] == [[], [], ["1,1"]]           # only the copy drawn on changed
+
+
+def test_a_layer_whose_name_no_other_has_is_followed_to_where_it_went(tmp_path):
+    seen = _run(_STACK + """
+stack = [{ name: "base", px: new Map() }, { name: "ink", px: new Map() }, { name: "top", px: new Map() }];
+await openFile(doc.file, true);
+box.children.find((row) => row.children[1].textContent === "ink").onclick();
+const chosen = [doc.layer, doc.layerName];
+await openFile(doc.file, true);                   // nothing changed: kept
+const kept = [doc.layer, doc.layerName, said.length];
+stack.splice(0, 1);                               // an undo, a turn of Claude's: ink is now #1
+await openFile(doc.file, true);
+const followed = [doc.layer, doc.layerName, said.length];
+stack.splice(0, 1);                               // ink itself gone: the top layer, said
+await openFile(doc.file, true);
+return { chosen, kept, followed, after: [doc.layer, doc.layerName], said: said.slice(-1), marked: marked() };
+""", tmp_path)
+
+    assert seen["chosen"] == ["#2", "ink"]
+    assert seen["kept"][:2] == ["#2", "ink"]
+    # ink is the only layer with its name, before and after: it is followed to #1, unsaid.
+    assert seen["followed"] == ["#1", "ink", seen["kept"][2]]
+    assert seen["after"] == ["#1", "top"]
+    assert seen["said"] == ["The layer being drawn on is not where it was, so drawing is on top now."]
+    assert seen["marked"] == 1
+
+
+def test_moving_and_deleting_layers_keep_the_address_on_the_layer_drawn_on(tmp_path):
+    seen = _run(_STACK + """
+stack = [{ name: "a", px: new Map() }, { name: "b", px: new Map() }, { name: "c", px: new Map() }];
+T.route("/api/layer", (q) => {
+  const i = Number(q.body.layer.slice(1)) - 1;
+  if (q.body.action === "move") { const [l] = stack.splice(i, 1); stack.splice(q.body.value - 1, 0, l); }
+  if (q.body.action === "remove") stack.splice(i, 1);
+  return { status: 200, body: { text: "{}" } };
+});
+await openFile(doc.file, true);
+said.length = 0;                       // the stack was replaced above: what it said then is not counted
+const row = (name) => box.children.find((r) => r.children[1].textContent === name);
+row("a").onclick();                                       // drawing on a, at #1
+const up = (name) => row(name).children.find((c) => c.className === "nudge" && c.textContent === "^");
+up("a").onclick({ stopPropagation() {} }); await T.settle();     // a goes from #1 to #2
+const moved = [doc.layer, doc.layerName, stack.map((l) => l.name).join("")];
+row("b").onclick();                                       // b is #1 now
+$("dellayer").onclick(); await T.settle();
+// Delete asks first; the fake window answers yes. b is gone, so the top layer is drawn on
+// and the page says so (L1).
+return { moved, afterDelete: [doc.layer, doc.layerName, stack.map((l) => l.name).join("")], said };
+""".replace('$("dellayer")', 'window.confirm = () => true; $("dellayer")'), tmp_path)
+
+    assert seen["moved"] == ["#2", "a", "bac"]
+    assert seen["afterDelete"] == ["#2", "c", "ac"]
+    # The move is followed without a word; the layer deleted is said, with the one taken.
+    lost = [s for s in seen["said"] if "not where it was" in s]
+    assert lost == ["The layer being drawn on is not where it was, so drawing is on c now."]
+
+
+def test_a_superseded_read_again_and_a_file_that_fails_to_open_leave_no_mark(tmp_path):
+    """Issue 328: A is being read again, B is opened meanwhile and fails. A stays on the
+    stage; its mark used to stay too, refusing every stroke until A was opened again."""
+    seen = _run(_STACK + """
+let gate = T.deferred();
+T.route("/api/sprite?", async (q) => {
+  if (q.path.includes("b.aseprite")) return { status: 500, body: { error: "B cannot be opened" } };
+  await gate.promise;
+  return { status: 200, body: info() };
+});
+changedOutside("a.aseprite", false);
+const markedWhileReading = rereading.has("a.aseprite");
+await openFile("b.aseprite");
+gate.go(); await T.settle(); await T.settle();
+restage();
+pen.tool = "pencil"; pen.ink = "#ff0000"; pen.perfect = false;
+fire("pointerdown", over(1, 1)); fire("pointerup", over(1, 1));
+await T.settle();
+return { markedWhileReading, still: rereading.has("a.aseprite"), file: doc.file,
+         writes: edits().length, refused: said.filter((s) => s.includes("being read again")).length };
+""", tmp_path)
+
+    assert seen["markedWhileReading"] is True
+    assert seen["file"] == "a.aseprite"
+    assert seen["still"] is False
+    assert seen["writes"] == 1 and seen["refused"] == 0
+
+
+def test_restack_follows_the_layer_drawn_on_through_a_move_an_add_and_a_remove(tmp_path):
+    seen = _run("""
+return {
+  up: restack("#1", "", 1, 3), passedOver: restack("#2", "", 1, 3), above: restack("#4", "", 1, 3),
+  down: restack("#3", "", 3, 1), pushedUp: restack("#1", "", 3, 1),
+  added: restack("#2", "", null, 2), addedAbove: restack("#2", "", null, 3),
+  removed: restack("#2", "", 2, null), belowRemoved: restack("#3", "", 2, null),
+  keptBelow: restack("#1", "", 2, null),
+  inside: restack("#3/2", "#3", 2, null), otherGroup: restack("#4/2", "#3", 1, null),
+  inMoved: restack("#3/2", "", 3, 1), none: restack(null, "", 1, 2),
+  parents: [parentOf("#2"), parentOf("#3/1"), parentOf("#3/1/4")],
+  indices: [indexOf("#2"), indexOf("#3/1"), indexOf("#12/10")],
+};
+""", tmp_path)
+
+    assert seen == {
+        "up": "#3", "passedOver": "#1", "above": "#4", "down": "#1", "pushedUp": "#2",
+        "added": "#3", "addedAbove": "#2", "removed": None, "belowRemoved": "#2",
+        "keptBelow": "#1", "inside": None, "otherGroup": "#4/2", "inMoved": "#1/2", "none": None,
+        "parents": ["", "#3", "#3/1"], "indices": [2, 1, 10],
+    }
+
+
+def test_a_layer_inside_a_group_has_its_path_as_its_address(tmp_path):
+    seen = _run("""
+const tree = [{ name: "body", stackIndex: 1 },
+              { name: "grp", isGroup: true, stackIndex: 2, layers: [
+                  { name: "body", stackIndex: 1 },
+                  { name: "inner", isGroup: true, stackIndex: 2,
+                    layers: [{ name: "eye", stackIndex: 1 }] }] },
+              { name: "top", stackIndex: 3 }];
+return leaves(tree).map((l) => [l.address, l.name, l.nested]);
+""", tmp_path)
+
+    assert seen == [["#1", "body", False], ["#2/1", "body", True], ["#2/2/1", "eye", True],
+                    ["#3", "top", False]]
+
+
+# ---- issue 305, round 17: a selection the page cannot vouch for, and groups -------------
+
+# A server whose stack has groups: `tree` is a list of { name, layers? }, bottom first,
+# and an address walks it. `/api/layer` does what Aseprite does to it (a copy directly
+# above the original in the same group), unless `refuse` names the action, and `gate`,
+# when set, holds every answer until it is let go. `files` answers for another file.
+_TREE = _STACK + r"""
+let tree = [], refuse = null, gate = null;
+const files = {};
+const node = (address) => {
+  let list = tree, found = null;
+  for (const step of address.slice(1).split("/")) {
+    found = list[Number(step) - 1]; list = found && found.layers;
+  }
+  return found;
+};
+const listOf = (address) => {
+  const cut = address.lastIndexOf("/");
+  return cut < 0 ? tree : node(address.slice(0, cut)).layers;
+};
+const describe = (list) => list.map((l, i) => Object.assign(
+  { name: l.name, isVisible: true, opacity: 255, stackIndex: i + 1 },
+  l.layers ? { isGroup: true, layers: describe(l.layers) } : {}));
+const infoOf = (list) => ({ width: 8, height: 8, frames: [{ duration: 0.1 }], colorMode: "rgb",
+  palette: [], tags: [], cels_opaque: true, layers: describe(list) });
+T.route("/api/sprite?", (q) => {
+  const other = Object.keys(files).find((f) => q.path.includes(encodeURIComponent(f)) || q.path.includes(f));
+  if (other) return files[other] === null ? { status: 500, body: { error: other + " cannot be opened" } }
+                                          : { status: 200, body: infoOf(files[other]) };
+  return { status: 200, body: infoOf(tree) };
+});
+T.route("/api/layer", async (q) => {
+  if (gate) await gate.promise;
+  if (refuse === q.body.action) return { status: 500, body: { error: "Aseprite refused " + refuse } };
+  const list = listOf(q.body.layer), i = indexOf(q.body.layer) - 1;
+  if (q.body.action === "duplicate") list.splice(i + 1, 0, { name: list[i].name + " Copy" });
+  if (q.body.action === "remove") list.splice(i, 1);
+  if (q.body.action === "rename") list[i].name = q.body.name;
+  return { status: 200, body: { text: "{}" } };
+});
+const pick = (address) => {             // as a click on the layer's row does
+  const layer = leaves(doc.layers).find((l) => l.address === address);
+  doc.layer = layer.address; doc.layerName = layer.name;
+};
+const notices = () => said.filter((s) => s.includes("not where it was"));
+const reads = () => T.requests.filter((r) => r.path.startsWith("/api/sprite?")).length;
+window.confirm = () => true;
+"""
+
+
+def test_a_layer_whose_groups_were_reordered_is_followed_by_its_chain_of_names(tmp_path):
+    """`armL/line` drawn on at #1/1; the groups swap outside the page. #1/1 is now armR's
+    line, a layer of the same name; armL/line, the only layer with that chain, is followed
+    to #2/1 (round 17 kept the address and drew on armR's line, unsaid)."""
+    seen = _run(_TREE + """
+tree = [{ name: "armL", layers: [{ name: "line" }] }, { name: "armR", layers: [{ name: "line" }] },
+        { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/1");
+await openFile(doc.file, true);                     // nothing changed: kept
+const kept = [doc.layer, doc.layerName, notices().length];
+tree = [tree[1], tree[0], tree[2]];                 // Claude moves armR below armL
+await openFile(doc.file, true);
+return { kept, after: [doc.layer, doc.layerName], notices: notices() };
+""", tmp_path)
+
+    assert seen["kept"] == ["#1/1", "line", 0]
+    assert seen["after"] == ["#2/1", "line"] and seen["notices"] == []
+
+
+def test_one_of_two_layers_with_one_name_removed_outside_is_not_kept(tmp_path):
+    """M1: two `body` at the top level, drawing on #1; #1 is removed outside, so #1 is
+    the other `body` now. The chain of names is the same; the stack is not."""
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "body" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+await openFile(doc.file, true);
+const kept = [doc.layer, notices().length];
+tree.splice(0, 1);
+await openFile(doc.file, true);
+return { kept, after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen["kept"] == ["#1", 0]
+    assert seen["after"] == ["#1", "body"] and seen["notices"] == 1
+
+
+def test_a_shared_name_is_kept_while_nothing_changed_and_a_unique_one_through_other_changes(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "g", layers: [{ name: "body" }, { name: "eye" }] }];
+await openFile(doc.file, true); said.length = 0;
+pick("#2/1");
+await openFile(doc.file, true); await openFile(doc.file, true);
+const shared = [doc.layer, doc.layerName];
+pick("#2/2");
+tree.push({ name: "new" });                        // a layer added above: eye's chain is the same
+await openFile(doc.file, true);
+return { shared, unique: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen["shared"] == ["#2/1", "body"]
+    assert seen["unique"] == ["#2/2", "eye"] and seen["notices"] == 0
+
+
+def test_duplicate_inside_a_group_draws_on_the_copy_above_it_in_the_group(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "g", layers: [{ name: "a" }, { name: "b" }] }, { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/1");
+$("duplayer").onclick(); await T.settle();
+return { layer: doc.layer, name: doc.layerName, notices: notices().length,
+         names: tree[0].layers.map((l) => l.name) };
+""", tmp_path)
+
+    assert seen["names"] == ["a", "a Copy", "b"]
+    assert seen["layer"] == "#1/2" and seen["name"] == "a Copy" and seen["notices"] == 0
+
+
+def test_a_layer_deleted_inside_a_group_moves_the_one_drawn_on_down_in_that_group(tmp_path):
+    """The delete is answered after another layer was chosen: the chosen one, above the
+    deleted one in the same group, moves down one place there."""
+    seen = _run(_TREE + """
+tree = [{ name: "g", layers: [{ name: "a" }, { name: "b" }, { name: "c" }, { name: "d" }] }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/2");
+gate = T.deferred();
+$("dellayer").onclick(); await T.settle();
+pick("#1/3");                                       // c, chosen while b is being deleted
+gate.go(); await T.settle(); await T.settle();
+return { layer: doc.layer, name: doc.layerName, notices: notices().length,
+         names: tree[0].layers.map((l) => l.name) };
+""", tmp_path)
+
+    assert seen["names"] == ["a", "c", "d"]
+    assert seen["layer"] == "#1/2" and seen["name"] == "c" and seen["notices"] == 0
+
+
+@pytest.mark.parametrize("action", ["duplicate", "remove"])
+def test_a_refused_layer_change_moves_nothing_and_reads_nothing(tmp_path, action):
+    seen = _run(_TREE + f"""
+tree = [{{ name: "g", layers: [{{ name: "a" }}, {{ name: "b" }}] }}, {{ name: "top" }}];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/1");
+refuse = "{action}";
+const before = reads();
+$("{'duplayer' if action == 'duplicate' else 'dellayer'}").onclick(); await T.settle();
+return {{ layer: doc.layer, name: doc.layerName, reads: reads() - before, known: doc.known !== null,
+          notices: notices().length, refused: said.filter((s) => s.includes("refused")).length }};
+""", tmp_path)
+
+    assert seen == {"layer": "#1/1", "name": "a", "reads": 0, "known": True, "notices": 0,
+                    "refused": 1}
+
+
+def test_renaming_the_layer_drawn_on_keeps_it_without_a_notice(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "body" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+ask = async () => "head";
+await $("renlayer").onclick(); await T.settle();
+return { layer: doc.layer, name: doc.layerName, notices: notices().length, names: tree.map((l) => l.name) };
+""", tmp_path)
+
+    assert seen == {"layer": "#1", "name": "head", "notices": 0, "names": ["head", "body"]}
+
+
+def test_another_file_starts_on_its_top_layer_without_a_notice(tmp_path):
+    """Opening another file never carries the address over, and says nothing: it is a new
+    sprite, not a layer that moved."""
+    seen = _run(_TREE + """
+tree = [{ name: "x" }, { name: "y" }];
+files["b.aseprite"] = [{ name: "x" }, { name: "y" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+await openFile("b.aseprite");
+return { file: doc.file, layer: doc.layer, name: doc.layerName, notices: notices().length };
+""", tmp_path)
+
+    assert seen == {"file": "b.aseprite", "layer": "#2", "name": "y", "notices": 0}
+
+
+def test_a_layer_change_answered_after_another_file_opened_leaves_that_file_alone(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "a" }, { name: "b" }];
+files["b.aseprite"] = [{ name: "only" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+gate = T.deferred();
+$("duplayer").onclick(); await T.settle();
+await openFile("b.aseprite");                       // b's top layer is #1 too
+const known = doc.known !== null;
+gate.go(); await T.settle(); await T.settle();
+return { file: doc.file, layer: doc.layer, name: doc.layerName, known: doc.known !== null && known };
+""", tmp_path)
+
+    assert seen == {"file": "b.aseprite", "layer": "#1", "name": "only", "known": True}
+
+
+def test_another_file_failing_to_open_reads_nothing_again_when_nothing_was_being_read(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "a" }];
+files["b.aseprite"] = null;
+await openFile(doc.file, true);
+const before = reads();
+await openFile("b.aseprite"); await T.settle();
+return { file: doc.file, reads: reads() - before };
+""", tmp_path)
+
+    assert seen == {"file": "a.aseprite", "reads": 1}       # b's own attempt, and nothing else
+
+
+def test_the_status_line_the_chat_and_a_stamp_carry_the_layers_name(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "body" }];
+await openFile(doc.file, true);
+pick("#1");
+showWhere();
+T.route("/api/chat", () => ({ status: 500, body: { error: "not in this scenario" } }));
+await send("hello"); await T.settle();
+const chat = T.requests.find((r) => r.path.startsWith("/api/chat"));
+return { spot: String($("spot").textContent), view: chat && chat.body.view };
+""", tmp_path)
+
+    assert seen["spot"].startswith("body, frame 1")
+    assert seen["view"]["layer"] == "#1" and seen["view"]["layer_name"] == "body"
+
+
+def test_a_layer_of_a_unique_name_now_in_another_group_is_not_kept(tmp_path):
+    """The chain counts the groups: `eye`, the only one, drawn on at #1/1 inside `L`, is
+    at #1/1 inside `R` after the groups were rearranged outside. That may be the same
+    layer moved or another made since, and the page cannot tell, so it does not guess."""
+    seen = _run(_TREE + """
+tree = [{ name: "L", layers: [{ name: "eye" }] }, { name: "R", layers: [{ name: "nose" }] }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/1");
+tree = [{ name: "R", layers: [{ name: "eye" }] }, { name: "L", layers: [{ name: "nose" }] }];
+await openFile(doc.file, true);
+return { after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen == {"after": ["#2/1", "nose"], "notices": 1}
+
+
+# ---- round 18: stamps on the page's own changes, and the stack the page expects ---------
+
+_MANUAL_PATHS = ["/api/layer", "/api/frame", "/api/tag", "/api/colour", "/api/palette",
+                 "/api/transform", "/api/export", "/api/sprite/new"]
+
+
+def test_every_change_the_page_makes_by_hand_carries_the_files_stamp(tmp_path):
+    """The routes that change the file carry `expect`; an export and a new sprite do not
+    change a file the page has read. The layer buttons go through the same door."""
+    seen = _run(_TREE + f"""
+tree = [{{ name: "a" }}, {{ name: "b" }}];
+await openFile(doc.file, true);
+stamps.set(doc.file, "5-1");
+for (const path of {json.dumps(_MANUAL_PATHS)}) {{
+  T.route(path, () => ({{ status: 200, body: {{ text: "{{}}" }} }}));
+}}
+const sent = (path) => T.requests.filter((r) => r.path === path).map((r) => r.body.expect);
+const out = {{}};
+for (const path of {json.dumps(_MANUAL_PATHS)}) {{
+  stamps.set(doc.file, "5-1");
+  await manual(path, {{ file: doc.file, action: "x" }});
+  out[path] = sent(path).slice(-1)[0] || null;
+}}
+pick("#1");
+ask = async () => "renamed";
+for (const id of ["duplayer", "renlayer", "clearlayer", "dellayer"]) {{
+  stamps.set(doc.file, "5-1");
+  await $(id).onclick(); await T.settle();
+}}
+out.buttons = sent("/api/layer").slice(-4);
+return out;
+""", tmp_path)
+
+    for path in _MANUAL_PATHS:
+        assert seen[path] == (None if path in ("/api/export", "/api/sprite/new") else "5-1"), path
+    assert seen["buttons"] == ["5-1"] * 4
+
+
+@pytest.mark.parametrize("button", ["dellayer", "duplayer", "renlayer"])
+def test_a_layer_change_refused_as_stale_applies_nothing_and_reads_the_file_again(tmp_path, button):
+    seen = _run(_TREE + f"""
+tree = [{{ name: "a" }}, {{ name: "b" }}];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+stamps.set(doc.file, "5-1");
+const shape = JSON.stringify(doc.known);
+T.route("/api/layer", () => ({{ status: 409,
+  body: {{ error: "The file changed outside the studio.", stale: true }} }}));
+ask = async () => "renamed";
+const before = reads();
+await $("{button}").onclick(); await T.settle(); await T.settle();
+return {{ layer: doc.layer, name: doc.layerName, reads: reads() - before, stamp: stamps.get(doc.file) || null,
+          same: JSON.stringify(doc.known) === shape, rereading: rereading.has(doc.file),
+          said: said.filter((s) => s.includes("changed outside")).length, names: tree.map((l) => l.name) }};
+""", tmp_path)
+
+    assert seen["layer"] == "#1" and seen["name"] == "a" and seen["names"] == ["a", "b"]
+    assert seen["reads"] == 1 and seen["same"] and not seen["rereading"]
+    assert seen["said"] == 1
+
+
+def test_a_change_by_hand_while_the_file_is_being_read_again_is_not_sent(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "a" }];
+await openFile(doc.file, true);
+rereading.add(doc.file);
+const got = await manual("/api/layer", { file: doc.file, action: "visible", layer: "#1", value: false });
+return { got, sent: T.requests.filter((r) => r.path === "/api/layer").length };
+""", tmp_path)
+
+    assert seen == {"got": None, "sent": 0}
+
+
+def test_an_outside_change_after_the_pages_own_change_and_before_the_read_is_caught(tmp_path):
+    """L1: the page hides `top` while, outside, one of two `body` is removed. The page
+    expects [body, body, top]; it reads [body, top], so #1 cannot be told to be the one."""
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "body" }, { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+T.route("/api/layer", () => { tree.splice(0, 1); return { status: 200, body: { text: "{}" } }; });
+await layerAction({ action: "visible", layer: "#3", layer_name: "top", value: false });
+await T.settle();
+return { after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen == {"after": ["#2", "top"], "notices": 1}
+
+
+def test_the_reviewers_case_a_page_change_and_groups_swapped_outside_follows_the_layer(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "armL", layers: [{ name: "line" }] }, { name: "armR", layers: [{ name: "line" }] },
+        { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1/1");
+T.route("/api/layer", () => {
+  tree = [tree[1], tree[0], tree[2]];
+  return { status: 200, body: { text: "{}" } };
+});
+await layerAction({ action: "visible", layer: "#3", layer_name: "top", value: false });
+await T.settle();
+return { after: [doc.layer, doc.layerName], holder: tree[1].name, notices: notices().length };
+""", tmp_path)
+
+    assert seen == {"after": ["#2/1", "line"], "holder": "armL", "notices": 0}
+
+
+def test_a_shared_name_with_a_layer_added_elsewhere_is_given_up_and_said(tmp_path):
+    """Left as it is (L2): telling which `body` is which through an unrelated addition
+    would need the stack diffed, so the page takes the top layer and says so."""
+    seen = _run(_TREE + """
+tree = [{ name: "body" }, { name: "body" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+tree.push({ name: "new" });
+await openFile(doc.file, true);
+return { after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen == {"after": ["#3", "new"], "notices": 1}
+
+
+def test_a_copy_just_made_is_drawn_on_only_while_the_stack_is_as_expected(tmp_path):
+    seen = _run(_TREE + """
+tree = [{ name: "a" }, { name: "b" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+$("duplayer").onclick(); await T.settle();
+const kept = [doc.layer, doc.layerName, notices().length];
+T.route("/api/layer", (q) => {           // the second copy, and something added outside
+  tree.splice(2, 0, { name: "a Copy Copy" }); tree.push({ name: "outside" });
+  return { status: 200, body: { text: "{}" } };
+});
+$("duplayer").onclick(); await T.settle();
+return { kept, after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen["kept"] == ["#2", "a Copy", 0]
+    assert seen["after"] == ["#5", "outside"] and seen["notices"] == 1
+
+
+def test_the_stack_the_page_expects_after_each_of_its_changes(tmp_path):
+    seen = _run("""
+const s = [{ name: "a" }, { name: "g", layers: [{ name: "x" }, { name: "y" }] }, { name: "b" }];
+const names = (shape) => JSON.stringify(
+  shape.map((e) => (e.layers ? [e.name, e.layers.map((l) => l.name)] : e.name)));
+return {
+  add: names(expectChange(s, { action: "add", name: "n" })),
+  remove: names(expectChange(s, { action: "remove", layer: "#2/1" })),
+  duplicate: names(expectChange(s, { action: "duplicate", layer: "#2/2" })),
+  duplicateGroup: names(expectChange(s, { action: "duplicate", layer: "#2" })),
+  rename: names(expectChange(s, { action: "rename", layer: "#3", name: "c" })),
+  move: names(expectChange(s, { action: "move", layer: "#1", value: 3 })),
+  hide: names(expectChange(s, { action: "visible", layer: "#1", value: false })),
+  missing: names(expectChange(s, { action: "remove", layer: "#9" })),
+  untouched: names(s),
+  chains: chainsOf(s).map((c) => c.address + "=" + c.chain.join(">")),
+  wild: [sameShape([{ name: null }], [{ name: "z" }]), sameShape([{ name: "a" }], [{ name: "z" }]),
+         sameShape([{ name: "g", layers: [] }], [{ name: "g" }]), sameChain(["g", null], ["g", "q"])],
+};
+""", tmp_path)
+
+    assert seen["add"] == '["a",["g",["x","y"]],"b","n"]'
+    assert seen["remove"] == '["a",["g",["y"]],"b"]'
+    assert seen["duplicate"] == '["a",["g",["x","y",null]],"b"]'
+    assert seen["duplicateGroup"] == '["a",["g",["x","y"]],[null,["x","y"]],"b"]'
+    assert seen["rename"] == '["a",["g",["x","y"]],"c"]'
+    assert seen["move"] == '[["g",["x","y"]],"b","a"]'
+    assert seen["hide"] == seen["untouched"] == seen["missing"]
+    assert seen["chains"] == ["#1=a", "#2/1=g>x", "#2/2=g>y", "#3=b"]
+    assert seen["wild"] == [True, False, False, True]
+
+
+def test_a_rename_by_the_page_is_expected_and_an_outside_change_with_it_is_caught(tmp_path):
+    """The page renames the layer drawn on, `a` at #1, to `x`, a name #2 has too, while
+    outside #2 is removed. The page expects [x, x, top] and reads [x, top]: with a name
+    shared and the stack not as expected, it cannot vouch for #1, and says so. A rename
+    with nothing else changed keeps the layer, unsaid."""
+    seen = _run(_TREE + """
+tree = [{ name: "a" }, { name: "x" }, { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+ask = async () => "x";
+await $("renlayer").onclick(); await T.settle();
+const plain = [doc.layer, doc.layerName, notices().length];
+tree = [{ name: "a" }, { name: "x" }, { name: "top" }];
+await openFile(doc.file, true); said.length = 0;
+pick("#1");
+T.route("/api/layer", (q) => {
+  tree[0].name = q.body.name; tree.splice(1, 1);
+  return { status: 200, body: { text: "{}" } };
+});
+await $("renlayer").onclick(); await T.settle();
+return { plain, after: [doc.layer, doc.layerName], notices: notices().length };
+""", tmp_path)
+
+    assert seen["plain"] == ["#1", "x", 0]
+    assert seen["after"] == ["#2", "top"] and seen["notices"] == 1
