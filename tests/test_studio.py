@@ -2841,6 +2841,92 @@ console.log(JSON.stringify({
     assert turned["tall"] == {"x": 2, "y": 5, "w": 5, "h": 2}
 
 
+def test_the_preview_turns_about_the_same_centre_the_built_box_has():
+    """A handle dragged is drawn about the centre the build turns about, so letting go does
+    not move the float half a pixel. A quarter turn fills the turned box, so that is its
+    box's centre (odd by even sizes put it half a pixel from the scaled box's centre); any
+    other angle is turned about the scaled box's own centre, whatever frame is around it."""
+    # overlayCarry takes a destructured parameter, which `_page_functions` cannot skip past.
+    script = web.page().decode()
+    start = script.index("function overlayCarry(")
+    overlay = script[start:script.index("\n}\n", start) + 3]
+    got = _node(_page_functions("angleOf", "angleFrame", "angleBox", "turnedBox") + overlay + """
+const cases = [[3, 4, 90], [4, 3, 270], [2, 2, 45], [3, 4, 45], [5, 2, 135],
+               [3, 4, 30], [5, 2, 200.5]];
+const out = [];
+for (const [w, h, angle] of cases) {
+  const t = { x: 10, y: 10, w, h, fx: false, fy: false, angle };
+  const calls = [];
+  const ctx = new Proxy({}, {
+    get: (_, name) => (name === "translate" ? (x, y) => calls.push([x, y]) : () => {}),
+    set: () => true,
+  });
+  const c = { r: { x: 10, y: 10, w, h }, t, sketch: true, lifted: {}, note: "", gone: null };
+  globalThis.shownCarry = () => c;
+  overlayCarry(ctx, { L: { ox: 0, oy: 0, cell: 1 }, thick: 1 });
+  const b = angleBox(t, angle);
+  out.push({ w, h, angle, drawn: calls[0], box: [b.x + b.w / 2, b.y + b.h / 2],
+             own: [10 + w / 2, 10 + h / 2] });
+}
+console.log(JSON.stringify(out));
+""")
+
+    for case in got:
+        quarter = case["angle"] in (90, 270)
+        want = case["box"] if quarter else case["own"]
+        assert case["drawn"] == want, (
+            f"preview centre {case['drawn']} is not {want} "
+            f"for {case['w']}x{case['h']} at {case['angle']} degrees")
+    # The cases tell the two centres apart: each has them half a pixel apart.
+    assert all(case["box"] != case["own"] for case in got if case["angle"] in (90, 270, 45, 135))
+
+
+def test_each_pixel_of_the_preview_lands_where_the_build_puts_it():
+    """The rule held by behaviour, through the page's own build: every source pixel's place
+    in the preview (the turn `overlayCarry` draws) is compared with where `nearestRows`
+    put it in the built box. Nearest sampling moves single pixels, but on average they sit
+    where the preview has them; a centre half a pixel off moves the average half a pixel.
+    Each case here has the two centres apart (a picture as small as 2 x 2 at 45 degrees
+    loses pixels to the sampling, which moves the average by itself)."""
+    script = web.page().decode()
+    start = script.index("function overlayCarry(")
+    overlay = script[start:script.index("\n}\n", start) + 3]
+    got = _node(_page_functions("angleOf", "angleFrame", "angleBox", "turnedBox", "turnedRows",
+                                "angleRows", "nearestRows") + overlay + """
+const out = [];
+for (const [w, h, angle] of [[3, 4, 90], [5, 2, 270], [6, 3, 30], [9, 7, 45], [8, 5, 135], [9, 4, 200.5]]) {
+  const t = { x: 10, y: 10, w, h, fx: false, fy: false, angle };
+  let at = null, turn = 0;
+  const ctx = new Proxy({}, {
+    get: (_, name) => (name === "translate" ? (x, y) => { at = [x, y]; }
+      : name === "rotate" ? (r) => { turn = r; } : () => {}),
+    set: () => true,
+  });
+  const c = { r: { x: 10, y: 10, w, h }, t, sketch: true, lifted: {}, note: "", gone: null };
+  globalThis.shownCarry = () => c;
+  overlayCarry(ctx, { L: { ox: 0, oy: 0, cell: 1 }, thick: 1 });
+  const rows = Array.from({ length: h }, (_, j) => Array.from({ length: w }, (_, i) => j * w + i));
+  const built = nearestRows(rows, angle, -1), b = angleBox(t, angle);
+  const cos = Math.cos(turn), sin = Math.sin(turn);
+  let dx = 0, dy = 0, n = 0;
+  built.forEach((row, ty) => row.forEach((id, tx) => {
+    if (id < 0) return;
+    const u = id % w + 0.5 - w / 2, v = Math.floor(id / w) + 0.5 - h / 2;
+    dx += b.x + tx + 0.5 - (at[0] + u * cos - v * sin);
+    dy += b.y + ty + 0.5 - (at[1] + u * sin + v * cos);
+    n += 1;
+  }));
+  out.push({ w, h, angle, mean: [dx / n, dy / n] });
+}
+console.log(JSON.stringify(out));
+""")
+
+    for case in got:
+        assert all(abs(d) < 0.25 for d in case["mean"]), (
+            f"the preview of {case['w']}x{case['h']} at {case['angle']} degrees sits "
+            f"{case['mean']} from the built pixels on average")
+
+
 # The page's pure selection functions, with what they read from the page stubbed.
 _SELECTION_FUNCTIONS = (
     "line", "lineWalk", "onCanvas", "trimmed", "fullMask", "clipped", "masked", "outlineMask",
