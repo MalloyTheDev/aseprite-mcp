@@ -4677,6 +4677,48 @@ return { queued, writesBefore, writes: edits().length - before, said: heard(), c
         assert expected in seen["said"][0]
 
 
+def test_play_pressed_while_an_enter_is_still_being_read_says_the_transform_is_being_applied(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+const gate = T.deferred();
+const rows = Array.from({ length: 4 }, () => Array(4).fill("#ff0000ff"));
+T.route("/api/pixels", async () => { await gate.promise; return { status: 200, body: { rows } }; });
+select(8, 8, 11, 11);
+press("ArrowRight"); await settle();
+key("Enter"); await settle();
+const queued = Boolean(carry && carry.whenRead);
+heard();
+await play(); await settle();
+const out = { queued, said: heard() };
+gate.go(); await settle(); await settle();
+return out;
+"""), tmp_path)
+
+    assert seen["queued"] is True
+    assert len(seen["said"]) == 1 and "being applied" in seen["said"][0], seen["said"]
+
+
+def test_a_flip_pressed_while_a_handle_is_dragged_is_refused_with_a_message_and_writes_nothing(tmp_path):
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+fire("pointerdown", at(12, 12));
+for (let i = 1; i <= 4; i++) fire("pointermove", at(12 + i, 12 + i));
+await settle();
+heard();
+const before = edits().length;
+const dragging = Boolean(drag.xform);
+$("fliph").onclick(); await settle();
+const out = { dragging, writes: edits().length - before, said: heard(), still: Boolean(drag.xform) };
+fire("pointerup", at(16, 16)); await settle();
+return out;
+"""), tmp_path)
+
+    assert seen["dragging"] is True and seen["still"] is True
+    assert seen["writes"] == 0, "the flip is not sent"
+    assert seen["said"] == ["Finish dragging the transform handle first."], seen["said"]
+
+
 def test_copy_of_a_float_partly_off_the_canvas_is_cut_and_paste_puts_back_what_was_shown(tmp_path):
     seen = _run(_xform("""
 const pic = sprite(40, 40); block(pic); await settle();

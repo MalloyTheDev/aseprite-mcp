@@ -517,8 +517,8 @@ where it began writes nothing.
 **What cancels it.** Nothing is written when any of these happens: Esc (also in the
 middle of dragging a handle), **Cancel**, Ctrl+Z, Redo, another file, frame or layer, the
 sprite being read again, Claude's turn starting, and the selection being replaced. The
-last two, and a tool change that could not apply it, say so in a message; the others are
-your own doing. Delete cancels it and then
+last two, a tool change that could not apply it, and Ctrl+Z or Redo ("Transform cancelled")
+say so in a message; the others are your own doing. Delete cancels it and then
 erases the selection where it was before the transform.
 
 - **Ctrl+Z and Redo** with a transform floating cancel only the transform ("Transform

@@ -4499,7 +4499,13 @@ function playOrder() {
 }
 async function play() {
   if (doc.playing) { stopPlaying(); return; }
-  if (carrying()) { toast("Apply the transform (Enter) or cancel it (Escape) before playing."); return; }
+  const floating = carrying();
+  if (floating) {
+    // An Enter still waiting for the pixels to be read is applying the transform already.
+    toast(floating.whenRead === "commit" ? "The transform is being applied; play once it is written."
+      : "Apply the transform (Enter) or cancel it (Escape) before playing.");
+    return;
+  }
   const order = playOrder();
   if (order.length < 2) return;
   // From the frame on the stage if it is part of what plays, otherwise from the start.
@@ -5830,6 +5836,8 @@ $("deltag").onclick = () => {
 async function transformSprite(change, done, file) {
   const target = { file: file || doc.file };
   if (!target.file) return;
+  // A flip or turn of the whole sprite would be overwritten by the handle drag still under way.
+  if (drag.xform) { toast("Finish dragging the transform handle first."); return; }
   stopPlaying();
   if (!await manual("/api/transform", Object.assign({ file: target.file }, change), done)) return;
   if (doc.file === target.file) { sel.rect = null; sel.moving = null; }
