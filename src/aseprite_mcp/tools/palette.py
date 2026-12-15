@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..app import mcp
 from ..core import indexed, quality, quantization, ramps
-from ..core.errors import ValidationFailed
+from ..core.errors import ValidationFailed, shown
 from ..core.limits import (
     MAX_ASSESS_PIXELS,
     MAX_COLOR_LIST_LENGTH,
@@ -493,6 +493,16 @@ def generate_ramp(
     Args:
         filename: If set with apply, write the ramp into that sprite's palette.
         apply: "none" (just return), "append" (add to palette), or "replace".
+        sat_curve: How saturation changes along the ramp. "linear" (the default) scales
+            it steadily from the dark end to the light end by `saturation_shift` percent.
+            "peak" holds the base saturation in the midtone and lets it fall toward both
+            ends, which is how a hand-built ramp reads: highlights desaturate toward the
+            light and deep shadows toward the ambient colour. Any other value is refused,
+            and the error names these two.
+        easing: How lightness is spaced. "linear" (the default) takes equal steps in HLS
+            lightness. "perceptual" bunches the dark steps, because equal HLS steps are
+            not equal steps to the eye and a linear ramp has a muddy shadow end. Any
+            other value is refused, and the error names these two.
         chroma: The saturation the ramp holds, 0 to 1, in place of the base colour's own.
             **HLS saturation**, which is what `colorsys.rgb_to_hls` reports and not the
             HSV saturation an eyedropper usually shows. The two part company at the light
@@ -549,9 +559,14 @@ def generate_ramp(
         # to none. `saturation_shift` and `sat_curve` still shape the ramp around this.
         sat = float(chroma)
     if sat_curve not in ("linear", "peak"):
-        raise ValidationFailed('sat_curve must be "linear" or "peak".')
+        raise ValidationFailed(
+            f'sat_curve is {shown(sat_curve)}; it must be "linear" (saturation changes evenly from '
+            'one end of the ramp to the other) or "peak" (saturation highest in the midtone '
+            'and falling toward both ends).')
     if easing not in ("linear", "perceptual"):
-        raise ValidationFailed('easing must be "linear" or "perceptual".')
+        raise ValidationFailed(
+            f'easing is {shown(easing)}; it must be "linear" (equal steps of lightness) or '
+            '"perceptual" (closer steps at the dark end).')
 
     shadow_h = colorsys.rgb_to_hls(*_unit_rgb(shadow_hue))[0] if shadow_hue else None
     light_h = colorsys.rgb_to_hls(*_unit_rgb(light_hue))[0] if light_hue else None
@@ -627,7 +642,8 @@ def _apply_palette(filename: str | None, colors: list[str], apply: str) -> dict 
     if apply == "none":
         return None
     if apply not in ("append", "replace"):
-        raise ValidationFailed('apply must be "none", "append", or "replace"')
+        raise ValidationFailed(
+            f'apply is {shown(apply)}; it must be "none", "append", or "replace".')
     if not filename:
         raise ValidationFailed("filename is required when apply is not 'none'.")
     args = {
@@ -716,7 +732,9 @@ def ramp_between(
         remedy=f"A ramp of more than {MAX_COLOR_LIST_LENGTH} shades exceeds a palette.",
     )
     if easing not in ("linear", "perceptual"):
-        raise ValidationFailed('easing must be "linear" or "perceptual".')
+        raise ValidationFailed(
+            f'easing is {shown(easing)}; it must be "linear" (equal steps of lightness) or '
+            '"perceptual" (closer steps at the dark end).')
 
     colors = ramps.interpolate(
         (parsed_shadow["r"], parsed_shadow["g"], parsed_shadow["b"]),

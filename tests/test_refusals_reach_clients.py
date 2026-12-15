@@ -104,3 +104,100 @@ def test_a_colour_that_does_not_parse_arrives_with_the_accepted_forms(monkeypatc
                                 "width": 2, "height": 2, "color": "nope"})
     message = str(excinfo.value)
     assert "ValueError" in message and "'nope'" in message and "#RRGGBB" in message
+
+
+# ---- #261: each refusal of generate_ramp and shade_region_by_light says what was wrong ----
+_RAMP4 = ["#202020", "#606060", "#a0a0a0", "#e0e0e0"]
+
+
+def _no_launch(monkeypatch):
+    """Every case below is refused, or accepted, before Aseprite would be launched."""
+    from aseprite_mcp.tools import palette, shading
+
+    launched = []
+
+    def launch(*_args, **_kwargs):
+        launched.append(True)
+        return {}
+    monkeypatch.setattr(palette, "run_lua", launch)
+    monkeypatch.setattr(shading, "run_ramp_lua", launch)
+    return launched
+
+
+@pytest.mark.parametrize("tool, arguments, said", [
+    ("generate_ramp", {"sat_curve": "ease_out"}, ["'ease_out'", '"linear"', '"peak"']),
+    ("generate_ramp", {"easing": "ease"}, ["'ease'", '"linear"', '"perceptual"']),
+    ("ramp_between", {"easing": "smooth"}, ["'smooth'", '"linear"', '"perceptual"']),
+    ("generate_ramp", {"apply": "merge", "filename": "r/a.aseprite"},
+     ["'merge'", '"none"', '"append"', '"replace"']),
+    ("generate_ramp", {"base_color": "#12"}, ["'#12'", "#RRGGBB", "#RGB"]),
+    ("generate_ramp", {"shadow_hue": "1,2"}, ["'1,2'", "'r,g,b'"]),
+    ("generate_ramp", {"light_hue": "1,x,3"}, ["'1,x,3'", "0 to 255"]),
+    ("shade_region_by_light", {"ramp": _RAMP4[:2]}, ["2 colour", "at least 3"]),
+    ("shade_region_by_light", {"ambient": 1.5}, ["ambient is 1.5", "between 0 and 1"]),
+    ("shade_region_by_light", {"rim": -1}, ["rim is -1", "between 0 and 1"]),
+    ("shade_region_by_light", {"light_z": 2}, ["light_z is 2", "between 0 and 1"]),
+    ("shade_region_by_light", {"bulge": 0}, ["bulge is 0", "greater than 0"]),
+    ("shade_region_by_light", {"tolerance": -1.5}, ["tolerance is -1.5", "0 or more"]),
+])
+def test_each_ramp_and_shading_refusal_names_the_value_and_what_is_accepted(
+        monkeypatch, tool, arguments, said):
+    launched = _no_launch(monkeypatch)
+    base = {"generate_ramp": {"base_color": "#4a4a5e"},
+            "ramp_between": {"shadow_color": "#101020", "light_color": "#f0e0c0"},
+            }.get(tool, {"filename": "r/x.aseprite", "ramp": _RAMP4})
+    with pytest.raises(ToolError) as excinfo:
+        call(tool, {**base, **arguments})
+    message = str(excinfo.value)
+    assert all(part in message for part in said), message
+    assert not launched
+
+
+def test_the_generate_ramp_call_from_261_without_the_bad_curve_succeeds(monkeypatch):
+    _no_launch(monkeypatch)
+    call_args = {"base_color": "#4a4a5e", "steps": 6, "shadow_hue": "#2a1f3a",
+                 "light_hue": "#9aa0a8", "light_range": 0.72}
+    for curve in ("linear", "peak"):
+        assert "colors" in str(call("generate_ramp", {**call_args, "sat_curve": curve}))
+
+
+@pytest.mark.parametrize("tolerance", [24.0, 24, 0.5, "24.0", "24"])
+def test_shade_region_by_light_takes_a_float_tolerance_and_a_numeric_string(monkeypatch, tolerance):
+    """The server accepts both; a client that answers 'expected number, received string'
+    refused the call itself, against the published schema, which says "number"."""
+    from aseprite_mcp.app import mcp as server
+
+    launched = _no_launch(monkeypatch)
+    try:
+        call("shade_region_by_light", {"filename": "r/x.aseprite", "ramp": _RAMP4,
+                                       "base_color": "#606060", "tolerance": tolerance})
+    except ToolError as exc:          # the stub answers nothing a real launch would
+        assert "tolerance" not in str(exc), str(exc)
+    assert launched, "the call got past argument checking to the launch"
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    schema = tools["shade_region_by_light"].input_schema["properties"]["tolerance"]
+    assert schema.get("type") == "number"
+
+
+_HUGE = "q" * 200_000
+
+
+@pytest.mark.parametrize("tool, arguments, accepted", [
+    ("generate_ramp", {"base_color": "#4a4a5e", "sat_curve": _HUGE}, '"peak"'),
+    ("generate_ramp", {"base_color": "#4a4a5e", "easing": _HUGE}, '"perceptual"'),
+    ("generate_ramp", {"base_color": "#4a4a5e", "apply": _HUGE, "filename": "r/a.aseprite"},
+     '"replace"'),
+    ("ramp_between", {"shadow_color": "#101020", "light_color": "#f0e0c0", "easing": _HUGE},
+     '"perceptual"'),
+    ("generate_ramp", {"base_color": "#" + _HUGE}, "#RRGGBB"),
+    ("generate_ramp", {"base_color": _HUGE}, "#RRGGBB"),
+    ("generate_ramp", {"base_color": "1,2," + _HUGE}, "'r,g,b'"),
+])
+def test_a_huge_value_is_not_echoed_whole_into_the_refusal(monkeypatch, tool, arguments,
+                                                           accepted):
+    _no_launch(monkeypatch)
+    with pytest.raises(ToolError) as excinfo:
+        call(tool, arguments)
+    message = str(excinfo.value)
+    assert len(message) < 600, len(message)
+    assert "characters in all" in message and accepted in message, message[:400]

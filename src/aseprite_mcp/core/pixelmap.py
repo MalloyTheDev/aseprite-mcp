@@ -26,7 +26,7 @@ inventing a tidier format.
 """
 from __future__ import annotations
 
-from .errors import ValidationFailed
+from .errors import SHOWN_VALUE_LIMIT, ValidationFailed
 from .limits import MAX_CANVAS_DIMENSION, MAX_PIXEL_LIST_LENGTH
 
 # The character the read side emits for a pixel with zero alpha, and the one a caller can
@@ -172,14 +172,7 @@ def expand(rows, legend, origin_x: int = 0, origin_y: int = 0) -> dict:
     for row_index, row in enumerate(lines):
         for col_index, symbol in enumerate(row):
             if symbol not in resolved:
-                known = "".join(sorted(k for k in resolved if k != TRANSPARENT_CHAR))
-                raise ValidationFailed(
-                    f"rows[{row_index}][{col_index}] is {symbol!r}, which the legend does "
-                    f"not define. The legend has {known!r} plus "
-                    f"{TRANSPARENT_CHAR!r} for a pixel to leave alone. A character with "
-                    "no colour is refused rather than skipped, because a typo in a grid "
-                    "would otherwise paint nothing and report success."
-                )
+                raise _undefined(row_index, col_index, symbol, resolved)
             colour = resolved[symbol]
             if colour is None:
                 transparent += 1
@@ -188,20 +181,114 @@ def expand(rows, legend, origin_x: int = 0, origin_y: int = 0) -> dict:
                            "color": colour})
             used[colour] = used.get(colour, 0) + 1
 
-    if not pixels:
+    _check_drawn(len(pixels), width, height, transparent)
+    return {
+        "pixels": pixels,
+        "width": width,
+        "height": height,
+        "transparent": transparent,
+        "colors_used": used,
+    }
+
+
+def _undefined(row_index: int, col_index: int, symbol: str, resolved: dict) -> ValidationFailed:
+    """The refusal for a cell whose character the legend does not define."""
+    known = "".join(sorted(k for k in resolved if k != TRANSPARENT_CHAR))
+    return ValidationFailed(
+        f"rows[{row_index}][{col_index}] is {symbol!r}, which the legend does "
+        f"not define. The legend has {_keys_shown(known)} plus "
+        f"{TRANSPARENT_CHAR!r} for a pixel to leave alone. A character with "
+        "no colour is refused rather than skipped, because a typo in a grid "
+        "would otherwise paint nothing and report success."
+    )
+
+
+def _keys_shown(known: str) -> str:
+    """The legend's keys for a refusal: all of them as before when they fit in
+    `SHOWN_VALUE_LIMIT`, otherwise the first ones that fit and how many there are."""
+    text = repr(known)
+    if len(text) <= SHOWN_VALUE_LIMIT:
+        return text
+    head = known[:SHOWN_VALUE_LIMIT]
+    while len(repr(head)) > SHOWN_VALUE_LIMIT:
+        head = head[:-1]
+    return f"{head!r} and {len(known) - len(head):,} more ({len(known):,} keys in all)"
+
+
+def _check_drawn(drawn: int, width: int, height: int, transparent: int) -> None:
+    """Refuse a map that draws nothing, or more pixels than one call may."""
+    if not drawn:
         raise ValidationFailed(
             f"the map is {width}x{height} and every one of its {transparent} cells is "
             "transparent, so it would draw nothing. Give it at least one colour, or do "
             "not call this."
         )
-    if len(pixels) > MAX_PIXEL_LIST_LENGTH:
+    if drawn > MAX_PIXEL_LIST_LENGTH:
         raise ValidationFailed(
-            f"the map describes {len(pixels)} pixels to draw; the maximum per call is "
+            f"the map describes {drawn} pixels to draw; the maximum per call is "
             f"{MAX_PIXEL_LIST_LENGTH}. Split it into bands and draw them with an origin "
             "each."
         )
+
+
+# The characters a map is re-encoded in for the Lua side: printable ASCII without the two
+# that `core.luagen` escapes inside a string literal (the double quote and the backslash),
+# so an encoded row costs exactly one byte per code character in the script and is read
+# back with `string.byte` with no escape sequence in the way. Re-encoding is what lets a
+# legend use any character at all (a quote, a backslash, a NUL, "]]", a multi-byte
+# symbol such as an emoji) while the Lua side only ever sees single bytes.
+CODE_ALPHABET = "".join(chr(o) for o in range(32, 127) if chr(o) not in ('"', "\\"))
+_BASE = len(CODE_ALPHABET)
+
+
+def encode(rows, legend) -> dict:
+    """A character grid re-encoded for decoding in Lua, without one entry per pixel.
+
+    Takes exactly what `expand` takes, refuses exactly what it refuses with the same
+    message and in the same order, and reports the same counts; what differs is the
+    output. Each distinct character of the map gets a code of `cell` characters from
+    `CODE_ALPHABET` (one for up to 93 distinct characters, two for up to 8,649, and so on),
+    and `rows` is the map rewritten in those codes. `palette` is {code value: colour}
+    for the codes that draw, in the order each colour is first met reading the map row by
+    row, which is the order the old per-pixel list parsed them in; a code absent from it
+    is a cell left alone. For a one-character code the value is the code's byte, so the
+    Lua side can index the palette with `string.byte` directly.
+    """
+    lines, width, height = read_rows(rows)
+    resolved = _check_legend(legend)
+    for row_index, row in enumerate(lines):
+        if not resolved.keys() >= set(row):
+            col_index, symbol = next((i, ch) for i, ch in enumerate(row) if ch not in resolved)
+            raise _undefined(row_index, col_index, symbol, resolved)
+
+    joined = "".join(lines)
+    order = list(dict.fromkeys(joined))          # each character, first met first
+    counts = {symbol: joined.count(symbol) for symbol in order}
+    transparent = sum(counts[symbol] for symbol in order if resolved[symbol] is None)
+    used: dict[str, int] = {}
+    for symbol in order:
+        if resolved[symbol] is not None:
+            used[resolved[symbol]] = used.get(resolved[symbol], 0) + counts[symbol]
+    _check_drawn(len(joined) - transparent, width, height, transparent)
+
+    cell = 1
+    while _BASE ** cell < len(order):
+        cell += 1
+    table: dict[int, str] = {}
+    palette: dict[int, str] = {}
+    for number, symbol in enumerate(order):
+        digits, rest = [], number
+        for _ in range(cell):
+            rest, digit = divmod(rest, _BASE)
+            digits.append(CODE_ALPHABET[digit])
+        code = "".join(reversed(digits))
+        table[ord(symbol)] = code
+        if resolved[symbol] is not None:
+            palette[ord(code) if cell == 1 else number] = resolved[symbol]
     return {
-        "pixels": pixels,
+        "rows": [line.translate(table) for line in lines],
+        "cell": cell,
+        "palette": palette,
         "width": width,
         "height": height,
         "transparent": transparent,

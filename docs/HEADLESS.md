@@ -26,6 +26,7 @@ tool registration, see the [development guide](DEVELOPMENT.md).
 | change a user preference | **Dangerous** | Take it as a tool argument. Never write `app.preferences` |
 | scope an edit to a region across calls | Works, with care | The `.msk` sidecar in [`tools/selection.py`](../src/aseprite_mcp/tools/selection.py), and mask the write yourself |
 | keep state between calls | **No** | Each call is a fresh process. Put the state in the file or in an argument |
+| draw with Aseprite's own tools (`app.useTool`) | Works, but not used | Write the pixels yourself: [why](#why-the-server-draws-its-own-pixels-and-does-not-use-appusetool) |
 | run a menu command | Sometimes | Check it is not in [section 2](#2-returns-success-and-does-nothing) below, then test it |
 | use the frame `Sprite:newFrame(n)` hands back | **Returns the original** | Look the copy up as `spr.frames[n + 1]`: `copy_frame_after` in [`core/models.py`](../src/aseprite_mcp/core/models.py), and [section 7](#7-answers-that-are-not-what-they-look-like) |
 | fill the pixels a Background gains (convert a layer, grow the canvas) | **Uses the editor's colour bar** | Set the colour first; the prelude already starts every script from the factory colours ([section 4](#4-present-and-must-not-be-touched)) |
@@ -39,7 +40,7 @@ function (see section 3), so a nil check on it passes and tells you nothing.
 
 ## 1. Crashes the process
 
-Exit code `0xC0000005`, no file written, and nothing useful on stderr. A tool built on
+Exit code `0xC0000005`, no sprite file written, and nothing useful on stderr. A tool built on
 either of these does not fail, it disappears.
 
 - `app.useTool{ink=Ink.SHADING}`
@@ -75,7 +76,7 @@ returns, the result says `ok`, and nothing happened.
 | `app.command.Screenshot` | Re-verified: returned, sprite unchanged |
 | `app.command.UndoHistory` | Re-verified: returned, sprite unchanged |
 | `app.command.Scroll` | Re-verified: returned, sprite unchanged |
-| Symmetry preferences, as an input to `app.useTool` | Taken on trust; see the end of this file |
+| Symmetry preferences, as an input to `app.useTool` | Measured once, on an unsaved scratch sprite, and not to be repeated; see [the `app.useTool` section](#why-the-server-draws-its-own-pixels-and-does-not-use-appusetool) |
 
 Note what is *not* in this list: `Rotate{target="sprite"}` works, and is what
 `rotate_sprite` uses. The target is the whole difference, which is exactly the kind of
@@ -136,8 +137,10 @@ There is no safe wrapper here and no "restore it afterwards" version worth attem
 process can be killed on timeout between the write and the restore. Take the value as a
 tool argument instead.
 
-This is the one claim in this file that was deliberately **not** re-tested, because
-testing it is the harm.
+Global persistence is the one claim in this file that was deliberately **not** tested,
+because testing it is the harm. The single measurement that did write a preference (a
+document-scoped symmetry setting on an unsaved scratch sprite, in the `app.useTool` section
+below) was a narrower thing, and is not to be repeated either.
 
 **The colour bar is a different case, and it was measured.** `app.fgColor` and
 `app.bgColor` are the editor's state too, but here the trap is that a headless run *reads*
@@ -235,6 +238,74 @@ so where it does.
   unlike `Image:drawImage` with the default blend mode (the reason for `BlendMode.SRC` in
   `get_draw_image`), so the composite readers do not suffer that loss.
 
+## Why the server draws its own pixels and does not use `app.useTool`
+
+`app.useTool` drives Aseprite's own drawing tools (pencil, rectangle, eraser) from a script,
+and the server never calls it: every pixel goes through `Image:drawPixel` and its relatives.
+Whether `useTool` could be used was measured, and the answer is that it mostly works
+headless and is still not worth using. Issue
+[#259](https://github.com/MalloyTheDev/aseprite-mcp/issues/259) was closed as not planned on
+this evidence.
+
+Measured on **Aseprite 1.3.18.6, API version 41**, in `-b` mode (`app.isUIAvailable` is
+`false`), on a throwaway sprite per case:
+
+| Question | Result |
+| --- | --- |
+| Do the tools run at all? | Yes: pencil, filled rectangle, eraser, and a pencil on an indexed sprite all drew. |
+| Is the selection honoured? | Yes: a filled rectangle over a 64x64 sprite with a 16x16 selection painted 256 of 4,096 pixels. |
+| What does the default ink store? | A blend. Half-alpha red `(255, 0, 0, 128)` over opaque blue stored `(128, 0, 127, 255)`; a direct write stores `(255, 0, 0, 128)`. `ink=Ink.COPY_COLOR` stores the exact value `(255, 0, 0, 128)`. |
+| `Ink.SHADING`? | **The process ends with an access violation**, the same crash as in section 1, now reached through `useTool`. The shell that ran it reported "Segmentation fault" and exit code 139, which is 128 plus signal 11; the native Windows status for this fault is `0xC0000005` (access violation), the code section 1 gives. Only the batch process ended. |
+| Does symmetry apply? | Not shown to work. With a symmetry preference set on the document (`app.preferences.document(spr).symmetry`, mode and axis), one pixel was drawn and not two. The way it was set may differ from what the interface does, so this is "not shown", not "does not work". See the note below: this is the one measurement in this file that wrote a preference, and it is not to be repeated. |
+| What happens to the cel? | `useTool` trims the cel to what was drawn: the selected rectangle above left a cel of exactly 16x16 at (8, 8), where a direct write does not change the cel's size. |
+| Speed | 4,096 single-point calls took 0.056 s; 4,096 direct `drawPixel` writes took 0.001 s. |
+
+All of these were measured on 2026-12-15 on the build above, by scripts run through
+`aseprite -b --script`. The timings are one run each and are only good for their order of
+magnitude.
+
+**The two measurements that were not harmless, and what was checked afterwards.**
+
+- **Symmetry wrote a preference.** The script set `mode` and `x_axis` of the
+  document-scoped symmetry preference of an unsaved scratch sprite, then drew one point.
+  That is a write to `app.preferences`, the thing section 4 says not to do; it was done once
+  on a throwaway sprite to find out whether `useTool` honours symmetry, and it is not to be
+  repeated, in this form or any other. The settings folder (`%APPDATA%\Aseprite`) was read
+  afterwards without being modified: `aseprite.ini` still had its modification time from
+  before the measurement and contained no symmetry key, and no file anywhere in the folder
+  mentioned symmetry, including the per-document files, which are named after a saved
+  sprite's path and so do not exist for an unsaved one. Nothing about it persisted that
+  could be found. That says what a document-scoped write on an unsaved sprite did on this
+  build, and nothing about writes to the global preferences or to a saved sprite's
+  document, which stay as section 4 describes them.
+- **The shading ink crashed the process.** Each run that reached `Ink.SHADING` ended the
+  batch process and nothing else (the 2026-12-15 runs left four dumps), but the crash
+  handler leaves a minidump of about 300 KB
+  in `crashdb\reports` inside the same settings folder, so a run that reaches it leaves a
+  file behind. Do not run it again to see the crash twice; the finding is the crash.
+
+**Why it is not used.**
+
+- **Selection clipping is one shared function in the server.** `masked_out` in
+  [`core/luagen.py`](../src/aseprite_mcp/core/luagen.py) is the one place the mask is
+  consulted: the prelude's pixel writers call it before every write, and it counts what it
+  refuses, so `selection_applied` and `pixels_outside_selection` are true. A tool that drew
+  through `useTool` would have Aseprite clip it instead, in a way the counters could not
+  see. Two copies of the rule is what issue 199 was about.
+- **Exact stored values and cel geometry are what the tests and the showcase pin.** The
+  default ink blends, so a half-transparent colour would not be stored as given, and the
+  cel is trimmed, so a sprite's cels would change shape under the caller. Both can be
+  worked around (`Ink.COPY_COLOR`, resizing the cel back), but the workarounds are code
+  that exists only to undo what the tool does.
+- **Shading, dithering and gradients stay hand-written either way.** The shading ink
+  crashes and the gradient tool crashes (section 1), and the server computes its dithering
+  itself. So `useTool` would cover only the primitives that `drawPixel` already does in a
+  few lines.
+
+It would be reconsidered for something only it offers. Pixel-perfect freehand (the
+stroke-cleaning that removes the corner pixels of a diagonal line) is the example: the
+server has no equivalent, and reproducing it by hand is more work than calling the tool.
+
 ## The binary is the source of truth, not the documentation
 
 The shipped `data/gui.xml` next to the Aseprite executable declares **169 distinct
@@ -300,6 +371,10 @@ sprites in a temporary workspace:
 - The 169 commands in `data/gui.xml`, by counting distinct `command="..."` values in the
   shipped file.
 
+Measured on **2026-12-15**, same build, with `aseprite -b --script`, for the `app.useTool`
+section: every row of its table, including the one preference write and the one crash
+described there.
+
 Measured on **2026-10-05**, same build and route, for section 7 and the colour-bar
 paragraph in section 4: each claim by the probe described beside it, the colour bar by one
 run setting `app.bgColor` and the next reading it back.
@@ -307,14 +382,15 @@ run setting `app.bgColor` and the next reading it back.
 **Taken on trust from [#96](https://github.com/MalloyTheDev/aseprite-mcp/issues/96),
 on purpose:**
 
-- The two crashes in section 1. The finding *is* the crash; reproducing a `0xC0000005`
-  adds nothing and costs a lost process. What was re-checked is that `Ink.SHADING` exists,
-  so the call is still reachable and the guard against it is still needed.
+- The gradient tool crash in section 1. The finding *is* the crash; reproducing a
+  `0xC0000005` adds nothing and costs a lost process. (The shading ink crash was reached
+  through `useTool` in the 2026-12-15 runs, which left four crash dumps, as described in the
+  `app.useTool` section; it is not to be reached again.) What was re-checked is that `Ink.SHADING` exists, so the call is still reachable
+  and the guard against it is still needed.
 - `app.preferences` writes persisting to the user's configuration (section 4). Testing
-  this means doing the harmful thing.
-- Symmetry preferences not affecting `app.useTool`. Testing it requires writing
-  `app.preferences`, so it falls under the same refusal. The architecture does not depend
-  on the claim either way: mirroring is manual regardless.
+  this means doing the harmful thing. The one preference write that was measured, a
+  document-scoped symmetry setting on an unsaved sprite, found nothing persisted; it says
+  nothing about the global preferences.
 - That the official API documents roughly fifteen commands. The denominator (169) was
   counted; the numerator was not.
 

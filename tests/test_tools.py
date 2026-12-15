@@ -1,6 +1,8 @@
 """Integration tests covering the core tool surface. Require a real Aseprite
 install (skipped automatically otherwise; see conftest.py)."""
 
+import pytest
+
 from aseprite_mcp.tools import (
     cels,
     drawing,
@@ -90,6 +92,69 @@ def test_transforms():
     info = transform.rotate_sprite("t/tx.aseprite", 90)
     assert info["width"] == 6 and info["height"] == 10  # dims swap on 90deg
     transform.flip_sprite("t/tx.aseprite", "horizontal")
+
+
+# ---- #288: flip_sprite moves every pixel, on every layer and frame --------------------
+_FW, _FH = 7, 5          # odd and unequal, so a mirror that is off by one, or that swaps
+                         # the axes, lands a pixel somewhere it can be seen not to belong
+
+
+def _opaque(name, layer, frame):
+    """{(x, y): "#rrggbbaa"} for the opaque pixels of one cel, in sprite coordinates."""
+    rows = inspect.get_pixels(name, 0, 0, _FW, _FH, frame=frame, layer=layer)["pixels"]
+    return {(x, y): px.lower() for y, row in enumerate(rows) for x, px in enumerate(row)
+            if not px.lower().endswith("00")}
+
+
+def _flip_fixture(name):
+    """Two layers, two frames, one cel moved off the origin, no pixel on an axis of
+    symmetry and no two in mirrored places."""
+    sprite.create_sprite(name, _FW, _FH, "rgb", overwrite=True)
+    base = inspect.get_sprite_info(name)["layers"][0]["name"]
+    layers.add_layer(name, "top")
+    frames.add_frame(name)
+    drawing.draw_pixels(name, [{"x": 1, "y": 0, "color": "#ff0000"},
+                               {"x": 5, "y": 3, "color": "#00ff00"}], layer=base, frame=1)
+    drawing.draw_pixels(name, [{"x": 0, "y": 4, "color": "#0000ff"}], layer=base, frame=2)
+    drawing.draw_pixels(name, [{"x": 2, "y": 1, "color": "#ffff00"}], layer="top", frame=1)
+    drawing.draw_pixels(name, [{"x": 4, "y": 2, "color": "#ff00ff"}], layer="top", frame=2)
+    # The top layer's frame-1 cel is moved one right and one down, so its pixel is drawn at
+    # (3, 2): a flip that mirrored the cel's image but not its position would miss it.
+    at = cels.get_cel(name, "top", 1)["position"]
+    cels.set_cel_position(name, "top", 1, at["x"] + 1, at["y"] + 1)
+    expected = {
+        (base, 1): {(1, 0): "#ff0000ff", (5, 3): "#00ff00ff"},
+        (base, 2): {(0, 4): "#0000ffff"},
+        ("top", 1): {(3, 2): "#ffff00ff"},
+        ("top", 2): {(4, 2): "#ff00ffff"},
+    }
+    for (layer, frame), want in expected.items():
+        assert _opaque(name, layer, frame) == want, (layer, frame)
+    return expected
+
+
+@pytest.mark.parametrize("direction, mirror", [
+    ("horizontal", lambda x, y: (_FW - 1 - x, y)),
+    ("vertical", lambda x, y: (x, _FH - 1 - y)),
+    ("VERTICAL", lambda x, y: (x, _FH - 1 - y)),
+])
+def test_flip_sprite_moves_every_pixel_to_its_mirror(direction, mirror):
+    name = f"t/flip_{direction}.aseprite"
+    expected = _flip_fixture(name)
+    info = transform.flip_sprite(name, direction)
+    assert (info["width"], info["height"]) == (_FW, _FH)
+    for (layer, frame), before in expected.items():
+        after = _opaque(name, layer, frame)
+        assert after == {mirror(x, y): px for (x, y), px in before.items()}, (layer, frame)
+
+
+def test_flipping_twice_puts_every_pixel_back():
+    name = "t/flip_twice.aseprite"
+    expected = _flip_fixture(name)
+    for direction in ("horizontal", "vertical", "vertical", "horizontal"):
+        transform.flip_sprite(name, direction)
+    for (layer, frame), before in expected.items():
+        assert _opaque(name, layer, frame) == before, (layer, frame)
 
 
 def test_export(tmp_path):

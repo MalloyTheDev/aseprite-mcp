@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import pytest
 
+from aseprite_mcp.core import quality
 from aseprite_mcp.core.errors import ValidationFailed
 from aseprite_mcp.tools import drawing, frames, inspect, sprite, workflow
 from aseprite_mcp.tools.common import resolve_path
@@ -218,7 +219,19 @@ def test_an_unknown_subject_is_refused_before_anything_launches_or_is_written(mo
         raise AssertionError("Aseprite was launched for a subject that is refused")
     monkeypatch.setattr(inspect, "run_lua", refuse)
     with pytest.raises(ValidationFailed) as excinfo:
-        workflow.export_game_asset_bundle("gate/any.aseprite", subject="icon")
+        workflow.export_game_asset_bundle("gate/any.aseprite", subject="portrait")
     message = str(excinfo.value)
-    assert '"character"' in message and '"prop"' in message, message
+    assert all(f'"{name}"' in message for name in quality.SUBJECTS), message
     assert not resolve_path("any_bundle").exists()
+
+
+@pytest.mark.parametrize("subject", ["icon", "tile"])
+def test_an_outline_free_vase_is_bundled_as_an_icon_or_a_tile(subject):
+    """#253: both are judged as a prop by the gate, so the keyline defect a character draws
+    does not refuse them, and the off-ramp defect still does."""
+    name = _vase(f"gate/vase_{subject}.aseprite")
+    manifest = workflow.export_game_asset_bundle(name, ramp=VASE_RAMP, subject=subject)
+    assert manifest["assessment"]["defects"] == [] and manifest["warnings"] == []
+    stray = _vase(f"gate/vase_{subject}_stray.aseprite", stray="#ff0080")
+    with pytest.raises(ValidationFailed, match="off the declared ramp"):
+        workflow.export_game_asset_bundle(stray, ramp=VASE_RAMP, subject=subject)

@@ -277,8 +277,10 @@ Args:
     check_cvd: Also measure through red-green and blue-yellow colour vision
         deficiency and report colours that collapse into one. Off by default: it
         costs about half again as much.
-    subject: "character" (the default) or "prop". "prop" drops the limb and keyline
-        readings, which would read a vase's waist as separate masses. Anything else
+    subject: "character" (the default), "prop", "icon" or "tile". "prop" drops the
+        limb and keyline readings, which would read a vase's waist as separate masses;
+        "icon" is judged the same way. "tile" also drops the readings about filling,
+        centring and touching the canvas, and turns on `check_tiling`. Anything else
         is refused.
 
 One Aseprite launch; returns measurements only, no pixels, so it is cheap after
@@ -1534,6 +1536,14 @@ Args:
 Returns the usual write counters plus `map_width`, `map_height`,
 `pixels_transparent` (cells left alone) and `colors_used`.
 
+**Size.** The map costs one character per pixel in the call itself, so it suits a
+sprite up to about 128x128 (16,384 characters); one call draws at most 65,536 pixels,
+and a bigger map is refused with a suggestion to split it into bands. For larger work:
+author it small and enlarge it with `scale_sprite` (`method="nearest"` keeps the
+pixels square); build repeating ground from tiles (`create_tileset_project`,
+`paint_tile_pixels`, `set_tiles`); and for a symmetric subject draw one half and copy
+it across with `mirror_layer`, or place mirrored pixels with `draw_symmetric_pixels`.
+
 Coordinates: (0, 0) is the top-left pixel. x grows right, y grows DOWN. A span given as
 position plus size covers x .. x + width - 1, so width is a count of pixels, not an
 offset to the far edge.
@@ -1973,6 +1983,11 @@ Outline a shape in colours drawn from its own ramp, not one flat colour.
 Pixel artists vary the outline: darker where the form turns away from the light,
 and often dropped entirely on the lit side so the shape breathes.
 
+This is the keyline, drawn after shading, not the silhouette the shading pass needs
+in order to have a form. Its pixels come from `ramp`, so a conformance check that
+requires the ramp still passes. `add_outline` with a colour off that ramp does not.
+`normalize_edge_runs` is a separate cleanup of an edge that is already there.
+
 Args:
     ramp: Colours darkest first. Outline pixels come from here.
     mode: "colormatched" takes each outline pixel from the adjacent interior colour
@@ -2126,8 +2141,16 @@ from the light, and optional rim light. Every output pixel comes from `ramp`.
 
 Scope it to one material, with `base_color`, a selection first (`select_by_color`),
 or both: one pass over a sword turns steel, brass and leather into the same colours.
-It reads depth from the outline, so forms drawn as one flat shape (a head over a
-torso) shade as one mass; shade them as separate regions.
+It reads depth from the filled silhouette, so forms drawn as one flat shape (a head
+over a torso) shade as one mass; shade them as separate regions.
+
+"Outline" names three different operations. The silhouette, the filled shape this
+pass measures, has to exist before the shade. The keyline, a darker edge added for
+separation, comes afterwards (`outline_smart`, or `add_outline`).
+`normalize_edge_runs` only tidies an edge that already exists. A shading pass that
+runs after a keyline is on the sprite has to stay scoped with `base_color` or a
+selection: an unscoped pass treats the keyline as more of the fill and repaints it.
+A keyline whose colour is not on `ramp` then fails a palette-conformance check.
 
 Args:
     ramp: Colours darkest first, as from `generate_ramp`. Output uses only these.
@@ -2330,9 +2353,13 @@ Args:
         source. Defaults to `tolerance`, and it wants to be **tight** for the reason
         `contact_shadow` documents at `occluder_tolerance`: the source is a flat colour
         you named, while `tolerance` has to stay loose enough for shaded art that
-        varies, and one number cannot be both. The result warns when `source_color`
-        cannot be told apart from a ramp entry, because then the surface is partly its
-        own source and the light spreads from the wrong pixels.
+        varies, and one number cannot be both. When `source_color` cannot be told apart
+        from a ramp entry, the surface is partly its own source and the light spreads
+        from the wrong pixels, so with this left at its default the call either tightens
+        it to half the distance to the nearest ramp entry (and says so) or, when the
+        source is itself a ramp step, refuses before changing anything. Passing it
+        explicitly proceeds, with a warning. A source or ramp entry given as
+        `index:N` cannot be checked before the file is open; the result says so.
     layer: The layer whose surface is lit, and the one written (default: top layer).
     frame: Target frame, 1-based.
 
@@ -2577,7 +2604,11 @@ that says whether a pass tapered or switched, since a switch leaves the entries 
 its two widths empty.
 
 For an outline in colours taken from the artwork's own ramp rather than one flat
-colour, see `outline_smart`, which varies hue instead of width.
+colour, see `outline_smart`, which varies hue instead of width. Drawn after shading,
+a flat colour that is not a step of that ramp drops palette conformance. This
+keyline is not the filled silhouette `shade_region_by_light` measures, which has to
+exist before the shade, and it is not `normalize_edge_runs`, which only tidies an
+edge that is already there.
 
 A Background is refused, in either colour mode: every pixel on one is drawn, so an
 outline has no empty pixel to go into or grow from. Outline the art on its own layer;
@@ -3390,6 +3421,16 @@ hue shifting: cool shadows / warm highlights) and scaling saturation by
 Args:
     filename: If set with apply, write the ramp into that sprite's palette.
     apply: "none" (just return), "append" (add to palette), or "replace".
+    sat_curve: How saturation changes along the ramp. "linear" (the default) scales
+        it steadily from the dark end to the light end by `saturation_shift` percent.
+        "peak" holds the base saturation in the midtone and lets it fall toward both
+        ends, which is how a hand-built ramp reads: highlights desaturate toward the
+        light and deep shadows toward the ambient colour. Any other value is refused,
+        and the error names these two.
+    easing: How lightness is spaced. "linear" (the default) takes equal steps in HLS
+        lightness. "perceptual" bunches the dark steps, because equal HLS steps are
+        not equal steps to the eye and a linear ramp has a muddy shadow end. Any
+        other value is refused, and the error names these two.
     chroma: The saturation the ramp holds, 0 to 1, in place of the base colour's own.
         **HLS saturation**, which is what `colorsys.rgb_to_hls` reports and not the
         HSV saturation an eyedropper usually shows. The two part company at the light
@@ -4405,11 +4446,12 @@ Args:
     allow_defects: Bundle even when the assessment finds a defect (default False).
         The defects are then the manifest's `warnings`, and `assessment.waived` is
         true.
-    subject: "character" (the default) or "prop", as `assess_sprite` takes it. A
-        prop is not given the limb or keyline readings, so a vase or a lantern whose
-        narrowings are its shape is not refused for a missing keyline between masses
-        it does not have; a pixel off `ramp` still refuses it. Anything else is
-        refused before anything is launched or written.
+    subject: "character" (the default), "prop", "icon" or "tile", as `assess_sprite`
+        takes it. A prop or an icon is not given the limb or keyline readings, so a
+        vase or a lantern whose narrowings are its shape is not refused for a missing
+        keyline between masses it does not have; a tile is spared those and the
+        canvas-placement readings as well. A pixel off `ramp` still refuses any of
+        them. Anything else is refused before anything is launched or written.
 
 Returns a ``workflow_manifest.v1`` manifest (the same object is also written to
 disk as manifest.json inside the bundle).
@@ -4528,6 +4570,39 @@ a tile multiple), is the colour mode allowed, are frame counts / required animat
 tags present, is the background transparent, is the palette within budget, do
 expected export files exist, and is sprite-sheet metadata readable, plus soft
 warnings for oversized canvases, missing tags, and default/blank layer names.
+Those warnings run even when every criterion below is left unset.
+
+Args:
+    filename: The sprite to check, as a path relative to the workspace.
+    expected_width: Canvas width in pixels. Enforced as an exact match. Omit it
+        and the width is not checked.
+    expected_height: Canvas height in pixels. Enforced as an exact match. Omit it
+        and the height is not checked.
+    tile_multiple: A positive pixel count. Both width and height must divide
+        evenly by it, the way a tile sheet does. Omit it and the check is skipped.
+        Zero is treated as omitted.
+    allowed_color_modes: Colour modes the sprite may use, matched exactly against
+        the lowercase names `get_sprite_info` reports: "rgb", "gray", "indexed"
+        or "tilemap". "RGB" does not match "rgb", and "grayscale" does not match
+        "gray". Omit it and any mode is allowed.
+    min_frames: Fewest frames the sprite may have, counting the frame it already
+        has, so 1 accepts a still. Omit it and there is no minimum.
+    max_frames: Most frames the sprite may have, inclusive. Omit it and there is
+        no maximum.
+    required_tags: Animation tag names that must all be present, matched exactly.
+        Omit it and no tag is required. A multi-frame sprite with no tags at all
+        still draws a warning, whether or not this is set.
+    require_transparent_background: When true, all four canvas corners must be
+        fully transparent (alpha 00). The default, false, does not check. If the
+        corners cannot be read, that is a warning and the sprite still passes.
+    max_palette_size: Most palette entries allowed, compared with the size the
+        sprite reports. Omit it and the palette is not budgeted.
+    expected_exports: Paths, relative to the workspace, of files that must
+        already exist, such as a PNG or GIF this sprite was meant to produce.
+        An empty list passes. Omit it and exports are not checked.
+    spritesheet_data: Path, relative to the workspace, of sprite-sheet JSON
+        metadata, such as the file `export_spritesheet` writes for `data_output`.
+        It must exist and parse as JSON. Omit it and metadata is not checked.
 
 All criteria are optional; only the ones you pass are enforced. Returns a
 ``workflow_manifest.v1`` manifest (kind "validation") with a `validation` section

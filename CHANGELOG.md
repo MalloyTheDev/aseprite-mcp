@@ -435,6 +435,99 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **The three things called an outline are named apart** (#258). The filled silhouette
+  has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
+  `add_outline`) comes after shading, and a later shade still has to be scoped or it
+  repaints that keyline. A keyline off the ramp fails palette conformance;
+  `outline_smart` takes its colours from the ramp. `normalize_edge_runs` only tidies an
+  edge that is already there. The server instructions and the shading showcase say the
+  same order. No tool's behaviour changed.
+
+- **`validate_sprite_for_game_export` describes each criterion** (#286). Every argument
+  is named in the tool description, including the lowercase colour-mode strings
+  (`rgb`, `gray`, `indexed`, `tilemap`), what a path is relative to, and what leaving
+  a criterion unset means (that check is not enforced). The checks themselves are
+  unchanged, and `validation.passed` is still the verdict.
+
+- **`generate_ramp` names its curve options** (#279). The description now says what
+  `sat_curve` does (`linear` scales saturation from end to end, `peak` holds it in the
+  midtone) and what `easing` does (`linear` steps HLS lightness evenly, `perceptual`
+  bunches the dark steps). An unrecognised value was already refused by name; the
+  colours a valid call returns are unchanged.
+
+- **`draw_pixel_map` and the `shade_facets` ramp route send the map as strings (issue
+  254).** The map used to be expanded in Python into one table entry per pixel, 62 to 73
+  bytes of script for each map character, which was most of the cost of a large map. The rows
+  are now sent as strings and decoded inside Aseprite. Measured on one machine, median of
+  3: a 256x256 map's script went from 4,256,977 bytes to 130,450 and from 1.249 s to
+  0.269 s, and a 128x128 map's from 1,099,029 bytes to 80,786 and from 0.462 s to 0.223 s.
+  The pixels written, the counters, the order, the selection clipping and the refusals are
+  unchanged. A map still costs one character per pixel in the call, so the README and the
+  tool description now give the practical ceiling, about 128x128 (one call draws at most
+  65,536 pixels), and the routes for larger art: `scale_sprite` with `method="nearest"`,
+  the tile tools, `mirror_layer` and `draw_symmetric_pixels`.
+
+- **`assess_sprite` and the bundle gate take `subject="tile"` and `"icon"` (issue 253,
+  continued).** `"icon"` is judged as a prop: one object, no limbs, so the limb and keyline
+  readings are withheld. `"tile"` is judged as a prop and also withholds the three readings
+  about where the art sits on the canvas (how much it fills, whether it is centred, whether
+  it touches the border), because a tile fills its canvas edge to edge on purpose; and in
+  `assess_sprite` only, it turns on the wrap-seam measure (`check_tiling`). `assess_frames`
+  and the `export_game_asset_bundle` gate only withhold: neither turns the measure on, and
+  neither gains a reading, so neither can refuse what the default would have passed. With
+  the default subject nothing in the output changes except one sentence: the "masses have
+  fused" reading now ends by saying it assumes a figure with limbs and naming
+  `subject="prop"`. `portrait` is not added, and the readings other than these that carry a
+  subject assumption are not changed, so #253 stays open for those. The 0.11.0 entry that
+  added `"prop"` left it open for these values. See the
+  [README](README.md#tool-catalogue) rows for `assess_sprite` and `export_game_asset_bundle`.
+
+- **Compatibility, studio conversations (issues 254, 253, 262).** The descriptions of
+  `draw_pixel_map`, `assess_sprite`, `export_game_asset_bundle` and `surface_emission`
+  changed. No tool's name or input schema did: `subject` was and remains a plain string
+  argument, and the new values are only listed in its description (compared across all 166
+  tools against the previous commit; the history fingerprint, which covers the model and
+  each tool's name and schema, is identical). So a saved studio conversation is not reset:
+  it keeps what was said, drawn and called, but not its earlier thinking, which is tied to
+  the wording it was written under, and its first request writes the prompt cache again,
+  once.
+
+- **"Could not locate Aseprite" says where it looked, for the platform it is on (issue 289,
+  pull request 335).** The message names the two names searched on `PATH`, lists each install
+  location checked, says whether `ASEPRITE_PATH` was unset or set but empty, and gives an
+  example path for the running platform. macOS and Linux locations were added (a per-user
+  `~/Applications` and Steam on macOS; the three Steam roots under the home
+  directory on Linux). Compatibility note: only the running platform's install locations are checked
+  now. Before, one list was tried everywhere: the four Windows paths, the macOS
+  `/Applications` path, `/usr/bin/aseprite` and `/usr/local/bin/aseprite`. Windows no longer
+  looks in the macOS path, `/usr/bin` or `/usr/local/bin`; macOS no longer looks in the
+  Windows paths or `/usr/bin` (it still checks `/usr/local/bin`); Linux no longer looks in
+  the Windows paths or the macOS `/Applications` path. A set
+  `ASEPRITE_PATH` still wins and never falls back. Pull request 335 added the list of
+  searched locations and the per-platform example; the per-platform lists build on it. See
+  [Finding Aseprite](docs/TOOL_NOTES.md#finding-aseprite-the-locations-checked).
+
+- **`surface_emission` refuses or tightens a source that matches the ramp (issue 262).**
+  Compatibility note. With `source_tolerance` left at its default, a `source_color` equal to
+  a ramp step is refused before anything is written, and one that is only near a step sets
+  `source_tolerance` to just under half the distance to the nearest step (a pixel exactly
+  halfway is surface) and says so in `warnings`. A source or ramp entry given as `index:N`
+  is not checked, because an index has no colour until the file is open; the result says
+  so.
+  Both used to proceed with a warning, and the first spread the light from every pixel of
+  the surface (an armoured torso turned orange, with no undo). Passing `source_tolerance`
+  still proceeds, with a warning, which keeps a white-hot core on the ramp's top step
+  working. See
+  [`surface_emission`](docs/TOOL_NOTES.md#surface_emission-a-source-that-matches-the-ramp).
+
+- **Refusals from `generate_ramp`, `ramp_between`, `shade_region_by_light` and colour
+  parsing state the value received and what is accepted (issue 261).** `sat_curve` and
+  `easing` name the value given and both choices with what each does; `ambient`, `rim`,
+  `light_z`, `bulge` and `tolerance` name the value and the range; a value is echoed in at
+  most 80 characters, then cut with its full length given; a ramp that is too short
+  says how many colours it had; an unparseable hex or `r,g,b` colour says what the format
+  is. The checks and the values accepted are unchanged.
+
 - **The studio's default effort is low (issue 320).** Medium and high remain selectable.
   Conversations keep the effort they were made with, and their history still replays; one
   saved before the effort was recorded reopens at medium, the default it was made at.
@@ -606,6 +699,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **Tests for `flip_sprite` (issue 288).** `flip_sprite` had no test that a pixel moved,
+  and `"vertical"` was never exercised. A test now flips a sprite with two layers and two
+  frames, odd and unequal in size so an off-by-one or swapped axes shows, and checks every
+  pixel against its mirror for both directions, and that flipping twice restores it. No
+  behaviour change.
+
 - **`cast_shadow` with a ground layer and a subject that share a name (issue 305).** The two
   were compared by name, so a ground layer and a subject with one name were refused as the
   same layer. They are compared as layers now, and only the same layer is refused.
@@ -766,6 +865,27 @@ All notable changes to this project are documented here. The format is based on
   refused before Aseprite is launched.
 
 ### Docs
+
+- **Why the server does not use `app.useTool` (issue 259, closed as not planned).**
+  `docs/HEADLESS.md` records the measurements on Aseprite 1.3.18.6 in batch mode: the tools
+  and the selection work, the default ink blends where a direct write stores the exact
+  value, `Ink.SHADING` ends the process with a segmentation fault, symmetry set through
+  preferences was not shown to work, the cel is trimmed to what was drawn, and 4,096 calls
+  took 0.056 s against 0.001 s. It states why direct writes stay (one shared selection mask,
+  `masked_out`; pinned stored values and cel geometry; shading, dithering and gradients
+  hand-written regardless) and what would reopen it (pixel-perfect freehand).
+
+- **Tool notes (issues 258, 279, 286).** A new page, [`docs/TOOL_NOTES.md`](docs/TOOL_NOTES.md),
+  written from the implementation and checked by running the tools. It names the three
+  senses of "outline" (the form boundary, the keyline, the edge cleanup), gives the rule
+  that a shading pass after a keyline must be scoped with `base_color` and a tight
+  `tolerance`, with the measured cost of an unscoped one (the keyline is shaded away) and
+  of an off-ramp keyline (`palette_conformance` 1.0 to 0.86), and records that the showcase
+  scripts follow it. It lists the accepted values of `generate_ramp`'s `sat_curve` and
+  `easing`, what each does, with an example. And it describes each criterion of
+  `validate_sprite_for_game_export`: what is checked, when it fails and how to fix it, the
+  exact colour-mode names, and the three soft warnings. Linked from the README's contents,
+  tool tables and the shading example in the technique examples. No behaviour change.
 
 - **Every release gate step has a time limit.** A test once waited on a server that never
   stopped and the editor step sat at 93% for eighteen hours without failing, because a hang

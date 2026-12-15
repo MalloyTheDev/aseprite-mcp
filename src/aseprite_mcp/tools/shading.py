@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from ..app import mcp
 from ..core import facets, lighting, occlusion
-from ..core.errors import ValidationFailed
+from ..core.errors import ValidationFailed, shown
 from ..core.limits import (
     MAX_COLOR_LIST_LENGTH,
     MAX_FILL_LIGHT_STRENGTH,
@@ -405,8 +405,16 @@ def shade_region_by_light(
 
     Scope it to one material, with `base_color`, a selection first (`select_by_color`),
     or both: one pass over a sword turns steel, brass and leather into the same colours.
-    It reads depth from the outline, so forms drawn as one flat shape (a head over a
-    torso) shade as one mass; shade them as separate regions.
+    It reads depth from the filled silhouette, so forms drawn as one flat shape (a head
+    over a torso) shade as one mass; shade them as separate regions.
+
+    "Outline" names three different operations. The silhouette, the filled shape this
+    pass measures, has to exist before the shade. The keyline, a darker edge added for
+    separation, comes afterwards (`outline_smart`, or `add_outline`).
+    `normalize_edge_runs` only tidies an edge that already exists. A shading pass that
+    runs after a keyline is on the sprite has to stay scoped with `base_color` or a
+    selection: an unscoped pass treats the keyline as more of the fill and repaints it.
+    A keyline whose colour is not on `ramp` then fails a palette-conformance check.
 
     Args:
         ramp: Colours darkest first, as from `generate_ramp`. Output uses only these.
@@ -445,20 +453,20 @@ def shade_region_by_light(
     """
     if len(ramp) < 3:
         raise ValidationFailed(
-            "ramp needs at least 3 colours to shade a form; with two there is nothing "
-            "between the highlight and the shadow."
+            f"ramp has {len(ramp)} colour(s) and needs at least 3 to shade a form; with two "
+            "there is nothing between the highlight and the shadow."
         )
     check_list_length("ramp", ramp, MAX_COLOR_LIST_LENGTH)
     if not 0.0 <= ambient <= 1.0:
-        raise ValidationFailed("ambient must be between 0 and 1.")
+        raise ValidationFailed(f"ambient is {ambient}; it must be between 0 and 1.")
     if not 0.0 <= rim <= 1.0:
-        raise ValidationFailed("rim must be between 0 and 1.")
+        raise ValidationFailed(f"rim is {rim}; it must be between 0 and 1.")
     if not 0.0 <= light_z <= 1.0:
-        raise ValidationFailed("light_z must be between 0 and 1.")
+        raise ValidationFailed(f"light_z is {light_z}; it must be between 0 and 1.")
     if bulge <= 0:
-        raise ValidationFailed("bulge must be greater than 0.")
+        raise ValidationFailed(f"bulge is {bulge}; it must be greater than 0 (1.0 is sphere-like).")
     if tolerance < 0:
-        raise ValidationFailed("tolerance must not be negative.")
+        raise ValidationFailed(f"tolerance is {tolerance}; it must be 0 or more (24 is the default).")
     if fill_angle is not None and not 0.0 <= fill_strength <= MAX_FILL_LIGHT_STRENGTH:
         raise ValidationFailed(
             f"fill_strength must be between 0 and {MAX_FILL_LIGHT_STRENGTH}; got "
@@ -819,6 +827,13 @@ def specular_highlight(
     # the Lua is handed one colour and cannot tell a ramp step from a near-white glint.
     result["highlight_on_ramp"] = highlight_color is None or spec_color in parsed_ramp
     return result
+
+
+# How far under half the distance to the nearest ramp entry a tightened default
+# source_tolerance sits; see `surface_emission`. Far below any distance between two
+# colours of whole-number channels, whose smallest non-zero weighted distance is
+# sqrt(0.114), about 0.34.
+_HALFWAY_MARGIN = 1e-6
 
 
 def _ramp_entries_within(
@@ -1307,9 +1322,13 @@ def surface_emission(
             source. Defaults to `tolerance`, and it wants to be **tight** for the reason
             `contact_shadow` documents at `occluder_tolerance`: the source is a flat colour
             you named, while `tolerance` has to stay loose enough for shaded art that
-            varies, and one number cannot be both. The result warns when `source_color`
-            cannot be told apart from a ramp entry, because then the surface is partly its
-            own source and the light spreads from the wrong pixels.
+            varies, and one number cannot be both. When `source_color` cannot be told apart
+            from a ramp entry, the surface is partly its own source and the light spreads
+            from the wrong pixels, so with this left at its default the call either tightens
+            it to half the distance to the nearest ramp entry (and says so) or, when the
+            source is itself a ramp step, refuses before changing anything. Passing it
+            explicitly proceeds, with a warning. A source or ramp entry given as
+            `index:N` cannot be checked before the file is open; the result says so.
         layer: The layer whose surface is lit, and the one written (default: top layer).
         frame: Target frame, 1-based.
 
@@ -1365,6 +1384,40 @@ def surface_emission(
     lifts = lighting.emission_lift(radius, int(depth), falloff)
     parsed_ramp = [parse_color(c) for c in ramp]
     parsed_source = parse_color(source_color)
+    # A source that cannot be told apart from the ramp makes the surface its own light:
+    # every pixel on the overlapping steps counts as source, and the lift spreads from all
+    # of them across the region (#262: an armoured torso turned orange, with no undo).
+    # Decided here, before anything is launched, rather than warned about afterwards.
+    overlap = _ramp_entries_within(parsed_source, parsed_ramp, source_tol)
+    # A palette index carries no colour until the file is open, so with one on either side
+    # the overlap cannot be measured here, and the result says the check was not made
+    # rather than implying it passed.
+    unguarded = "r" not in parsed_source or any("r" not in entry for entry in parsed_ramp)
+    chose_tolerance = None
+    if overlap and source_tolerance is None:
+        named = ", ".join(f"ramp[{i}] {colour} at {dist:.1f}" for i, colour, dist in overlap)
+        nearest = min(dist for _i, _colour, dist in overlap)
+        if nearest > 0:
+            # The safe reading of a default the caller did not choose: halfway to the
+            # nearest ramp entry, so a pixel counts as source only when it is closer to
+            # source_color than to any step of the ramp.
+            chose_tolerance = (source_tol, named)
+            # Strictly under half, because the comparison in the Lua is `<=`: a pixel
+            # exactly halfway (the midpoint of two colours whose channels differ by even
+            # amounts lands there exactly) is then surface, so no pixel is both nearer the
+            # ramp than the source and counted as the source.
+            source_tol = nearest / 2 - _HALFWAY_MARGIN
+        else:
+            raise ValidationFailed(
+                f"source_color {shown(source_color)} cannot be told apart from the ramp: it is "
+                f"within source_tolerance ({source_tol:.1f}, which defaults to tolerance) of "
+                f"{named}. Every surface pixel on those steps would count as the light "
+                "source, and the light would spread from all of them across the region. "
+                "Nothing was changed. Give the source a colour the ramp does not come near; "
+                "or, if pixels of those steps appear only in the source itself (a white-hot "
+                "core on the ramp's top step, with the surface lower down), pass "
+                "source_tolerance explicitly to proceed (0 matches source_color exactly)."
+            )
     args = {
         "src": lua_path(resolve_path(filename)),
         "layer": layer,
@@ -1492,8 +1545,25 @@ def surface_emission(
     if isinstance(result, dict):
         result["lifts"] = lifts
         notes = []
+        if chose_tolerance is not None:
+            default, named = chose_tolerance
+            notes.append(
+                f"source_tolerance was not given, and its default ({default:.1f}, from "
+                f"tolerance) reaches {named}, so it was set to {source_tol:.1f}, just under "
+                "half the distance to the nearest of them: only pixels closer to "
+                "source_color than to the ramp count as the source. Pass source_tolerance "
+                "to choose another."
+            )
+        if unguarded:
+            notes.append(
+                "source_color or a ramp entry is a palette index, so whether the source can "
+                "be told apart from the ramp was not checked: an index has no colour until "
+                "the file is open. If source_pixels is far more than the source you drew, "
+                "the two share colours; give them as colours to have it checked."
+            )
         # Said in Python because only Python holds both lists, and the overlap is invisible
-        # otherwise: the pass simply spreads light from pixels of the surface itself.
+        # otherwise: the pass simply spreads light from pixels of the surface itself. Only
+        # reached when source_tolerance was given explicitly; a default is settled above.
         overlap = _ramp_entries_within(parsed_source, parsed_ramp, source_tol)
         if overlap:
             named = ", ".join(
@@ -1537,6 +1607,11 @@ def outline_smart(
     `add_outline` paints a single colour all the way round, which reads as a sticker.
     Pixel artists vary the outline: darker where the form turns away from the light,
     and often dropped entirely on the lit side so the shape breathes.
+
+    This is the keyline, drawn after shading, not the silhouette the shading pass needs
+    in order to have a form. Its pixels come from `ramp`, so a conformance check that
+    requires the ramp still passes. `add_outline` with a colour off that ramp does not.
+    `normalize_edge_runs` is a separate cleanup of an edge that is already there.
 
     Args:
         ramp: Colours darkest first. Outline pixels come from here.

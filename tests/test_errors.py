@@ -82,6 +82,148 @@ def test_invalid_aseprite_path_also_filenotfound(monkeypatch):
         config.find_aseprite()
 
 
+def _nothing_installed(monkeypatch, platform):
+    """No ASEPRITE_PATH, nothing on PATH, no install location present, on `platform`."""
+    asked = []
+    monkeypatch.setattr(config, "_cached_exe", None)
+    monkeypatch.delenv("ASEPRITE_PATH", raising=False)
+    monkeypatch.setattr(config.sys, "platform", platform)
+    monkeypatch.setattr(config.shutil, "which", lambda name: asked.append(name))
+    monkeypatch.setattr(config, "_is_executable_file", lambda _path: False)
+    return asked
+
+
+@pytest.mark.parametrize("platform, example, absent", [
+    ("win32", "Aseprite.exe", "/Applications"),
+    ("darwin", "/Applications/Aseprite.app/Contents/MacOS/aseprite", "Program Files"),
+    ("linux", "steamapps/common/Aseprite/aseprite", "Program Files"),
+    ("freebsd14", "steamapps/common/Aseprite/aseprite", "Program Files"),
+])
+def test_not_finding_aseprite_names_every_place_searched_for_this_platform(
+        monkeypatch, platform, example, absent):
+    asked = _nothing_installed(monkeypatch, platform)
+    with pytest.raises(AsepriteNotFoundError) as caught:
+        config.find_aseprite()
+    text = str(caught.value)
+    assert isinstance(caught.value, FileNotFoundError)
+    assert asked == ["aseprite", "Aseprite"]
+    assert "ASEPRITE_PATH is not set" in text and "PATH was searched for 'aseprite' and 'Aseprite'" in text
+    tried = config._candidates()
+    assert tried and all(f"'{path}'" in text for path in tried)
+    assert "~" not in text, "home is expanded"
+    assert f"(e.g. {config.os.path.expanduser(config._EXAMPLES[config._platform_key()])})" in text
+    assert example in text.split("(e.g.")[1] and absent not in text
+
+
+def test_each_platform_has_the_install_paths_aseprite_documents():
+    """aseprite.org/docs/cli: the standalone and Steam paths for each platform."""
+    win, mac, linux = (config._CANDIDATES[k] for k in ("win32", "darwin", "linux"))
+    assert r"C:\Program Files\Aseprite\Aseprite.exe" in win
+    assert r"C:\Program Files (x86)\Aseprite\Aseprite.exe" in win
+    assert r"C:\Program Files (x86)\Steam\steamapps\common\Aseprite\Aseprite.exe" in win
+    assert "/Applications/Aseprite.app/Contents/MacOS/aseprite" in mac
+    assert ("~/Library/Application Support/Steam/steamapps/common/Aseprite/"
+            "Aseprite.app/Contents/MacOS/aseprite") in mac
+    assert "~/.steam/debian-installation/steamapps/common/Aseprite/aseprite" in linux
+
+
+def test_only_this_platforms_install_locations_are_tried(monkeypatch):
+    _nothing_installed(monkeypatch, "darwin")
+    seen = []
+    monkeypatch.setattr(config, "_is_executable_file", lambda path: seen.append(path) or False)
+    with pytest.raises(AsepriteNotFoundError):
+        config.find_aseprite()
+    assert seen == config._candidates() and not any("Program Files" in p for p in seen)
+
+
+def test_a_found_install_location_is_used(monkeypatch):
+    _nothing_installed(monkeypatch, "linux")
+    want = config._candidates()[1]
+    monkeypatch.setattr(config, "_is_executable_file", lambda path: path == want)
+    assert config.find_aseprite() == want
+
+
+def test_a_plain_list_of_install_locations_is_tried_on_every_platform(monkeypatch):
+    seen = []
+    _nothing_installed(monkeypatch, "darwin")
+    monkeypatch.setattr(config, "_CANDIDATES", ["/opt/custom/aseprite"])
+    monkeypatch.setattr(config, "_is_executable_file", lambda path: seen.append(path) or False)
+    with pytest.raises(AsepriteNotFoundError) as caught:
+        config.find_aseprite()
+    assert seen == ["/opt/custom/aseprite"] and "'/opt/custom/aseprite'" in str(caught.value)
+    assert config._not_found_message().startswith("Could not locate Aseprite. ")
+
+
+# Every path the flat list before #289 checked on every platform, with the platform
+# where it can exist. Each must still be checked there.
+_OLD_POSIX_CANDIDATES = {
+    "/Applications/Aseprite.app/Contents/MacOS/aseprite": ("darwin",),
+    "/usr/bin/aseprite": ("linux",),
+    "/usr/local/bin/aseprite": ("linux", "darwin"),
+}
+
+
+@pytest.mark.parametrize("path, platforms", list(_OLD_POSIX_CANDIDATES.items()))
+def test_every_posix_location_the_old_list_checked_is_still_checked_where_it_can_exist(
+        monkeypatch, path, platforms):
+    for platform in platforms:
+        _nothing_installed(monkeypatch, platform)
+        monkeypatch.setattr(config, "_is_executable_file", lambda p, want=path: p == want)
+        assert config.find_aseprite() == path, platform
+
+
+@pytest.mark.parametrize("platform", ["win32", "cygwin", "msys"])
+def test_windows_and_its_posix_layers_check_the_windows_locations(platform):
+    assert config._platform_key(platform) == "win32"
+    assert config._candidates(platform) == config._CANDIDATES["win32"]
+
+
+def test_a_directory_at_an_install_location_is_not_taken_for_aseprite(monkeypatch, tmp_path):
+    folder = tmp_path / "aseprite"
+    folder.mkdir()
+    monkeypatch.setattr(config, "_cached_exe", None)
+    monkeypatch.delenv("ASEPRITE_PATH", raising=False)
+    monkeypatch.setattr(config.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(config, "_CANDIDATES", [str(folder)])
+    with pytest.raises(AsepriteNotFoundError) as caught:
+        config.find_aseprite()
+    assert f"'{folder}'" in str(caught.value)
+
+
+def test_a_refusal_repeats_at_most_eighty_characters_of_a_value():
+    assert errors.shown("red") == "'red'"
+    long = errors.shown("x" * 200_000)
+    assert long.startswith("'" + "x" * 79) and long.endswith("(200,002 characters in all)")
+    assert len(long) < 120
+    from aseprite_mcp.tools.common import parse_color
+
+    with pytest.raises(ValueError) as caught:
+        parse_color("#" + "z" * 200_000)
+    assert len(str(caught.value)) < 300, len(str(caught.value))
+
+
+def test_an_empty_aseprite_path_is_named_as_empty(monkeypatch):
+    _nothing_installed(monkeypatch, "linux")
+    monkeypatch.setenv("ASEPRITE_PATH", "")
+    with pytest.raises(AsepriteNotFoundError, match="ASEPRITE_PATH is set but empty"):
+        config.find_aseprite()
+
+
+def test_the_two_messages_for_a_wrong_aseprite_path_are_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "_cached_exe", None)
+    monkeypatch.setenv("ASEPRITE_PATH", str(tmp_path))
+    with pytest.raises(AsepriteNotFoundError) as caught:
+        config.find_aseprite()
+    assert str(caught.value) == (
+        f"ASEPRITE_PATH is set to '{tmp_path}', which is a directory. Point it at the "
+        "Aseprite executable itself (e.g. .../Aseprite/Aseprite.exe).")
+    missing = str(tmp_path / "nope.exe")
+    monkeypatch.setenv("ASEPRITE_PATH", missing)
+    with pytest.raises(AsepriteNotFoundError) as caught:
+        config.find_aseprite()
+    assert str(caught.value) == f"ASEPRITE_PATH is set to '{missing}' but no file exists there."
+
+
 # ----------------------------------------------------------------- workspace
 def test_workspace_absolute_blocked(tmp_path, monkeypatch):
     monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(tmp_path))

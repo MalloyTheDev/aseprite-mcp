@@ -791,14 +791,19 @@ def assess_sprite(
         check_cvd: Also measure through red-green and blue-yellow colour vision
             deficiency and report colours that collapse into one. Off by default: it
             costs about half again as much.
-        subject: "character" (the default) or "prop". "prop" drops the limb and keyline
-            readings, which would read a vase's waist as separate masses. Anything else
+        subject: "character" (the default), "prop", "icon" or "tile". "prop" drops the
+            limb and keyline readings, which would read a vase's waist as separate masses;
+            "icon" is judged the same way. "tile" also drops the readings about filling,
+            centring and touching the canvas, and turns on `check_tiling`. Anything else
             is refused.
 
     One Aseprite launch; returns measurements only, no pixels, so it is cheap after
     every pass.
     """
     quality.check_subject(subject)
+    # A tile is judged on whether it wraps, which is the question the canvas-placement
+    # readings it is spared were standing in for.
+    check_tiling = check_tiling or subject == "tile"
     if ramp:
         # The cap its seven siblings apply, and the only route to a palette that was
         # missing it. The cost here is linear in the ramp rather than quadratic

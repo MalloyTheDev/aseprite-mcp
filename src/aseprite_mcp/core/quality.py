@@ -27,7 +27,7 @@ import colorsys
 import itertools
 from typing import NamedTuple
 
-from .errors import ValidationFailed
+from .errors import ValidationFailed, shown
 
 Grid = list[list[str]]
 # A silhouette: one boolean per pixel, True where something is drawn.
@@ -699,16 +699,28 @@ OBSERVATION = "observation"
 # limbs to separate and no masses for a keyline to divide, so a "prop" is spared those
 # readings and judged on everything else. "character" is the default because it is what
 # the readings were calibrated against, and it must behave exactly as no subject did.
-SUBJECTS = ("character", "prop")
+#
+# An "icon" is judged as a prop: one object, no limbs. A "tile" is judged as a prop too,
+# and is also spared the three readings about where the art sits on its canvas (how much
+# of it is filled, whether it is centred, whether it touches the border), because a tile
+# fills its canvas edge to edge on purpose and its edges are where it meets the next copy.
+# `assess_sprite` turns its wrap-seam check on for a tile instead. No reading is added
+# for either: both only withhold readings, so neither can refuse a bundle the default
+# would have passed.
+SUBJECTS = ("character", "prop", "tile", "icon")
+# The subjects spared the canvas-placement readings.
+_FULL_BLEED = ("tile",)
 
 
 def check_subject(subject: str) -> str:
     """`subject` if it is one the readings know, refused by name otherwise."""
     if subject not in SUBJECTS:
         raise ValidationFailed(
-            f'subject must be "character" or "prop", not {subject!r}. "prop" is a single '
-            "object such as a vase or a lantern, whose narrowings are its shape rather "
-            "than separated limbs.")
+            f'subject must be "character", "prop", "tile" or "icon", not {shown(subject)}. '
+            '"prop" is a single object such as a vase or a lantern, whose narrowings are '
+            'its shape rather than separated limbs; "icon" is judged the same way; "tile" '
+            "also drops the readings about filling, centring and touching the canvas, "
+            "because a tile fills it edge to edge.")
     return subject
 
 
@@ -767,14 +779,15 @@ def tiered_readings(metrics: dict, *, width: int, height: int,
         return out.found
 
     usage = metrics.get("canvas_usage", 0.0)
-    if usage < SPARSE_CANVAS:
+    placed = subject not in _FULL_BLEED
+    if placed and usage < SPARSE_CANVAS:
         drawn_w = box[2] - box[0] + 1
         drawn_h = box[3] - box[1] + 1
         out.append(
             f"The art fills {usage:.0%} of the canvas ({drawn_w}x{drawn_h} of "
             f"{width}x{height}). trim_sprite or resize_canvas would centre it."
         )
-    if not metrics.get("centred", True):
+    if placed and not metrics.get("centred", True):
         out.append("The drawn content is off-centre, which shows up when the sprite is "
                    "scaled or flipped.")
     # The two silhouette readings below only mean something for art that has a
@@ -815,10 +828,11 @@ def tiered_readings(metrics: dict, *, width: int, height: int,
                 f"and only {rows['rows_with_air']} have background between two parts of "
                 "the silhouette. The masses have fused, so the shape reads as one object "
                 "however well it is shaded: separate the limbs by two or three pixels of "
-                "background before shading anything."
+                "background before shading anything. This assumes a figure with limbs; "
+                'for one object such as a vase or a lantern, pass subject="prop".'
             )
     contact = metrics.get("edge_contact", 0)
-    if has_silhouette and contact:
+    if placed and has_silhouette and contact:
         out.append(
             f"{contact} drawn pixel(s) sit on the canvas border, so the silhouette is cut "
             "off there and cannot take an outline. resize_canvas, or move the art inward."
