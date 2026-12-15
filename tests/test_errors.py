@@ -63,6 +63,18 @@ def test_invalid_aseprite_path_raises_not_found(monkeypatch):
         config.find_aseprite()
 
 
+def test_not_found_message_lists_the_locations_searched(monkeypatch):
+    """When nothing is found, the message must name the install locations that were
+    tried, so a user with a non-default install can see whether detection looked there."""
+    monkeypatch.setattr(config, "_cached_exe", None)
+    monkeypatch.delenv("ASEPRITE_PATH", raising=False)
+    monkeypatch.setattr(config.shutil, "which", lambda name: None)
+    monkeypatch.setattr(config, "_CANDIDATES", ["/opt/custom/aseprite"])
+    with pytest.raises(AsepriteNotFoundError) as excinfo:
+        config.find_aseprite()
+    assert "/opt/custom/aseprite" in str(excinfo.value), str(excinfo.value)
+
+
 def test_invalid_aseprite_path_also_filenotfound(monkeypatch):
     monkeypatch.setattr(config, "_cached_exe", None)
     monkeypatch.setenv("ASEPRITE_PATH", "/definitely/not/here/aseprite.exe")
