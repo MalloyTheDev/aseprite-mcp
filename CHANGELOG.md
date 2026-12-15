@@ -435,6 +435,26 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **The three things called an outline are named apart** (#258). The filled silhouette
+  has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
+  `add_outline`) comes after shading, and a later shade still has to be scoped or it
+  repaints that keyline. A keyline off the ramp fails palette conformance;
+  `outline_smart` takes its colours from the ramp. `normalize_edge_runs` only tidies an
+  edge that is already there. The server instructions and the shading showcase say the
+  same order. No tool's behaviour changed.
+
+- **`validate_sprite_for_game_export` describes each criterion** (#286). Every argument
+  is named in the tool description, including the lowercase colour-mode strings
+  (`rgb`, `gray`, `indexed`, `tilemap`), what a path is relative to, and what leaving
+  a criterion unset means (that check is not enforced). The checks themselves are
+  unchanged, and `validation.passed` is still the verdict.
+
+- **`generate_ramp` names its curve options** (#279). The description now says what
+  `sat_curve` does (`linear` scales saturation from end to end, `peak` holds it in the
+  midtone) and what `easing` does (`linear` steps HLS lightness evenly, `perceptual`
+  bunches the dark steps). An unrecognised value was already refused by name; the
+  colours a valid call returns are unchanged.
+
 - **`draw_pixel_map` and the `shade_facets` ramp route send the map as strings (issue
   254).** The map used to be expanded in Python into one table entry per pixel, 62 to 73
   bytes of script for each map character, which was most of the cost of a large map. The rows

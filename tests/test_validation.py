@@ -72,3 +72,19 @@ def test_soft_warnings_do_not_fail():
     assert "large canvas" in joined
     assert "no animation tags" in joined
     assert "Layer 1" in joined
+
+
+def test_validate_sprite_for_game_export_names_every_criterion():
+    """The tool description is the only schema a client reads for these names."""
+    import inspect
+
+    from aseprite_mcp.tools.workflow import validate_sprite_for_game_export
+
+    doc = validate_sprite_for_game_export.__doc__
+    assert doc is not None
+    for name in inspect.signature(validate_sprite_for_game_export).parameters:
+        assert name in doc, name
+    assert "validation.passed" in doc
+    assert "`ok` just means the check ran" in doc
+    for mode in ("rgb", "gray", "indexed", "tilemap"):
+        assert f'"{mode}"' in doc

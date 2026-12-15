@@ -222,3 +222,27 @@ def test_generate_ramp_rejects_unknown_curve_names():
         generate_ramp("#a03828", sat_curve="bell")
     with _pytest.raises(ValidationFailed, match="easing"):
         generate_ramp("#a03828", easing="cubic")
+
+
+def test_generate_ramp_documents_its_curve_options():
+    from aseprite_mcp.tools.palette import generate_ramp
+    doc = generate_ramp.__doc__
+    assert doc is not None
+    for name in ("sat_curve", "easing", "linear", "peak", "perceptual"):
+        assert name in doc
+
+
+def test_outline_docs_name_the_three_operations():
+    """Silhouette, keyline and edge cleanup are not one operation called outline."""
+    from aseprite_mcp.tools.effects import add_outline, normalize_edge_runs
+    from aseprite_mcp.tools.shading import outline_smart, shade_region_by_light
+
+    shade = shade_region_by_light.__doc__ or ""
+    smart = outline_smart.__doc__ or ""
+    flat = add_outline.__doc__ or ""
+    assert "silhouette" in shade and "keyline" in shade
+    assert "normalize_edge_runs" in shade
+    assert "base_color" in shade
+    assert "keyline" in smart and "normalize_edge_runs" in smart
+    assert "silhouette" in flat and "normalize_edge_runs" in flat
+    assert normalize_edge_runs.__doc__
