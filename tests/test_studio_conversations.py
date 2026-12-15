@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from aseprite_mcp.studio import checkpoints, launch, project
+from aseprite_mcp.studio import agent, checkpoints, launch, project
 from aseprite_mcp.studio.agent import Busy, Session
 from aseprite_mcp.studio.checkpoints import Checkpoints
 from aseprite_mcp.studio.project import ConversationFile, Conversations
@@ -605,3 +605,52 @@ def test_an_old_file_left_in_place_is_not_imported_again_after_every_conversatio
     assert again.ids() == [] and again.imported and note is None
     # The rename that failed went through this time; the original is kept either way.
     assert (desktop.studio / "conversation.json.migrated").exists()
+
+
+# ---- the default effort became low; a conversation keeps what it was made with ----------
+
+
+def test_a_fresh_workspace_starts_at_low_and_a_saved_choice_wins_after_a_restart(desktop, monkeypatch):
+    monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    session, _, store = _session(desktop)
+    assert session.effort == "low" and store.load(session.conversation_id)["effort"] == "low"
+    session.configure(effort="medium")
+    again = Session(lambda: None, tools=_Tools(), conversations=Conversations(desktop.studio),
+                    checkpoints=Checkpoints(desktop.scratch / "undo2"))
+    again._conversations.start()
+    again.restore()
+    assert again.effort == "medium", "the person's choice, kept with the conversation, wins"
+
+
+def test_a_conversation_saved_with_no_effort_reopens_at_medium_the_default_it_was_made_at(
+        desktop, monkeypatch):
+    """Saved before the effort was kept: it was made at the old default, medium, and keeps
+    that, at a restart and when opened from the list, rather than flipping to low. Its
+    history replays: the effort is not part of the fingerprint."""
+    monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    session, _, store = _session(desktop)
+    old = store.create("claude-opus-5-5", None)
+    assert store.load(old)["effort"] is None
+    session.open_conversation(old)
+    assert session.effort == "medium"
+    session.save()
+    assert store.load(old)["effort"] == "medium", "recorded from now on"
+
+    older = store.create("claude-opus-5-5", None)
+    store.set_active(older)
+    restarted = Session(lambda: None, tools=_Tools(), conversations=Conversations(desktop.studio),
+                        checkpoints=Checkpoints(desktop.scratch / "undo3"))
+    restarted._conversations.start()
+    restarted.restore()
+    assert restarted.conversation_id == older and restarted.effort == "medium"
+    # New chat carries the effort in use, as any other choice does, and records it.
+    restarted.reset()
+    assert store.load(restarted.conversation_id)["effort"] == "medium"
+    assert agent.DEFAULT_EFFORT == "low"
+
+
+def test_the_effort_is_not_part_of_the_history_fingerprint():
+    request = {"model": "claude-opus-5-5", "tools": [{"name": "t", "input_schema": {}}],
+               "system": "s", "output_config": {"effort": "medium"}}
+    assert project.fingerprint(request) == project.fingerprint(
+        dict(request, output_config={"effort": "low"}))

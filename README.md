@@ -32,7 +32,8 @@
 </table>
 
 <p align="center">
-  <sub>Every piece above was drawn by Claude through the studio, one run each at medium effort.
+  <sub>Every piece above was drawn by Claude through the studio, one run each at medium effort (the studio's default is now low; see
+  [what it costs](docs/STUDIO_COSTS.md)).
   The label is the model and what that run cost. The three potions are the same prompt, and so
   are the two mages.</sub>
 </p>

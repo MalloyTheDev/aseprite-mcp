@@ -435,6 +435,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **The studio's default effort is low (issue 320).** Medium and high remain selectable.
+  Conversations keep the effort they were made with, and their history still replays; one
+  saved before the effort was recorded reopens at medium, the default it was made at.
+  Measured runs of the same prompts at each setting, and what they do not show, are in
+  [What a studio piece costs](docs/STUDIO_COSTS.md#effort-and-model-measured-issue-320).
+
 - **A layer name shared by several layers is refused, not guessed (issue 305). Compatibility
   note.** Until now a `layer` that was a name two or more layers share (a duplicated layer,
   or one in each of two groups) quietly took the bottom-most match, which was not

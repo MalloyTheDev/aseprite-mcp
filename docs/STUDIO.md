@@ -49,7 +49,7 @@ The shortcut points at this clone, so it works for as long as the clone stays wh
 | Option | What it does | Default |
 | --- | --- | --- |
 | `--model ID` | Claude model id. Also `ASEPRITE_STUDIO_MODEL`, and the picker in the window. | `claude-opus-5-5` |
-| `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`, and the picker. | `medium` |
+| `--effort LEVEL` | `low`, `medium`, `high`, `xhigh` or `max`. Also `ASEPRITE_STUDIO_EFFORT`, and the picker. | `low` |
 | `--max-spend DOLLARS` | The session's spending limit. Also `ASEPRITE_STUDIO_MAX_SPEND`, and the cost meter. | `5` |
 | `--fresh` | Start a new conversation instead of picking up the last one. The others are kept, and so is the undo history. | off |
 | `--shortcut` | Put an Aseprite Studio shortcut on the desktop (Windows) and exit. | off |
@@ -160,7 +160,10 @@ That matters for a workspace you were sent or cloned: delete the link and start 
   its name alone. The model and the effort belong to the conversation: switch to another
   in the Chats list and its own choice comes back with it. A model or effort named when the
   studio was started (`--model`, `--effort` or the environment) wins over what a
-  conversation was left with, for that run.
+  conversation was left with, for that run. A conversation saved before the studio
+  recorded each conversation's effort reopens at `medium`, the default it was made at.
+  Conversations keep the effort they were made with, and a new chat carries the effort in
+  use. `--effort` or `ASEPRITE_STUDIO_EFFORT` at launch wins over both.
 
 ### Drawing by hand
 
@@ -965,8 +968,12 @@ tag and the list of suggested next steps are left out, paths inside the workspac
 written relative to it and the JSON is on one line. This is only in what is sent; the
 activity log shows a result as it was.
 
-To spend less, pick `claude-sonnet-5-5` in the model picker, or lower the effort. The
-picker shows how each model's price compares with the default's.
+The default effort is low, which cost the least of the Opus settings on average when
+measured; medium and high stay in the picker for a piece that needs more. Sonnet 5.5 at
+medium effort cost slightly more than Opus 5.5 at low in those runs, so a cheaper model
+is not a saving by itself. The picker shows how each model's price compares with the
+default's. The measurements are in
+[What a studio piece costs](STUDIO_COSTS.md#effort-and-model-measured-issue-320).
 
 ## Your API key
 

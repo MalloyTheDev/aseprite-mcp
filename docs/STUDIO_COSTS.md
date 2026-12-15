@@ -99,6 +99,87 @@ Read it with these caveats:
 - **No ranking.** None of this says which route draws better or is cheaper for you: one is
   billed per use on an API key and the other runs inside a subscription.
 
+## Effort and model, measured (issue 320)
+
+After the changes listed below, the same prompts were run again to see what effort and
+model setting costs least for work of the same standard. These are separate runs from the
+nine above, on build 07bdf5c with Aseprite 1.3.18, on 2026-12-14. Each run was a fresh
+conversation with the prompts in
+[`scripts/showcase/studio/data/`](../scripts/showcase/studio/data/) (`potion.json`,
+`knight.json` and `dungeon.json`), and the cost is the studio's own figure, as above.
+Opus 5.5 was run at medium, low and high effort, and Sonnet 5.5 at medium.
+
+Every run, as cost, requests and wall time:
+
+| Piece | Opus 5.5 medium | Opus 5.5 low | Opus 5.5 high | Sonnet 5.5 medium |
+| --- | --- | --- | --- | --- |
+| Health potion, run 1 | $0.48, 7, 122 s | $0.23, 8, 94 s | $0.65, 8, 138 s | $0.37, 13, 181 s |
+| Health potion, run 2 | | $0.26, 8, 100 s | $0.45, 9, 174 s | $0.21, 12, 150 s |
+| Health potion, run 3 | | $0.12, 4, 38 s | $0.49, 7, 175 s | $0.15, 10, 124 s |
+| Knight, run 1 | $1.03, 12, 394 s | $0.42, 9, 148 s | $1.54, 20, 475 s | $0.31, 9, 199 s |
+| Knight, run 2 | | $0.37, 10, 143 s | $1.19, 15, 453 s | $0.54, 20, 350 s |
+| Knight, run 3 | | $0.38, 10, 150 s | $1.02, 11, 382 s | $0.44, 14, 279 s |
+| Dungeon, run 1 | $0.76, 16, 205 s | | | |
+
+The averages of the three runs, with the cheapest and dearest run in brackets:
+
+| Piece | Opus 5.5 low | Opus 5.5 high | Sonnet 5.5 medium |
+| --- | --- | --- | --- |
+| Health potion, average cost | $0.20 ($0.12 to $0.26) | $0.53 ($0.45 to $0.65) | $0.24 ($0.15 to $0.37) |
+| Health potion, average requests, time | 6.7, 77 s | 8.0, 162 s | 11.7, 152 s |
+| Knight, average cost | $0.39 ($0.37 to $0.42) | $1.25 ($1.02 to $1.54) | $0.43 ($0.31 to $0.54) |
+| Knight, average requests, time | 9.7, 147 s | 15.3, 437 s | 14.3, 276 s |
+
+Opus 5.5 at medium effort had one run of each piece, so it has no average: potion $0.48,
+knight $1.03, dungeon $0.76. The recorded runs from before the cost changes were potion
+$0.27 (6 requests), knight $1.36 (16) and dungeon $2.33 (25). The knight and the dungeon
+came down and the potion did not, and with one run each of the later numbers that shows a
+direction, not a size.
+
+What the runs show, within those limits:
+
+- **Opus 5.5 at low effort cost the least of the Opus settings, on average.** On the knight
+  it averaged $0.39 against $1.25 at high effort (three runs each), and took about a third
+  of the time. Against the single medium run it was cheaper too, but one run is not an
+  average. The three low-effort knights cost within $0.05 of each other.
+- **High effort cost more than low and was not clearly better.** On the averages of three
+  runs each it made more requests and took longer: 8.0 against 6.7 requests and 162 s
+  against 77 s on the potion, and 15.3 against 9.7 and 437 s against 147 s on the knight.
+  Run by run it is not so tidy: one high run of each piece cost slightly less than the
+  single medium run.
+- **Sonnet 5.5 at medium effort cost slightly more than Opus 5.5 at low effort**, on the
+  averages: $0.24 against $0.20 on the potion and $0.43 against $0.39 on the knight, about
+  10 to 20 percent more. It also made more requests and took longer, and its knights were
+  weaker.
+
+What to pick:
+
+- **Opus 5.5 at low effort**, the studio's default, is where to start: the cheapest Opus
+  setting here, and the first frames looked about as good as medium.
+- **Medium or high effort** when a piece has gone wrong at low, or when you want finer
+  shading and are willing to pay for the chance of it. Both stay selectable in the picker.
+- **Sonnet 5.5 at medium effort** was not the cheaper choice here: on this evidence Opus 5.5
+  at low effort was both cheaper and better drawn. The Sonnet knights came out blockier and
+  one lacked its sword. Sonnet 5.5 at low effort was not measured.
+- **Fable 5.2** is not in these runs. It is still priced at twice Opus 5.5.
+
+What this does not show:
+
+- **Medium is a single run**, so the comparison with the earlier recorded runs shows a
+  direction only.
+- **The first run of each model in an hour pays a cold cache write.** That is the first
+  potion of each set, and it is part of why the first potion of a set can cost more than
+  the ones after it. The $0.12 potion was not the first.
+- **Three runs of two pieces is a small sample.** The averages are not estimates of what
+  the next run will cost, and a different prompt may behave differently.
+- **Quality was judged by eye, on the first frame only.** The low-effort Opus knights were
+  comparable to the medium one. High effort added finer shading but was not clearly better.
+  The Sonnet knights were blockier and front-facing, and one was missing its sword. The
+  $0.12 low-effort potion was plainer than the others: it skipped the glass highlight and
+  the rim light. No measure of quality was taken; the numbers above are costs.
+- **Not measured:** animation quality, Sonnet 5.5 at low effort, the dungeon at any other
+  setting, and Haiku 5.5 and Fable 5.2 at any.
+
 ## Prices
 
 Dollars per million tokens, as the studio prices a request (`PRICES` in
@@ -167,19 +248,21 @@ Read the list as what was done, not as what it saved.
 - **A price beside each model in the picker**, so the cost of a choice is visible where
   it is made. The model and effort are kept with each conversation.
 
-These changes are implemented and not yet measured, so this page claims no saving from
-them. One of them costs a little: the hour cache writes the system block at twice the input
-rate, where a five-minute write is 1.25 times, so on a single continuous turn it costs
-slightly more, and it pays off when a session pauses for more than five minutes. The
-default model and effort have not changed and will not until runs with these changes have
-been measured.
+These changes were implemented before the runs in
+[Effort and model, measured](#effort-and-model-measured-issue-320), which are the first
+measurement of them. They were not measured one at a time, so this page does not say how
+much each saved. One of them costs a little: the hour cache writes the system block at
+twice the input rate, where a five-minute write is 1.25 times, so on a single continuous
+turn it costs slightly more, and it pays off when a session pauses for more than five
+minutes. On that evidence the default effort is now low; the default model is still Opus 5.5.
 
 ## Caveats
 
 - **One run per piece.** Costs vary from run to run, sometimes a lot: how many rounds a
   piece takes depends on what the model draws and what it decides to fix.
-- **Medium effort throughout.** A different effort setting changes how much the model
-  thinks, and so the cost.
+- **Medium effort in the nine recorded runs.** A different effort setting changes how much
+  the model thinks, and so the cost; the default is now low, and the section on effort
+  above has runs at low and high.
 - **No ranking.** The numbers say what each run cost. They do not say which model draws
   better, and nine runs could not. The prompts differ in difficulty, so only the potions
   and the mages are comparable at all.
