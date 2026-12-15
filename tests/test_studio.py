@@ -796,7 +796,7 @@ def test_spend_is_priced_per_request_at_the_model_that_answered():
 
 
 def test_the_model_picker_shows_each_price_against_the_default():
-    assert agent.DEFAULT_MODEL == "claude-opus-5-5" and agent.DEFAULT_EFFORT == "medium"
+    assert agent.DEFAULT_MODEL == "claude-opus-5-5" and agent.DEFAULT_EFFORT == "low"
     assert [agent.relative_price(m) for m in agent.MODELS] == ["1x", "1/2", "1/40", "2x"]
     assert agent.relative_price("claude-unlisted-1") == ""
     for model, (per_input, per_output, _read) in agent.PRICES.items():
@@ -8725,3 +8725,49 @@ return {
 
     assert got["tailBefore"], "the scenario really leaves a tail"
     assert not got["tailAfter"] and got["same"]
+
+
+# ---- the default effort is low; medium stays a choice ----------------------------------
+
+
+def test_a_studio_started_with_nothing_named_works_at_low(tmp_path, monkeypatch):
+    monkeypatch.delenv("ASEPRITE_STUDIO_EFFORT", raising=False)
+    session, _ = _session(tmp_path)
+    assert session.effort == "low" and agent.DEFAULT_EFFORT == "low"
+    assert session._request()["output_config"] == {"effort": "low"}
+    server = _serve(session)
+    try:
+        state = json.loads(_http(server, "/api/state")[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert state["effort"] == "low", "the page's picker starts at what the server reports"
+    assert {"low", "medium", "high"} <= set(state["efforts"]), "medium and high stay choices"
+
+
+def _started_with(monkeypatch, tmp_path, argv):
+    """The effort `main` gives the session for `argv`, stopped right after."""
+    app = _ready_to_start(monkeypatch, tmp_path)
+    seen = {}
+
+    def session(*_args, **kwargs):
+        seen.update(kwargs)
+        raise ValueError("stopped by the test")
+
+    monkeypatch.setattr(app, "Session", session)
+    monkeypatch.setattr(launch, "has_console", lambda: True)
+    with pytest.raises(SystemExit):
+        app.main(argv)
+    return seen
+
+
+def test_the_command_line_still_takes_medium_and_says_low_is_the_default(monkeypatch, tmp_path, capsys):
+    assert _started_with(monkeypatch, tmp_path, ["--effort", "medium"])["effort"] == "medium"
+    assert _started_with(monkeypatch, tmp_path, ["--effort", "high"])["effort"] == "high"
+    assert _started_with(monkeypatch, tmp_path, [])["effort"] is None      # the session's default
+    from aseprite_mcp.studio import __main__ as app
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as shown:
+        app.main(["--help"])
+    assert shown.value.code == 0
+    assert "default low" in " ".join(capsys.readouterr().out.split())

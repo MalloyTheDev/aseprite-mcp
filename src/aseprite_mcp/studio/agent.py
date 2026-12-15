@@ -44,7 +44,12 @@ from .project import (
 )
 
 DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_EFFORT = "medium"
+DEFAULT_EFFORT = "low"
+# The default before it became low. A saved conversation that recorded no effort was made
+# at this one, so it is reopened at it rather than at today's default: a conversation keeps
+# what it was made with. (The effort is not part of the history fingerprint, so the
+# history itself replays either way.)
+UNRECORDED_EFFORT = "medium"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # What the model picker offers. `--model` still takes any id.
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2")
@@ -783,6 +788,8 @@ class Session:
         changed. With `keep_launch`, a choice named at launch is kept instead."""
         changed = False
         model, effort = saved.get("model"), saved.get("effort")
+        if effort is None and saved.get("id"):      # a saved conversation, with no effort kept
+            effort = UNRECORDED_EFFORT
         if not (keep_launch and self._launch_choice["model"]) and isinstance(model, str) \
                 and _MODEL_ID.fullmatch(model) and model != self.model:
             self.model, changed = model, True
