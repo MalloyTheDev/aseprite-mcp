@@ -37,16 +37,19 @@ def add_layer(
     }
     body = """
     local spr = open_sprite(ARG.src)
+    -- The group is found before the layer is made, so an address names the stack as the
+    -- caller saw it, not one with the new layer already on top of it (#305).
+    local grp = nil
+    if ARG.group ~= nil then
+      grp = find_layer(spr, ARG.group)
+      if not grp.isGroup then error("'" .. tostring(ARG.group) .. "' is not a group layer") end
+    end
     local layer = spr:newLayer()
     layer.name = ARG.name
     layer.opacity = ARG.opacity
     layer.blendMode = blendmode_from(ARG.blend_mode)
     layer.isVisible = ARG.visible
-    if ARG.group ~= nil then
-      local grp = find_layer(spr, ARG.group)
-      if not grp.isGroup then error("'" .. tostring(ARG.group) .. "' is not a group layer") end
-      layer.parent = grp
-    end
+    if grp ~= nil then layer.parent = grp end
     save_sprite(spr)
     RESULT = sprite_info(spr)
     """

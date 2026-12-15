@@ -209,7 +209,9 @@ def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
     height = _query_whole(query, "h", "0", 1, MAX_SELECTION_PIXELS)
     if width * height > MAX_SELECTION_PIXELS:
         raise Refused(f"A selection can cover up to {MAX_SELECTION_PIXELS} pixels.")
-    filename, layer = query.get("file", [""])[0], query.get("layer", [""])[0] or None
+    # Absent is the top layer; present is a layer's name or address, the empty name too
+    # (#305): an empty name used to fall back to the top layer, which is another layer.
+    filename, layer = query.get("file", [""])[0], query.get("layer", [None])[0]
     frame = _query_whole(query, "frame", "1", 1, 100_000)
     rows: list[list[str]] = []
     band = max(1, _READ_AT_ONCE // width)
@@ -366,6 +368,82 @@ def _aseprite_status() -> dict[str, Any]:
 # -- what a person does by hand ----------------------------------------------------------
 
 
+# ---- the file's stamp (issue 303) ----------------------------------------------------------
+# What the page last heard a file was, so a write made from pixels it read earlier can be
+# refused when someone else (Aseprite, an MCP client) changed the file since. The basis is
+# the one `_Previews` keys on: modification time in nanoseconds and size.
+#
+# Its limit: an outside save that leaves the size unchanged and lands within one tick of
+# the file system's clock after the stamp was taken is not noticed. On NTFS and APFS a tick
+# is far shorter than an Aseprite launch, but on FAT it is 2 seconds, on exFAT 10 ms, and
+# some network shares round to the second, so there it can happen. The creation time and
+# file id would not close it (an in-place save changes neither); only a hash of the bytes
+# would, at the price of reading the whole file on every write, which is not paid here.
+# The modification time can be negative (a file dated before 1970), hence the sign.
+_STAMP = re.compile(r"-?[0-9]{1,24}-[0-9]{1,20}")
+STALE = ("This file was changed outside the studio, so nothing was drawn. "
+         "It has been read again.")
+
+
+def _stamp(filename: Any) -> str | None:
+    """The file's stamp, or None when it is not a file in the workspace."""
+    if not isinstance(filename, str) or not filename:
+        return None
+    try:
+        info = resolve_path(filename).stat()
+    except (OSError, AsepriteMCPError, ValueError):
+        return None
+    return f"{info.st_mtime_ns}-{info.st_size}"
+
+
+def _expect(payload: dict[str, Any]) -> str | None:
+    """The stamp a write was worked out against, or None when the page sent none (another
+    client, or a file the page holds no stamp for): then nothing is compared."""
+    expect = payload.get("expect")
+    if expect is None:
+        return None
+    if not isinstance(expect, str) or not _STAMP.fullmatch(expect):
+        raise Refused("expect is the stamp the studio gave for the file, or left out.")
+    return expect
+
+
+class Stale(Exception):
+    """A write whose `expect` no longer matches the file. Nothing was written."""
+
+    def __init__(self, stamp: str | None) -> None:
+        super().__init__(STALE)
+        self.stamp = stamp
+
+
+def _check_stamp(filename: Any, expect: str | None) -> Callable[[], None] | None:
+    """What the session runs, holding its lock, before the write: the comparison and the
+    write are one step for every writer that goes through the studio."""
+    if expect is None or not filename:
+        return None
+
+    def check() -> None:
+        now = _stamp(filename)
+        if now != expect:
+            raise Stale(now)
+
+    return check
+
+
+def _stamps_of(paths: list[Any]) -> dict[str, str]:
+    """Stamps for the files an undo or redo put back, by workspace name ("a/b.aseprite")."""
+    root = config.workspace().resolve()
+    found: dict[str, str] = {}
+    for path in paths:
+        try:
+            name = Path(path).resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            continue
+        stamp = _stamp(name)
+        if stamp is not None:
+            found[name] = stamp
+    return found
+
+
 class Refused(ValueError):
     """A request the studio will not act on; the message is for the person."""
 
@@ -382,9 +460,9 @@ def _on_screen(view: Any) -> str:
     frame, frames = view.get("frame"), view.get("frames")
     if isinstance(frame, int) and isinstance(frames, int) and 0 < frame <= frames <= 100_000:
         said.append(f"frame {frame} of {frames}")
-    layer = view.get("layer")
-    if isinstance(layer, str) and layer and len(layer) <= 100 and "\n" not in layer:
-        said.append(f"the layer named {layer!r}")
+    layer = _layer_words(view)
+    if layer:
+        said.append(layer)
     box = view.get("selection")
     if (isinstance(box, list) and len(box) == 4
             and all(isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 16_384 for n in box)
@@ -395,6 +473,50 @@ def _on_screen(view: Any) -> str:
         said.append(f"{shape} {box[2]} wide and {box[3]} tall with its top left at "
                     f"x={box[0]}, y={box[1]}")
     return ", ".join(said) + "."
+
+
+def _one_line(value: Any, limit: int = 100) -> str | None:
+    """A short single-line string from the page, or None."""
+    if isinstance(value, str) and len(value) <= limit and "\n" not in value and "\r" not in value:
+        return value
+    return None
+
+
+# The longest layer reference the studio passes on: the same bound for what a tool is
+# given and what a note says, so no note can leave out a layer a tool was sent.
+_LAYER_LIMIT = 260
+
+
+def _layer_words(payload: Any, kind: str = "layer") -> str:
+    """How a note the model reads names the page's layer: by its display name and its
+    address, "the layer 'body' ('#2')". `layer_name` is used here and nowhere else; what a
+    tool is given is `layer`, the address."""
+    layer = _one_line(payload.get("layer"), _LAYER_LIMIT)
+    name = _one_line(payload.get("layer_name"))
+    if layer is None:
+        return ""
+    if name is not None and name != layer:
+        return f"the {kind} {name!r} ({layer!r})"
+    return f"the {kind} named {layer!r}"
+
+
+def _layer_arg(payload: dict[str, Any]) -> str | None:
+    """The layer a tool call goes to: absent is the top layer, and any string, the empty
+    name included, is a name or an address for `find_layer` (#305)."""
+    layer = payload.get("layer")
+    if layer is None:
+        return None
+    if _one_line(layer, _LAYER_LIMIT) is None:
+        raise Refused("layer has to be a layer's name or address, on one line.")
+    return layer
+
+
+def _layer_needed(payload: dict[str, Any]) -> str:
+    """`_layer_arg` for a call that has to name its layer."""
+    layer = _layer_arg(payload)
+    if layer is None:
+        raise Refused("layer is missing.")
+    return layer
 
 
 def _text(payload: dict[str, Any], name: str) -> str:
@@ -428,8 +550,8 @@ def _edit_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         clean.append({"x": _whole(pixel, "x", 0, 16_383), "y": _whole(pixel, "y", 0, 16_383),
                       "color": colour.lower()})
     arguments: dict[str, Any] = {"filename": filename, "pixels": clean, "frame": frame}
-    layer = payload.get("layer")
-    if isinstance(layer, str) and layer:
+    layer = _layer_arg(payload)
+    if layer is not None:
         arguments["layer"] = layer
     return "draw_pixels", arguments, f"I drew on {filename} by hand (frame {frame})."
 
@@ -447,7 +569,7 @@ def _flag(cell: dict[str, Any], name: str) -> bool:
 
 def _tiles_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     """A stamp, a drag of stamps or an erase on a tilemap layer, as one `set_tiles`."""
-    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    filename, layer = _text(payload, "file"), _layer_needed(payload)
     frame = _whole(payload, "frame", 1, 100_000)
     cells = payload.get("cells")
     if not isinstance(cells, list) or not cells:
@@ -467,7 +589,8 @@ def _tiles_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         })
     arguments = {"filename": filename, "layer": layer, "tiles": tiles, "frame": frame}
     return ("set_tiles", arguments,
-            f"I placed tiles by hand on the tilemap layer {layer} of {filename} (frame {frame}).")
+            f"I placed tiles by hand on {_layer_words(payload, 'tilemap layer')} of {filename} "
+            f"(frame {frame}).")
 
 
 def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any], str]:
@@ -476,7 +599,7 @@ def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any],
     The page sends the box's pixels rather than where it is, because it has already read
     them to show the selection; the tool clips anything past the tile's own size.
     """
-    filename, layer = _text(payload, "file"), _text(payload, "layer")
+    filename, layer = _text(payload, "file"), _layer_needed(payload)
     frame = _whole(payload, "frame", 1, 100_000)
     rows = payload.get("rows")
     if (not isinstance(rows, list) or not rows or not all(isinstance(r, list) for r in rows)
@@ -509,7 +632,8 @@ def _new_tile_steps(payload: dict[str, Any]) -> tuple[Callable[[Callable], Any],
             painted.text = json.dumps({"ok": True, "index": index})
         return painted
 
-    return steps, f"I made a new tile on the tilemap layer {layer} of {filename} from a selection."
+    return steps, (f"I made a new tile on {_layer_words(payload, 'tilemap layer')} of {filename} "
+                   "from a selection.")
 
 
 def _new_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
@@ -616,29 +740,31 @@ def _layer_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
     if action == "add":
         name = _text(payload, "name")
         return "add_layer", {"filename": filename, "name": name}, f"I added a layer, {name}, to {filename}."
-    layer = _text(payload, "layer")
+    layer = _layer_needed(payload)
     target = {"filename": filename, "layer": layer}
+    # The note names the layer as the person sees it, with its address (#305).
+    which = _layer_words(payload)
     if action == "remove":
-        return "remove_layer", target, f"I deleted the layer {layer} from {filename}."
+        return "remove_layer", target, f"I deleted {which} from {filename}."
     if action == "duplicate":
-        return "duplicate_layer", target, f"I duplicated the layer {layer} in {filename}."
+        return "duplicate_layer", target, f"I duplicated {which} in {filename}."
     if action == "rename":
         name = _text(payload, "name")
         return ("rename_layer", {**target, "new_name": name},
-                f"I renamed the layer {layer} to {name} in {filename}.")
+                f"I renamed {which} to {name} in {filename}.")
     if action == "clear":
         frame = _whole(payload, "frame", 1, 100_000)
         return ("clear_layer", {**target, "frame": frame},
-                f"I cleared the layer {layer} on frame {frame} of {filename}.")
+                f"I cleared {which} on frame {frame} of {filename}.")
     if action == "visible":
         if not isinstance(payload.get("value"), bool):
             raise Refused("value is true or false.")
         shown = "showed" if payload["value"] else "hid"
         return ("set_layer_properties", {**target, "visible": payload["value"]},
-                f"I {shown} the layer {layer} in {filename}.")
+                f"I {shown} {which} in {filename}.")
     if action == "opacity":
         return ("set_layer_properties", {**target, "opacity": _whole(payload, "value", 0, 255)},
-                f"I changed the opacity of the layer {layer} in {filename}.")
+                f"I changed the opacity of {which} in {filename}.")
     if action == "move":
         return ("move_layer", {**target, "to_index": _whole(payload, "value", 1, 10_000)},
                 f"I reordered the layers of {filename}.")
@@ -659,8 +785,9 @@ def _colour_call(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
         old, new = _colour(payload, "from"), _colour(payload, "to")
         arguments: dict[str, Any] = {"filename": filename, "from_color": old, "to_color": new,
                                      "frame": _whole(payload, "frame", 1, 100_000)}
-        if isinstance(payload.get("layer"), str) and payload["layer"]:
-            arguments["layer"] = payload["layer"]
+        layer = _layer_arg(payload)
+        if layer is not None:
+            arguments["layer"] = layer
         return "replace_color", arguments, f"I replaced {old} with {new} in {filename}."
     raise Refused("action is replace. Palette changes go to /api/palette.")
 
@@ -1092,7 +1219,19 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 elif url.path == "/api/sprites":
                     self._json(200, _sprites())
                 elif url.path == "/api/sprite":
-                    self._json(200, _sprite(query.get("file", [""])[0]))
+                    wanted = query.get("file", [""])[0]
+                    # Taken before the read: if the file changes during it, the stamp is
+                    # the older one and the next write is refused rather than passed.
+                    stamp = _stamp(wanted)
+                    self._json(200, {**_sprite(wanted), "stamp": stamp})
+                elif url.path == "/api/stamp":
+                    wanted = query.get("file", [""])[0]
+                    # `_stamp` resolves through the workspace's rules (.studio closed, no
+                    # path outside it) and says None for anything they refuse.
+                    stamp = _stamp(wanted)
+                    if stamp is None:
+                        raise Refused("That file is not in the workspace.")
+                    self._json(200, {"file": wanted, "stamp": stamp})
                 elif url.path == "/api/transcript":
                     self._json(200, {"events": session.events})
                 elif url.path == "/api/conversations":
@@ -1100,7 +1239,10 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 elif url.path == "/api/preview":
                     self._send(200, previews.get(query), "image/png")
                 elif url.path == "/api/pixels":
-                    self._json(200, _layer_pixels(query))
+                    stamp = _stamp(query.get("file", [""])[0])
+                    # Blank values kept, so `layer=` reaches a layer with an empty name.
+                    blank = parse_qs(url.query, keep_blank_values=True)
+                    self._json(200, {**_layer_pixels(blank), "stamp": stamp})
                 elif url.path == "/api/tileset":
                     self._send(200, previews.tileset(query), "image/png")
                 elif url.path == "/api/tilemap":
@@ -1156,6 +1298,9 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 self._route(url.path, payload)
             except Busy:
                 self._refuse(409, "The studio is busy with another change. Try again in a moment.")
+            except Stale as exc:
+                # Nothing was written. The page reads the file again.
+                self._json(409, {"error": str(exc), "stale": True, "stamp": exc.stamp})
             except Refused as exc:
                 self._refuse(400, str(exc))
             except Exception as exc:
@@ -1188,13 +1333,23 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 force = payload.get("force", False)
                 if not isinstance(force, bool):
                     raise Refused("force is true or false.")
+                taken: dict[str, Any] = {}
+
+                def stamps(moved: dict[str, list[str]]) -> None:
+                    # Inside the session's lock: no other write can land between the
+                    # files being put back and their stamps being taken.
+                    taken["stamps"] = _stamps_of(moved.get("restored", []))
+
                 try:
-                    moved = session.undo(force) if path == "/api/undo" else session.redo(force)
+                    moved = (session.undo(force, after=stamps) if path == "/api/undo"
+                             else session.redo(force, after=stamps))
                 except OutsideChange as exc:
                     # Nothing was touched. The page asks, and sends it again with force.
                     self._json(409, {"error": str(exc), "outside": True, "files": exc.names})
                     return
-                self._json(200, moved)
+                # Each file put back has a new stamp, which the page needs or its next
+                # stroke on that file would be refused as changed outside the studio.
+                self._json(200, {**moved, "stamps": taken.get("stamps", {})})
             elif path.startswith("/api/conversation/"):
                 self._conversation(path.rsplit("/", 1)[1], payload)
             elif path == "/api/opened":
@@ -1239,36 +1394,39 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 keys.forget()
                 self._json(200, {"source": keys.source()})
             elif path == "/api/edit":
-                self._manual(*_edit_call(payload))
+                self._manual(*_edit_call(payload), expect=_expect(payload))
             elif path == "/api/tiles":
-                self._manual(*_tiles_call(payload))
+                self._manual(*_tiles_call(payload), expect=_expect(payload))
             elif path == "/api/tile/new":
                 steps, note = _new_tile_steps(payload)
-                self._answer(session.manual_steps(steps, note, label="You: new tile"),
-                             payload.get("file"))
+                check = _check_stamp(payload.get("file"), _expect(payload))
+                taken = self._stamp_taker(payload.get("file"))
+                outcome = session.manual_steps(steps, note, label="You: new tile", check=check,
+                                               after=taken)
+                self._answer(outcome, payload.get("file"), taken.stamp)
             elif path == "/api/sprite/new":
-                self._manual(*_new_call(payload))
+                self._manual(*_new_call(payload), expect=_expect(payload))
             elif path == "/api/frame":
-                self._manual(*_frame_call(payload))
+                self._manual(*_frame_call(payload), expect=_expect(payload))
             elif path == "/api/layer":
-                self._manual(*_layer_call(payload))
+                self._manual(*_layer_call(payload), expect=_expect(payload))
             elif path == "/api/tag":
-                self._manual(*_tag_call(payload))
+                self._manual(*_tag_call(payload), expect=_expect(payload))
             elif path == "/api/colour":
-                self._manual(*_colour_call(payload))
+                self._manual(*_colour_call(payload), expect=_expect(payload))
             elif path == "/api/palette":
                 if payload.get("action") == "remove" and session.busy:
                     # Said before the palette is read, which is an Aseprite launch.
                     raise Busy("a turn is running")
-                self._manual(*_palette_call(payload))
+                self._manual(*_palette_call(payload), expect=_expect(payload))
             elif path == "/api/transform":
-                self._manual(*_transform_call(payload))
+                self._manual(*_transform_call(payload), expect=_expect(payload))
             elif path == "/api/export":
-                self._manual(*_export_call(payload))
+                self._manual(*_export_call(payload), expect=_expect(payload))
             elif path == "/api/assess":
                 arguments = {"filename": _text(payload, "file"),
                              "frame": _whole(payload, "frame", 1, 100_000)}
-                self._manual("assess_sprite", arguments, "")
+                self._manual("assess_sprite", arguments, "", expect=_expect(payload))
             else:
                 self._refuse(404, "No such route.")
 
@@ -1292,15 +1450,31 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 raise Refused(str(exc)) from None
             self._json(200, session.conversations() or {"conversations": None})
 
-        def _manual(self, tool: str, arguments: dict[str, Any], note: str) -> None:
-            outcome = session.manual(tool, arguments, note)
-            self._answer(outcome, arguments.get("output") or arguments.get("filename"))
+        def _manual(self, tool: str, arguments: dict[str, Any], note: str,
+                    expect: str | None = None) -> None:
+            sprite = arguments.get("filename")
+            taken = self._stamp_taker(sprite)
+            outcome = session.manual(tool, arguments, note, check=_check_stamp(sprite, expect),
+                                     after=taken)
+            self._answer(outcome, arguments.get("output") or sprite, taken.stamp)
 
-        def _answer(self, outcome: Any, file: Any) -> None:
+        @staticmethod
+        def _stamp_taker(sprite: Any) -> Any:
+            """What the session runs, still holding its lock, once the call is done: the
+            sprite's stamp then, so no other write can slip in between the call and it.
+            It is the sprite's (an export's sprite, not the file it wrote)."""
+            def take() -> None:
+                take.stamp = _stamp(sprite)  # type: ignore[attr-defined]
+            take.stamp = None  # type: ignore[attr-defined]
+            return take
+
+        def _answer(self, outcome: Any, file: Any, stamp: str | None) -> None:
+            """A failed call carries the stamp too: one that failed part way (a new tile
+            added and its pixels refused) still changed the file."""
             if outcome.is_error:
-                self._refuse(400, redact(outcome.text))
+                self._json(400, {"error": redact(outcome.text), "stamp": stamp})
                 return
-            self._json(200, {"text": outcome.text, "file": file})
+            self._json(200, {"text": outcome.text, "file": file, "stamp": stamp})
 
         def _settings(self, payload: dict[str, Any]) -> None:
             try:

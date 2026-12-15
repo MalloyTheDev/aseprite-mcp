@@ -125,6 +125,12 @@ uv run --locked python scripts/gen_tool_docs.py --check
 ### Tool conventions
 
 - Frame numbers are 1-based. Palette indices are 0-based.
+- A `layer` argument is nothing (the top layer), a number (a top-level index), a name or a
+  stack-path address such as `#2` or `#3/1`, all resolved by `find_layer` in
+  [`luagen.py`](../src/aseprite_mcp/core/luagen.py); see
+  [The `layer` argument](../README.md#the-layer-argument). A name several layers share is
+  refused with their addresses, so never take "the first match" of a name in a new tool.
+  The exports hand a name to Aseprite's command line and select by name only.
 - Use `parse_color` for colour strings, `resolve_path` for workspace-relative
   filenames, and `lua_path` for paths passed to Lua. [Shared tool helpers](../src/aseprite_mcp/tools/common.py)
 - Keep each MCP argument's advertised wire type concrete. Optional arguments still
@@ -612,7 +618,10 @@ python scripts/check_docs.py
 It needs no environment and no network. It checks relative links, in-page and cross-file
 anchors using GitHub's rules, reference-style link definitions, and a few claims that went
 stale once: the documented result sentinels against `core/luagen.py`, contributor
-commands using `--locked` or `--no-sync`, and repository paths named in backticks.
+commands using `--locked` or `--no-sync`, and repository paths named in backticks. In a git
+checkout, a link or a backticked path must point at a tracked file, since an untracked or
+ignored one is not there once pushed; with no git, or in an unpacked tarball, the check is
+on disk alone.
 External links are not fetched; `--external` lists them.
 
 ## Cutting a release
@@ -623,14 +632,22 @@ External links are not fetched; `--external` lists them.
    compare them with the tracked files by running
    [`scripts/verify_showcase.py`](../scripts/verify_showcase.py)
    (`uv run --locked python scripts/verify_showcase.py`).
-   It takes about 3.5 minutes, needs a real Aseprite, and runs the 13 generators into a
-   temporary workspace that is deleted afterwards, then compares the SHA-256 of each of the
-   18 published images with its copy at `HEAD`. It exits 0 when all are identical, 1 on
+   It takes about 4 minutes, needs a real Aseprite, and runs the 13 generators, the nine
+   studio pieces and the nine MCP pieces into a temporary workspace that is deleted afterwards,
+   then compares the SHA-256 of each of the 32 regenerated images with its copy in the working tree and its blob
+   at `HEAD`, both of which must match (so a regenerated image fails until it is committed,
+   and a new image is compared with the working tree). The hand-made studio screenshot is
+   pinned by SHA-256 in `HAND_MADE` instead of rebuilt, and counted as the 33rd file in a full
+   run (not with `--only`); a retaken one needs the pin updated.
+   Untracked generator scripts and images are held to the table too. When git cannot say
+   what `HEAD` holds, it prints "working tree only" beside each image and a note at the end,
+   and compares with the working tree alone. If you regenerated an image on purpose,
+   commit it, then run the verifier again: until then it fails by design. It exits 0 when all are identical, 1 on
    any difference, missing output or generator failure, and 2 when no editor is found or
    the workspace is not empty. A match ends with:
 
    ```text
-   verify-showcase: 18 identical, 0 different, 0 missing of 18 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
+   verify-showcase: 33 identical, 0 different, 0 missing of 33 published files; 0 generator(s) failed. Aseprite: Aseprite 1.3.18.6-x64
    verify-showcase: PASS
    ```
 

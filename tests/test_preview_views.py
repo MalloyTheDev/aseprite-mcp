@@ -13,6 +13,7 @@ check is `pure`: these tests build the render with Pillow and read the sheet bac
 from __future__ import annotations
 
 import io
+import pathlib
 
 import pytest
 from PIL import Image as PILImage
@@ -230,3 +231,153 @@ def test_several_frames_come_back_in_one_image_and_no_file_is_written(tmp_path, 
     assert image.getpixel((2 * GAP + cell + 2, TOP + 2)) == (255, 0, 0), "then frame 1"
     with pytest.raises(ValidationFailed, match=r"frame\(s\) \[4\] do not exist"):
         inspect.render_preview(name, frames=[1, 4])
+
+
+# ------------------------------------------------- a brace in the temporary folder (321)
+@pytest.mark.pure
+def test_a_brace_in_the_temporary_folder_falls_back_to_a_private_folder_without(tmp_path, monkeypatch):
+    """The fallbacks are shared folders, so the files go in a private folder made inside
+    the first one that has no brace and takes one, made once and reused."""
+    import tempfile
+
+    from aseprite_mcp.core import paths
+
+    monkeypatch.setattr(paths, "_SCRATCH", {})
+    braced = tmp_path / "a{b}"
+    braced.mkdir()
+    also_braced = tmp_path / "x{y}"          # exists, and is still passed over
+    also_braced.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(braced))
+    chosen = paths.scratch_folder([str(also_braced), str(tmp_path / "absent"), str(plain)])
+
+    assert pathlib.Path(chosen).parent == plain, "inside the shared folder, not the folder itself"
+    assert pathlib.Path(chosen).name.startswith("asemcp_scratch_") and pathlib.Path(chosen).is_dir()
+    assert list(also_braced.iterdir()) == []
+    assert paths.scratch_folder([str(plain)]) == chosen, "made once, then reused"
+
+    monkeypatch.setattr(tempfile, "tempdir", str(plain))
+    assert paths.scratch_folder([]) == str(plain), "a folder without a brace is used as it is"
+
+
+@pytest.mark.pure
+def test_a_fallback_this_user_cannot_write_to_is_passed_over(tmp_path, monkeypatch):
+    import tempfile
+
+    from aseprite_mcp.core import paths
+
+    monkeypatch.setattr(paths, "_SCRATCH", {})
+    braced = tmp_path / "a{b}"
+    braced.mkdir()
+    locked, open_ = tmp_path / "locked", tmp_path / "open"
+    locked.mkdir()
+    open_.mkdir()
+    real = tempfile.mkdtemp
+
+    def mkdtemp(*args, dir=None, **kwargs):
+        if dir == str(locked):
+            raise PermissionError("not this user's")
+        return real(*args, dir=dir, **kwargs)
+
+    monkeypatch.setattr(tempfile, "tempdir", str(braced))
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    assert pathlib.Path(paths.scratch_folder([str(locked), str(open_)])).parent == open_
+
+
+@pytest.mark.pure
+def test_with_no_folder_to_fall_back_on_the_refusal_names_the_temporary_folder(tmp_path, monkeypatch):
+    import tempfile
+
+    from aseprite_mcp.core import paths
+    from aseprite_mcp.core.errors import WorkspaceError
+
+    braced = tmp_path / "a{b}"
+    braced.mkdir()
+    monkeypatch.setattr(paths, "_SCRATCH", {})
+    monkeypatch.setattr(tempfile, "tempdir", str(braced))
+    with pytest.raises(WorkspaceError, match=r"temporary folder .*a\{b\}.* brace.*Set TMP and TEMP"):
+        paths.scratch_folder([str(tmp_path / "absent")])
+
+
+@pytest.mark.pure
+def test_the_private_scratch_folder_is_removed_when_the_process_exits(tmp_path):
+    """Issue 328: each server start that fell back left one empty folder behind. A real
+    process makes the folder and exits; the folder is gone after."""
+    import subprocess
+    import sys
+
+    braced = tmp_path / "a{b}"
+    braced.mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    script = ("import tempfile, sys\n"
+              f"tempfile.tempdir = {str(braced)!r}\n"
+              "from aseprite_mcp.core import paths\n"
+              f"made = paths.scratch_folder([{str(plain)!r}])\n"
+              "open(made + '/held.png', 'wb').write(b'x')\n"
+              "print(made)\n")
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr
+    made = pathlib.Path(done.stdout.strip())
+    assert made.parent == plain and made.name.startswith("asemcp_scratch_")
+    assert not made.exists() and list(plain.iterdir()) == []
+
+
+@pytest.mark.pure
+def test_removing_the_scratch_folder_is_a_no_op_when_none_was_made(tmp_path, monkeypatch):
+    from aseprite_mcp.core import paths
+
+    monkeypatch.setattr(paths, "_SCRATCH", {})
+    paths.remove_scratch_folder()                    # nothing made: nothing to do
+    made = tmp_path / "asemcp_scratch_x"
+    made.mkdir()
+    (made / "f").write_bytes(b"x")
+    monkeypatch.setattr(paths, "_SCRATCH", {"folder": str(made)})
+    paths.remove_scratch_folder()
+    assert not made.exists() and paths._SCRATCH == {}
+    paths.remove_scratch_folder()                    # twice is harmless
+    # A folder that cannot be removed (gone already, here) is no error at exit.
+    monkeypatch.setattr(paths, "_SCRATCH", {"folder": str(tmp_path / "gone")})
+    paths.remove_scratch_folder()
+
+
+def test_previews_work_with_a_brace_in_the_temporary_folder(tmp_path, monkeypatch):
+    """Issue 321: both routes failed with a refusal that blamed the file's name."""
+    import tempfile
+
+    from aseprite_mcp.tools import frames as frame_tools
+
+    name = "pv/braced.aseprite"
+    sprite.create_sprite(name, SIZE, SIZE, overwrite=True)
+    frame_tools.add_frame(name)
+    braced = tmp_path / "t{x}"
+    braced.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(braced))
+    one = PILImage.open(io.BytesIO(inspect.render_preview(name, scale=SCALE).data))
+    strip = PILImage.open(io.BytesIO(inspect.render_preview(name, frames=[1, 2], scale=SCALE).data))
+    assert one.size == (SIZE * SCALE, SIZE * SCALE) and strip.width > one.width
+    assert list(braced.iterdir()) == [], "nothing was put in the braced folder"
+
+
+def test_a_pasted_image_and_the_health_check_work_with_a_brace_in_the_temporary_folder(tmp_path, monkeypatch):
+    """Issue 321: the other two callers that hand Aseprite a temporary file."""
+    import asyncio
+    import base64
+    import tempfile
+
+    from aseprite_mcp.tools import health, image
+
+    name = "pv/braced_paste.aseprite"
+    sprite.create_sprite(name, SIZE, SIZE, overwrite=True)
+    braced = tmp_path / "t{x}"
+    braced.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(braced))
+
+    pasted = image.draw_image_base64(name, base64.b64encode(_png((2, 2))).decode(), 1, 1)
+    checked = asyncio.run(health.health_check())
+
+    assert pasted.get("ok", True) is not False
+    assert checked["can_run_lua"] is True and checked["can_export_png"] is True, checked
+    assert list(braced.iterdir()) == [], "nothing was put in the braced folder"

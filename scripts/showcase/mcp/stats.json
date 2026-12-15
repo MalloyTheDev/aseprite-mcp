@@ -1,0 +1,198 @@
+{
+ "note": "calls, refused, drawing_calls, refused_kept and tools are counted from the records in records/ (tools: the calls the server accepted, per tool); drawing_calls is the number of write calls the replay runs; minutes are the artist's own clock notes, self-reported and not measured (approximate: the note said 'about')",
+ "pieces": {
+  "chest": {
+   "model": "Opus 5.5",
+   "calls": 31,
+   "refused": 4,
+   "drawing_calls": 13,
+   "refused_kept": 1,
+   "tools": {
+    "render_preview": 8,
+    "draw_pixel_map": 6,
+    "generate_ramp": 3,
+    "shade_region_by_light": 3,
+    "get_pixels": 2,
+    "clear_layer": 1,
+    "create_sprite": 1,
+    "export_png": 1,
+    "outline_smart": 1,
+    "specular_highlight": 1
+   },
+   "minutes": 5.7,
+   "approximate": false
+  },
+  "potion": {
+   "model": "Opus 5.5",
+   "calls": 22,
+   "refused": 1,
+   "drawing_calls": 9,
+   "refused_kept": 1,
+   "tools": {
+    "generate_ramp": 6,
+    "draw_pixel_map": 4,
+    "render_preview": 4,
+    "shade_region_by_light": 3,
+    "create_sprite": 1,
+    "export_png": 1,
+    "get_pixels": 1,
+    "outline_smart": 1
+   },
+   "minutes": 2.5,
+   "approximate": false
+  },
+  "campfire": {
+   "model": "Opus 5.5",
+   "calls": 29,
+   "refused": 0,
+   "drawing_calls": 20,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 8,
+    "add_frame": 5,
+    "generate_ramp": 4,
+    "render_preview": 3,
+    "add_layer": 1,
+    "clear_layer": 1,
+    "create_sprite": 1,
+    "export_gif": 1,
+    "link_cels": 1,
+    "outline_smart": 1,
+    "rename_layer": 1,
+    "set_all_frame_durations": 1,
+    "validate_loop": 1
+   },
+   "minutes": 2.8,
+   "approximate": false
+  },
+  "knight": {
+   "model": "Opus 5.5",
+   "calls": 44,
+   "refused": 0,
+   "drawing_calls": 31,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 9,
+    "render_preview": 6,
+    "generate_ramp": 4,
+    "offset_cels": 4,
+    "add_frame": 3,
+    "outline_smart": 3,
+    "shade_region_by_light": 3,
+    "add_layer": 2,
+    "select_region": 2,
+    "validate_loop": 2,
+    "create_sprite": 1,
+    "deselect": 1,
+    "export_gif": 1,
+    "link_cels": 1,
+    "rename_layer": 1,
+    "set_all_frame_durations": 1
+   },
+   "minutes": 4.2,
+   "approximate": false
+  },
+  "dungeon": {
+   "model": "Opus 5.5",
+   "calls": 31,
+   "refused": 0,
+   "drawing_calls": 25,
+   "refused_kept": 0,
+   "tools": {
+    "paint_tile_pixels": 14,
+    "add_tile": 7,
+    "generate_ramp": 3,
+    "render_preview": 2,
+    "create_sprite": 1,
+    "create_tilemap_layer": 1,
+    "export_png": 1,
+    "remove_layer": 1,
+    "set_tiles": 1
+   },
+   "minutes": 2.9,
+   "approximate": false
+  },
+  "mage_opus": {
+   "model": "Opus 5.5",
+   "calls": 108,
+   "refused": 0,
+   "drawing_calls": 94,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 37,
+    "outline_smart": 22,
+    "set_frame_duration": 10,
+    "shade_region_by_light": 10,
+    "add_frame": 9,
+    "render_preview": 6,
+    "generate_ramp": 4,
+    "add_layer": 2,
+    "add_tag": 2,
+    "validate_loop": 2,
+    "create_sprite": 1,
+    "export_gif": 1,
+    "get_sprite_info": 1,
+    "rename_layer": 1
+   },
+   "minutes": 9.1,
+   "approximate": false
+  },
+  "potion_fable": {
+   "model": "Fable 5.2",
+   "calls": 9,
+   "refused": 0,
+   "drawing_calls": 4,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 3,
+    "render_preview": 3,
+    "assess_sprite": 1,
+    "create_sprite": 1,
+    "export_png": 1
+   },
+   "minutes": 2.0,
+   "approximate": true
+  },
+  "mage_fable": {
+   "model": "Fable 5.2",
+   "calls": 75,
+   "refused": 0,
+   "drawing_calls": 65,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 38,
+    "set_frame_duration": 10,
+    "add_frame": 9,
+    "render_preview": 5,
+    "add_layer": 2,
+    "add_tag": 2,
+    "validate_loop": 2,
+    "assess_sprite": 1,
+    "create_sprite": 1,
+    "export_gif": 1,
+    "extract_palette": 1,
+    "get_sprite_info": 1,
+    "rename_layer": 1,
+    "set_palette": 1
+   },
+   "minutes": 6.0,
+   "approximate": true
+  },
+  "potion_sonnet": {
+   "model": "Sonnet 5.5",
+   "calls": 14,
+   "refused": 0,
+   "drawing_calls": 8,
+   "refused_kept": 0,
+   "tools": {
+    "draw_pixel_map": 7,
+    "render_preview": 4,
+    "assess_sprite": 1,
+    "create_sprite": 1,
+    "export_png": 1
+   },
+   "minutes": 2.0,
+   "approximate": true
+  }
+ }
+}

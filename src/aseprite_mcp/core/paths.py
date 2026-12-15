@@ -12,6 +12,11 @@ no-clobber check, so no pattern ever reaches Aseprite.
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import sys
+import tempfile
 from pathlib import Path
 
 from . import config
@@ -64,6 +69,74 @@ def refuse_placeholders(path: str) -> None:
             f"The path '{path}' contains a brace. Aseprite reads braces as placeholders "
             "and fills them in, writing files nobody named, so a single file's name may "
             "not have one. Patterns belong to export_frames, export_layers and export_tags.")
+
+
+# ===== scratch files Aseprite reads or writes ===========================================
+# A preview, a stamp from base64 and the health check pass a temporary file to Aseprite,
+# and the brace rule above holds for those paths too. A temporary folder whose path holds
+# a brace (TMP=C:\{work}\tmp) used to fail every such call with a refusal that blamed the
+# file's name. The usual folder is used when it has no brace. Otherwise the files go in a
+# private folder (`mkdtemp`: readable by this user only) made inside the first of the
+# platform's standard temporary folders that has no brace and takes one: those folders
+# are shared with every user of the machine (C:\Windows\Temp, /tmp), so files are never
+# put in them directly. The private folder is made once per process and reused, and
+# removed with what is in it when the process exits (issue 328: each server start that
+# fell back used to leave one behind). With none to be had, the refusal names the
+# temporary folder as the cause.
+_SCRATCH: dict[str, str] = {}
+
+
+def remove_scratch_folder() -> None:
+    """Remove the private scratch folder, if this process made one. Run at exit."""
+    made = _SCRATCH.pop("folder", None)
+    if made:
+        shutil.rmtree(made, ignore_errors=True)
+
+
+atexit.register(remove_scratch_folder)
+
+
+def _platform_temp_folders() -> list[str]:
+    if sys.platform == "win32":
+        folders = [os.path.join(os.environ.get("LOCALAPPDATA", ""), "Temp")
+                   if os.environ.get("LOCALAPPDATA") else "",
+                   os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "Temp"),
+                   r"C:\Temp", r"C:\Tmp"]
+    else:
+        folders = ["/tmp", "/var/tmp", "/usr/tmp"]
+    return [f for f in folders if f]
+
+
+def _braced(path: str) -> bool:
+    return "{" in path or "}" in path
+
+
+def scratch_folder(candidates: list[str] | None = None) -> str:
+    """A temporary folder whose path has no brace, for files handed to Aseprite.
+
+    `candidates` replaces the platform's standard folders, for tests."""
+    usual = tempfile.gettempdir()
+    if not _braced(usual):
+        return usual
+    made = _SCRATCH.get("folder")
+    if made and os.path.isdir(made):
+        return made
+    for folder in (_platform_temp_folders() if candidates is None else candidates):
+        if _braced(folder) or not os.path.isdir(folder):
+            continue
+        # Neither the prefix nor mkdtemp's random part (letters, digits, "_") has a
+        # brace, so the folder made inside one without a brace has none either.
+        try:
+            made = tempfile.mkdtemp(prefix="asemcp_scratch_", dir=folder)
+        except OSError:
+            continue                # not one this user can write to
+        _SCRATCH["folder"] = made
+        return made
+    raise WorkspaceError(
+        f"The temporary folder '{usual}' has a brace in its path. Aseprite reads braces as "
+        "placeholders, so it cannot be handed a file there, and no standard temporary "
+        "folder without one could be written to. Set TMP and TEMP (TMPDIR on macOS and "
+        "Linux) to a folder whose path has no brace, and start the server again.")
 
 
 # ===== the selection sidecar ==========================================================
