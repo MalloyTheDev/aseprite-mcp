@@ -2,8 +2,9 @@
 
 Aseprite Studio is this project as a desktop app: a window where you draw with Claude
 and by hand on the same sprite. It is the same 166 tools as the MCP server with their
-own front end, and it needs no MCP client. It talks to Claude directly, with your own
-Anthropic API key.
+own front end, and it needs no MCP client. It talks to Claude directly by default, with
+your own Anthropic API key. See [Experimental: OpenAI API](#experimental-openai-api)
+for the opt-in provider.
 
 Which one do you want?
 
@@ -70,6 +71,49 @@ folder it works in and `ASEPRITE_PATH` chooses the Aseprite it drives.
 
 The window needs a system web view (WebView2 on Windows, which Windows 11 includes).
 Where the window library is not installed, the studio opens in the browser and says so.
+
+### Experimental: OpenAI API
+
+From a source checkout with the Studio extra installed, opt in at launch:
+
+```bash
+uv run --no-sync aseprite-studio --provider openai
+```
+
+The only supported model is `gpt-4.1-mini`. To go back to Claude, close Studio and start it
+without `--provider openai`. This is Studio's direct API integration, not a connection
+to ChatGPT, Codex, or the MCP server.
+
+Use a separate OpenAI project API key. Studio can save it in the operating system's
+credential store, apart from the Anthropic key. A key supplied as `OPENAI_API_KEY` when
+you start Studio overrides the saved OpenAI key for that run. If the OS credential store
+is unavailable, use that environment variable instead. Saving only checks the key's
+format locally; it does not test the key with OpenAI. API usage is billed separately
+from ChatGPT.
+
+Before you send, know what can leave the machine: the OpenAI Responses API receives
+your prompt, attached reference images, relevant workspace context (such as the active
+file, frame, selection and house style), and local tool outputs that can include rendered
+previews or sprite data. The ongoing conversation is included with later requests while
+it remains open. Studio requests `store: false`; this is not a guarantee that OpenAI
+retains no API data. Use a scratch workspace and only send art and text you are allowed
+to share.
+
+The model can use a limited set of local tools for drawing, previewing and exporting.
+OpenAI mode requires workspace-only paths. If `ASEPRITE_MCP_ALLOW_ABSOLUTE` is enabled,
+unset it before starting Studio.
+The transcript is kept separately from Claude's. After reopening a chat, the old
+transcript can still be read in Studio, but the model starts with fresh context. Reattach
+any old references you want it to see.
+
+OpenAI does not use the Claude tool search, effort picker, automatic review passes,
+cost estimate or in-app spend cap. Token counts come from completed responses and may
+not reflect all billed usage. The `--shortcut`, `--effort` and `--max-spend` flags are
+unavailable in this mode. **Stop** prevents further steps at the next safe point. It
+does not interrupt an API request or a local tool already in progress, reverse completed
+edits, or cancel charges. Use Undo to take back supported edits.
+
+This workflow has been tested against mocked API responses, not a live OpenAI account.
 
 ### Started from an icon
 
