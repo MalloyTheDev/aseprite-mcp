@@ -11,6 +11,7 @@ so the loop can be tested against a scripted client on a machine with no SDK and
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import sys
@@ -20,6 +21,7 @@ import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .. import config
@@ -27,6 +29,7 @@ from ..app import ART_HEADING, ART_NOTES, INTRO, WORKFLOW_NOTES
 from ..core import asefile
 from ..core import config as core_config
 from ..tools.common import resolve_path
+from . import openai_keys, openai_provider
 from . import toolbox as default_toolbox
 from .checkpoints import Checkpoints, named_files
 from .keys import NO_CREDIT_PHRASE, error_shape, redact, redacting_logger
@@ -598,6 +601,19 @@ def _tool_result(tool_use_id: str, content: Any, *, is_error: bool = False) -> d
 class Session:
     """One conversation, its spend, and the undo history of the files it touched."""
 
+    provider = "anthropic"
+    replay_notice = (
+        "This conversation was saved under a different model or a different version of "
+        "the studio, so Claude does not remember it and starts fresh. The conversation "
+        "is still shown, and your files are as you left them."
+    )
+
+    def usage_event(self, usage: Usage | None = None) -> dict[str, Any]:
+        return (usage if usage is not None else self.usage).as_event()
+
+    def _saved_messages(self) -> list[dict[str, Any]]:
+        return self.messages
+
     def __init__(
         self,
         client_factory: Callable[[], Any],
@@ -762,11 +778,7 @@ class Session:
         self.events[:] = saved["events"]
         if self._replay(saved):
             return "all"
-        self._record({"type": "notice", "text": (
-            "This conversation was saved under a different model or a different version of "
-            "the studio, so Claude does not remember it and starts fresh. The conversation "
-            "is still shown, and your files are as you left them."
-        )})
+        self._record({"type": "notice", "text": self.replay_notice})
         return "transcript"
 
     def _replay(self, saved: dict[str, Any]) -> bool:
@@ -925,11 +937,11 @@ class Session:
                 "usage": asdict(self.conversation_usage), "files": self._files,
                 "fingerprint": fingerprint(self._request()), "wording": wording(self._request()),
                 "style": self.style if self._styled else None,
-                "messages": self.messages, "events": self.events})
+                "messages": self._saved_messages(), "events": self.events})
         elif self._store is None:
             return
         else:
-            kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self.messages,
+            kept = self._store.save(fingerprint=fingerprint(self._request()), messages=self._saved_messages(),
                                     events=self.events, style=self.style if self._styled else None,
                                     wording=wording(self._request()))
         if not kept and not self._save_warned:
@@ -964,11 +976,7 @@ class Session:
         self.events[:] = saved["events"]
         if self._replay(saved):
             return "all"
-        self._record({"type": "notice", "text": (
-            "This conversation was saved under a different model or a different version of "
-            "the studio, so Claude does not remember it and starts fresh. Your files are as "
-            "you left them."
-        )})
+        self._record({"type": "notice", "text": self.replay_notice})
         return "transcript"
 
     def forget_client(self) -> None:
@@ -1260,7 +1268,7 @@ class Session:
         def emit(event: dict[str, Any]) -> None:
             # The last place text passes before it reaches the page and the transcript.
             if isinstance(event.get("text"), str) and event["type"] != "user":
-                event = {**event, "text": redact(event["text"])}
+                event = {**event, "text": openai_keys.redact(redact(event["text"]))}
             if event["type"] != "arriving":     # only for the working line, never replayed
                 self._record(event)
             if heard[0] is None:
@@ -1697,22 +1705,50 @@ class Session:
         self._definitions = None
         return True
 
+    def _begin_dispatch(self, *, writing: bool = False) -> bool:
+        return True
+
     def _run_tool(self, block: Any, emit: Emit) -> dict[str, Any]:
         arguments = block.input
+
+        def stopped() -> dict[str, Any]:
+            message = "Not run: stopped."
+            emit({"type": "tool_result", "id": block.id, "is_error": True, "text": message, "images": []})
+            return _tool_result(block.id, message, is_error=True)
+
         emit({"type": "tool_call", "id": block.id, "name": block.name, "input": arguments})
+        if self.provider == "openai" and self._cancel.is_set():
+            return stopped()
         # What this conversation has worked on, read or written, for `_stale`.
         self._known.update(named_files(arguments))
         writes = block.name not in (self._read_only or ())
+        keep = self.checkpoints.checkpoint_paths() if writes and self.provider == "openai" else None
+
+        def discard_prepared_paths() -> None:
+            if keep is not None:
+                try:
+                    self.checkpoints.discard_prepared_paths(keep)
+                except OSError:
+                    # The in-memory rollback already happened. end_turn will retry
+                    # writing the index; never start the skipped tool to match it.
+                    emit({"type": "error", "text": "Studio could not save the undo checkpoint rollback."})
+
         if writes:
             try:
                 self.checkpoints.before_write(arguments)
             except OSError as exc:
+                discard_prepared_paths()
                 message = (f"Not run: the studio could not copy a file aside for undo ({exc}), "
                            "and it does not write without one.")
                 emit({"type": "tool_result", "id": block.id, "is_error": True,
                       "text": message, "images": []})
                 return _tool_result(block.id, message, is_error=True)
 
+        # Stop can arrive while the checkpoint is copied. Recheck at the last
+        # possible point so a completed copy cannot cause an unstarted write.
+        if not self._begin_dispatch(writing=writes):
+            discard_prepared_paths()
+            return stopped()
         self._calls[block.name] = self._calls.get(block.name, 0) + 1
         outcome = self._tools.call(block.name, arguments)
         emit({"type": "tool_result", "id": block.id, "is_error": outcome.is_error,
@@ -1729,3 +1765,186 @@ class Session:
                   "frame": frame if isinstance(frame, int) and not isinstance(frame, bool)
                   and frame > 0 else 1})
         return _tool_result(block.id, outcome.content, is_error=outcome.is_error)
+
+
+OPENAI_MODELS = ("gpt-4.1-mini",)
+OPENAI_WORKSPACE_ONLY = (
+    "OpenAI Studio requires workspace-only paths. Unset ASEPRITE_MCP_ALLOW_ABSOLUTE and start it again."
+)
+_OPENAI_STEPS = 10
+_OPENAI_OUTPUT_TOKENS = 4096
+_OPENAI_CONTEXT_BYTES = 8 * 1024 * 1024
+
+
+class OpenAISession(Session):
+    """Opt-in, one model and the same local editing/undo guard as the default session."""
+
+    provider = "openai"
+    replay_notice = (
+        "The prior transcript is visible, but OpenAI starts with fresh context after reopening. "
+        "Earlier messages and references are not sent. Reattach any image you want it to see."
+    )
+
+    def __init__(self, client_factory: Callable[[], Any], *, model: str | None = None, **kwargs: Any) -> None:
+        if core_config.allow_absolute():
+            raise ValueError(OPENAI_WORKSPACE_ONLY)
+        model = model if model is not None else OPENAI_MODELS[0]
+        if model not in OPENAI_MODELS:
+            raise ValueError("Select the OpenAI Studio model shown in Settings.")
+        super().__init__(client_factory, model=model, effort=DEFAULT_EFFORT, tool_loading="all",
+                         review_passes=0, spend_cap=None, **kwargs)
+        self._dispatch = threading.Lock()
+        self._writes_committed = False
+
+    def stop(self) -> None:
+        with self._dispatch:
+            super().stop()
+
+    def _begin_dispatch(self, *, writing: bool = False) -> bool:
+        # This is the start commitment: Stop wins if it acquires the lock first.
+        # Do not hold the lock while the API/editor runs; Stop must remain responsive.
+        with self._dispatch:
+            if self._cancel.is_set():
+                return False
+            self._writes_committed |= writing
+            return True
+
+    def usage_event(self, usage: Usage | None = None) -> dict[str, Any]:
+        event = super().usage_event(usage)
+        event["estimated_cost"] = None
+        return event
+
+    def _saved_messages(self) -> list[dict[str, Any]]:
+        # Replay lives in memory; a conversation file cannot inject native provider items.
+        return []
+
+    def _replay(self, saved: dict[str, Any]) -> bool:
+        return False
+
+    def _take_choices(self, saved: dict[str, Any], *, keep_launch: bool = False) -> bool:
+        # Saved records cannot change the sole model this preview ships.
+        return False
+
+    def _adopt(self, saved: dict[str, Any], ident: str | None) -> str:
+        with self._queue:
+            self._attached.clear()
+        return super()._adopt(saved, ident)
+
+    def _request(self) -> dict[str, Any]:
+        if self._definitions is None:
+            self._definitions = [
+                spec for spec in self._tools.definitions(search=False)
+                if spec.get("name") in default_toolbox.EVERYDAY
+            ]
+        return {"model": self.model, "system": SYSTEM, "tools": self._definitions}
+
+    def configure(self, *, model: Any = None, effort: Any = None, spend_cap: Any = None,
+                  review_passes: Any = None) -> None:
+        if any(value is not None for value in (effort, spend_cap, review_passes)):
+            raise ValueError("Effort, spending estimates and automatic review are unavailable for OpenAI.")
+        if model is not None and model not in OPENAI_MODELS:
+            raise ValueError("Select the OpenAI Studio model shown in Settings.")
+        if self.busy:
+            raise Busy("a turn is running")
+
+    def _turn(self, text: str, emit: Emit) -> str:
+        if openai_keys.looks_like_key(text) or openai_keys.redact(redact(text)) != text:
+            emit({"type": "error", "text": "That looks like an API key. Use the key box instead."})
+            return "error"
+        shown: dict[str, Any] = {"type": "user", "text": text}
+        if self._attached:
+            shown["images"] = [{"media_type": a["media_type"], "data": a["data"]} for a in self._attached]
+        emit(shown)
+        if self._cancel.is_set():
+            return "stopped"
+        if self._client is None:
+            try:
+                self._client = self._client_factory()
+            except (ValueError, openai_provider.OpenAIProviderError) as exc:
+                emit({"type": "error", "text": str(exc)})
+                return "error"
+        if self._read_only is None:
+            self._read_only = self._tools.read_only_names()
+        if not self.title and text.strip():
+            self.title = text.strip().splitlines()[0][:60]
+        self.checkpoints.begin_turn(label=_label_for(None, text), conversation=self.conversation_id)
+        self._wrote = []
+        content, put_back = self._opening(text)
+        self._writes_committed = False
+        try:
+            return self._openai_turn(content, emit, put_back)
+        finally:
+            if not self._writes_committed:
+                # A copied checkpoint by itself is not a new undoable edit.
+                self.checkpoints.discard_turn()
+
+    def _openai_turn(self, content: Any, emit: Emit, put_back: Callable[[], None]) -> str:
+        request = self._request()
+        tools = openai_provider.translate_tools(request["tools"])
+        allowed = {tool["name"] for tool in tools}
+        dispatched = False
+        try:
+            items = [*self.messages, openai_provider.user_message(content)]
+            for _ in range(_OPENAI_STEPS):
+                if self._cancel.is_set():
+                    return "stopped"
+                # JSON's ASCII encoding makes this count the actual replay bytes. Leave
+                # the user's art and prior transcript alone when the cap is reached.
+                if len(json.dumps(items)) > _OPENAI_CONTEXT_BYTES:
+                    emit({"type": "notice", "text": "OpenAI context is full. Start a new chat to continue."})
+                    return "max_steps"
+                if not self._begin_dispatch():
+                    return "stopped"
+                # Once handed to transport, an attachment may have reached the API
+                # already. Never re-arm it automatically after a failure or Stop.
+                dispatched = True
+                turn = self._client.complete(
+                    model=self.model, instructions=request["system"], input_items=items,
+                    tools=tools, max_output_tokens=_OPENAI_OUTPUT_TOKENS,
+                )
+                for usage in (self.usage, self.conversation_usage):
+                    usage.requests += 1
+                    usage.input_tokens += turn.input_tokens - turn.cached_input_tokens
+                    usage.cache_read_tokens += turn.cached_input_tokens
+                    usage.output_tokens += turn.output_tokens
+                emit(self.usage_event())
+                if self._cancel.is_set():
+                    return "stopped"
+                if turn.text:
+                    emit({"type": "text", "text": turn.text})
+                if self._cancel.is_set():
+                    return "stopped"
+                if not turn.tool_calls:
+                    next_items = [*items, *turn.output_items]
+                else:
+                    if len(turn.tool_calls) != 1 or turn.tool_calls[0].name not in allowed:
+                        raise openai_provider.OpenAIProviderError(
+                            "OpenAI requested an unavailable local tool."
+                        )
+                    call = turn.tool_calls[0]
+                    if self._cancel.is_set():
+                        return "stopped"
+                    outcome = self._run_tool(
+                        SimpleNamespace(id=call.call_id, name=call.name, input=call.arguments), emit,
+                    )
+                    next_items = [
+                        *items, *turn.output_items,
+                        openai_provider.tool_result(call.call_id, outcome["content"],
+                                                    is_error=bool(outcome.get("is_error"))),
+                    ]
+                if len(json.dumps(next_items)) > _OPENAI_CONTEXT_BYTES:
+                    emit({"type": "notice", "text": "OpenAI context is full. Start a new chat to continue."})
+                    return "max_steps"
+                items = next_items
+                self.messages[:] = items  # no unmatched pending tool call is kept
+                if not turn.tool_calls:
+                    return "end"
+        except openai_provider.OpenAIProviderError as exc:
+            emit({"type": "error", "text": str(exc)})
+            return "error"
+        finally:
+            if not dispatched:
+                with self._queue:
+                    put_back()
+        emit({"type": "notice", "text": "The OpenAI step limit was reached. Send a message to continue."})
+        return "max_steps"

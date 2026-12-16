@@ -23,6 +23,13 @@ from .errors import (  # noqa: F401  (AsepriteError re-exported for back-compat)
 from .limits import MAX_PROCESS_OUTPUT_CHARS
 from .luagen import assemble_script, error_prefix, new_nonce, result_prefix
 
+
+def child_environment() -> dict[str, str]:
+    """Copy the environment without Studio provider credentials or settings."""
+    return {key: value for key, value in os.environ.items()
+            if not key.upper().startswith(("ANTHROPIC_", "OPENAI_"))}
+
+
 # Size of each read from a child pipe. Peak retention per stream is the character
 # cap plus at most one of these.
 _READ_CHUNK = 64 * 1024
@@ -315,7 +322,7 @@ def _run_bounded(
                 # Aseprite has no use for an API credential, and its extensions run in
                 # batch mode too. Whatever this process was started with, the editor is
                 # started without it.
-                env={k: v for k, v in os.environ.items() if not k.upper().startswith("ANTHROPIC_")},
+                env=child_environment(),
                 text=True,
                 encoding="utf-8",
                 errors="replace",

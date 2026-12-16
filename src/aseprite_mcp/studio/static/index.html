@@ -14,6 +14,7 @@
   <div id="brand"><canvas data-icon="moon" width="11" height="11" class="pix"></canvas>Aseprite Studio<small>beta</small></div>
   <div id="crumb">No sprite open</div>
   <div class="group">
+    <small id="provider" hidden>OpenAI</small>
     <select id="model" class="field" aria-label="Model" title="Which Claude model draws, with its price beside the default's. Kept with each conversation."></select>
     <select id="effort" class="field" aria-label="Effort" title="How hard the model works on each step. Higher costs more. Kept with each conversation."></select>
   </div>
@@ -209,7 +210,7 @@
         </fieldset>
         <div class="end"><button id="viewclose" class="btn" type="button">Close</button></div>
       </div>
-      <div id="hint"><p>Ask Claude for a sprite, make a blank one with New, or open a file from the workspace. Then draw on it right here.</p></div>
+      <div id="hint"><p id="startprompt">Ask Claude for a sprite, make a blank one with New, or open a file from the workspace. Then draw on it right here.</p></div>
     </div>
     <div id="deck" hidden>
       <div id="swatches" role="group" aria-label="Colours to draw with"></div>
@@ -242,7 +243,7 @@
       <p id="pagenote" class="msg note" role="status" hidden></p>
       <div id="log" aria-live="polite"></div>
       <div id="keybox" hidden>
-        <p>Add your Anthropic API key to start. Anthropic bills you for what the studio uses.</p>
+        <p id="keyintro">Add your Anthropic API key to start. Anthropic bills you for what the studio uses.</p>
         <div class="row"><input id="key" class="field" type="password" autocomplete="off" spellcheck="false"
           placeholder="Paste your API key" aria-label="Anthropic API key">
           <button id="savekey" class="btn go" type="button">Save key</button></div>
@@ -377,7 +378,7 @@
 <dialog id="styledlg">
   <form method="dialog">
     <h2>House style</h2>
-    <p>Notes Claude is given at the start of every conversation in this workspace: palette, outline, light, size, mood. They are kept in studio-style.txt beside your sprites.</p>
+    <p id="styleintro">Notes Claude is given at the start of every conversation in this workspace: palette, outline, light, size, mood. They are kept in studio-style.txt beside your sprites.</p>
     <div class="rowwrap" id="presets"></div>
     <label><textarea id="styletext" class="field" rows="8" maxlength="4000" spellcheck="false"></textarea></label>
     <div class="end"><button class="btn cancel" type="button">Cancel</button><button class="btn go" value="ok">Save style</button></div>

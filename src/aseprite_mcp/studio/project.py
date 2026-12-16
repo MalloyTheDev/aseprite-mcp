@@ -37,6 +37,7 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from ..core.runner import child_environment
 from ..tools.common import resolve_path
 from . import launch, locks
 
@@ -381,9 +382,12 @@ class Conversations:
     name is only ever built from a checked id.
     """
 
-    def __init__(self, studio: Path) -> None:
+    def __init__(self, studio: Path, *, provider: str = "anthropic") -> None:
+        if provider not in ("anthropic", "openai"):
+            raise ValueError("Unknown Studio conversation provider.")
+        self.provider = provider
         self.studio = Path(studio)
-        self.folder = self.studio / CONVERSATIONS
+        self.folder = self.studio / (CONVERSATIONS if provider == "anthropic" else "conversations-openai")
         self.legacy = self.studio / NAME
         self._index = self.folder / CONVERSATIONS_INDEX
         self.active: str | None = None
@@ -402,12 +406,12 @@ class Conversations:
         """
         if os.path.lexists(self.folder) and not plain_folder(self.folder):
             raise ConversationsRefused(
-                f"The {FOLDER}/{CONVERSATIONS} folder in this workspace is a link or not a "
+                f"The {FOLDER}/{self.folder.name} folder in this workspace is a link or not a "
                 f"folder, so the studio will not read or write through it: {self.folder}. "
                 "Delete the link (not what it points to) and start the studio again.")
         self.folder.mkdir(parents=True, exist_ok=True)
         self._read_index()
-        return self._migrate()
+        return self._migrate() if self.provider == "anthropic" else None
 
     def _migrate(self) -> str | None:
         """conversation.json, from a studio before several conversations, as one of them.
@@ -500,6 +504,8 @@ class Conversations:
             return None
         if not isinstance(saved, dict) or saved.get("version") != FILE_VERSION or saved.get("id") != ident:
             return None
+        if saved.get("provider", "anthropic") != self.provider:
+            return None
         if not isinstance(saved.get("messages"), list) or not isinstance(saved.get("events"), list):
             return None
         title = saved.get("title")
@@ -521,6 +527,8 @@ class Conversations:
         """Write one conversation and its line in the index. Never raises."""
         try:
             path = self._path(ident)
+            if self.provider == "openai":
+                record = {**record, "provider": "openai"}
             packed = json.dumps({**{key: plain(value) for key, value in record.items()},
                                  "version": FILE_VERSION, "id": ident}).encode("utf-8")
             if len(packed) > MAX_BYTES:
@@ -774,7 +782,7 @@ def make_shortcut(folder: str | None = None) -> str:
     if sys.platform != "win32":
         raise OSError("Shortcuts are made on Windows only for now. Start the studio with "
                       "`aseprite-studio` from a terminal.")
-    env = {**os.environ, "STUDIO_SHORTCUT_TARGET": windowless_python(),
+    env = {**child_environment(), "STUDIO_SHORTCUT_TARGET": windowless_python(),
            "STUDIO_SHORTCUT_ARGS": shortcut_arguments(),
            "STUDIO_SHORTCUT_START": str(Path.home())}
     if folder:
