@@ -3974,6 +3974,32 @@ return out;
     assert seen["fields"] == [True] * 5 and "tilemap" in seen["why"]
 
 
+def test_custom_grid_snaps_beyond_the_old_cap_without_changing_target_priority(tmp_path):
+    seen = _run("""
+doc.file = "wide.aseprite"; doc.w = 12000; doc.h = 12000;
+const v = viewOf();
+v.grid = { on: true, w: 2, h: 2, x: -1, y: 0 };
+v.guides.x = [10004];
+const target = snapTargets({ x: 10008, y: 0, w: 4, h: 4 });
+v.grid.on = false;
+const noGrid = snapTargets();
+return {
+  far: [snapFind(10001.4, target.x, 0.5), snapFind(10000.4, target.y, 0.5)],
+  misses: [snapFind(10000.4, target.x, 0.5), snapFind(12000.75, target.y, 0.5)],
+  ties: [snapFind(10003.5, target.x, 0.5), snapFind(10008.5, target.x, 0.5),
+         snapFind(10010, target.x, 1)],
+  disabled: snapFind(10001.4, noGrid.x, 0.5),
+};
+""", tmp_path)
+
+    assert seen == {
+        "far": [10001, 10000],
+        "misses": [None, None],
+        "ties": [10004, 10008, 10009],
+        "disabled": None,
+    }
+
+
 def test_a_dragged_selection_snaps_to_each_target_within_the_reach_and_not_outside_it(tmp_path):
     seen = _run(_xform("""
 const pic = sprite(64, 48); block(pic, 4, 4); await settle();

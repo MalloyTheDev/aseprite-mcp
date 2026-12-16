@@ -982,17 +982,19 @@ function snapTo(v, targets, within) {
 // on who asks.
 function snapTargets(box) {
   if (!doc.file) return { x: [], y: [] };
+  const v = viewOf(), axes = symmetryAxes();
+  const axis = (size, guides, pivot, step, start) => {
+    const fixed = [0, size / 2, size, ...guides];
+    if (pivot !== null) fixed.push(pivot / 2);
+    const first = ((start % step) + step) % step;
+    const grid = v.grid.on ? { first, step, lastIndex: Math.floor((size - first) / step) } : null;
+    return { fixed, grid };
+  };
+  const out = { x: axis(doc.w, v.guides.x, axes ? axes.x : null, v.grid.w, v.grid.x),
+                y: axis(doc.h, v.guides.y, axes ? axes.y : null, v.grid.h, v.grid.y) };
   if (box) {
-    const out = snapTargets();
-    out.x.unshift(box.x, box.x + box.w); out.y.unshift(box.y, box.y + box.h);
-    return out;
-  }
-  const v = viewOf(), axes = symmetryAxes(), out = { x: [0, doc.w / 2, doc.w, ...v.guides.x], y: [0, doc.h / 2, doc.h, ...v.guides.y] };
-  if (axes && axes.x !== null) out.x.push(axes.x / 2);
-  if (axes && axes.y !== null) out.y.push(axes.y / 2);
-  if (v.grid.on) {
-    for (let x = ((v.grid.x % v.grid.w) + v.grid.w) % v.grid.w; x <= doc.w && out.x.length < 4096; x += v.grid.w) out.x.push(x);
-    for (let y = ((v.grid.y % v.grid.h) + v.grid.h) % v.grid.h; y <= doc.h && out.y.length < 4096; y += v.grid.h) out.y.push(y);
+    out.x.fixed.unshift(box.x, box.x + box.w);
+    out.y.fixed.unshift(box.y, box.y + box.h);
   }
   return out;
 }
@@ -3538,10 +3540,19 @@ function transformWords(t) {
 // Snapping is pure: a value and the targets in, the target it lands on out. The nearest
 // target within `within` wins; of two as near, the first listed; nothing further away.
 function snapFind(v, targets, within) {
+  const fixed = Array.isArray(targets) ? targets : targets.fixed;
+  const grid = Array.isArray(targets) ? null : targets.grid;
   let best = null, gap = Infinity;
-  for (const t of targets) {
+  for (const t of fixed) {
     const d = Math.abs(t - v);
     if (d <= within && d < gap) { gap = d; best = t; }
+  }
+  // Test only the nearest grid line on the canvas. At the midpoint take the
+  // lower line, as the old ascending list did; fixed targets win equal gaps.
+  if (grid && grid.lastIndex >= 0) {
+    const index = Math.min(grid.lastIndex, Math.max(0, Math.ceil((v - grid.first) / grid.step - 0.5)));
+    const t = grid.first + index * grid.step, d = Math.abs(t - v);
+    if (d <= within && d < gap) best = t;
   }
   return best;
 }

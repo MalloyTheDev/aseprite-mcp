@@ -142,8 +142,8 @@ for its value (a grey stone) has almost none, and `chroma` is the argument that 
 ## `validate_sprite_for_game_export`: each criterion
 
 `validate_sprite_for_game_export(filename, ...)` checks a sprite against the criteria you
-pass. **Every criterion is optional, and one that is not passed is not enforced**: `None`
-means unset, and so do an empty list and, for `tile_multiple`, 0 (no argument is range-checked; see issue 337). The result is a
+pass. **Every criterion is optional, and one that is not passed is not enforced**:
+`None` means unset. An empty list sets no restrictions. The result is a
 `workflow_manifest.v1` manifest of kind `validation`, whose `validation` section holds
 `passed`, `checks[]`, `errors[]` and `warnings[]`. `validation.passed` is the verdict, and
 it is true when no error-level check failed; the top-level `ok` only says the check ran.
@@ -158,15 +158,15 @@ cannot open fails `opens`; both are errors, and no other check is made.
 | --- | --- | --- | --- | --- |
 | `expected_width` | `width` | The canvas width, in pixels, equals it. | The width is anything else. | `resize_canvas` or `scale_sprite`, or correct the value. |
 | `expected_height` | `height` | The canvas height equals it. | Likewise. | As above. |
-| `tile_multiple` | `tile_multiple` | The width and the height are each a whole multiple of it. | Either is not (a 30x20 canvas fails 16 and passes 10). 0 is not enforced, and a negative value is not refused: it is checked as the same multiple without its sign (issue 337). | Resize the canvas to a multiple. |
-| `allowed_color_modes` | `color_mode` | The sprite's colour mode is in the list. The names are matched exactly and in lower case: `rgb`, `gray`, `indexed` and `tilemap`. `set_color_mode` accepts other spellings, so the two tools disagree (issue 337). | The mode is not in the list. `RGB` or `grayscale` never match, and an unknown name is not refused: it simply matches nothing. | `set_color_mode`, or add the mode to the list. |
+| `tile_multiple` | `tile_multiple` | The width and the height are each a whole multiple of it. | Either is not (a 30x20 canvas fails 16 and passes 10). Zero and negative values are refused. | Choose a positive multiple or resize the canvas. |
+| `allowed_color_modes` | `color_mode` | The sprite's colour mode is in the list: `rgb`, `gray`, `indexed` or `tilemap`. Names ignore case and surrounding spaces. `grey`, `grayscale` and `greyscale` all match `gray`, as in `set_color_mode`. | The mode is not in the list. Unknown names are refused. | `set_color_mode`, or add the mode to the list. |
 | `min_frames` | `min_frames` | The frame count is at least this. | There are fewer frames. | `add_frame` or `duplicate_frame`. |
 | `max_frames` | `max_frames` | The frame count is at most this. | There are more. | `remove_frame`. |
 | `required_tags` | `required_tags` | Every name in the list is the name of an animation tag. Case matters. | One or more are missing; the detail lists them. | `add_tag` with that name. |
 | `max_palette_size` | `max_palette_size` | The palette has at most this many entries. This counts entries in the palette, not colours the art uses. | The palette is larger. Not checked when the sprite reports no palette size. | `resize_palette`, `quantize_palette`. |
 | `require_transparent_background` | `transparent_background` | The pixel at each of the four canvas corners, in frame 1 as composited, has alpha 0. | Any corner is opaque: an error. A corner that cannot be read raises, as any failed pixel read does, and is not reported as a failed check. | Clear the background (`clear_layer`, `convert_background_to_layer`), or leave the argument unset. |
 | `expected_exports` | `expected_exports` | Each path in the list exists. Only existence is checked: not that it is a valid image, or newer than the sprite. | One or more are missing; the detail lists them. An empty list passes. | Export them (`export_png` and the others), or correct the path. |
-| `spritesheet_data` | `spritesheet_metadata` | The path exists and parses as JSON. The contents are not inspected. | The file is missing, is not valid JSON, or cannot be read. A file that is not valid UTF-8 is not reported as a failed check: it raises an error and the tool call fails (issue 337). | Export the sheet with its JSON data, or correct the path. |
+| `spritesheet_data` | `spritesheet_metadata` | The path exists and parses as UTF-8 JSON. The contents are not inspected. | The file is missing, cannot be read, is not UTF-8, or is not valid JSON. | Export the sheet with its JSON data, or correct the path. |
 
 Three soft checks run without being asked for. They are warnings and never change `passed`:
 

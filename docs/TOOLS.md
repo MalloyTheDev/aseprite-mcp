@@ -4580,11 +4580,11 @@ Args:
         and the height is not checked.
     tile_multiple: A positive pixel count. Both width and height must divide
         evenly by it, the way a tile sheet does. Omit it and the check is skipped.
-        Zero is treated as omitted.
-    allowed_color_modes: Colour modes the sprite may use, matched exactly against
-        the lowercase names `get_sprite_info` reports: "rgb", "gray", "indexed"
-        or "tilemap". "RGB" does not match "rgb", and "grayscale" does not match
-        "gray". Omit it and any mode is allowed.
+        Zero and negative values are refused.
+    allowed_color_modes: Colour modes the sprite may use: "rgb", "gray", "indexed"
+        or "tilemap". Case and surrounding spaces are ignored; grey and the
+        grayscale/greyscale spellings are accepted as gray, as in `set_color_mode`.
+        Unknown modes are refused. Omit it or pass an empty list to allow any mode.
     min_frames: Fewest frames the sprite may have, counting the frame it already
         has, so 1 accepts a still. Omit it and there is no minimum.
     max_frames: Most frames the sprite may have, inclusive. Omit it and there is
@@ -4602,12 +4602,14 @@ Args:
         An empty list passes. Omit it and exports are not checked.
     spritesheet_data: Path, relative to the workspace, of sprite-sheet JSON
         metadata, such as the file `export_spritesheet` writes for `data_output`.
-        It must exist and parse as JSON. Omit it and metadata is not checked.
+        It must exist and parse as UTF-8 JSON. Unreadable files fail this check.
+        Omit it and metadata is not checked.
 
 All criteria are optional; only the ones you pass are enforced. Returns a
 ``workflow_manifest.v1`` manifest (kind "validation") with a `validation` section
 `{passed, checks[], errors[], warnings[]}`. `validation.passed` is the verdict;
-`ok` just means the check ran.
+`ok` just means the check ran. Invalid criteria are refused before inspecting
+the sprite.
 
 | Parameter | Type | Required | Default |
 | --- | --- | --- | --- |

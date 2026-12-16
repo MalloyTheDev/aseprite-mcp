@@ -24,11 +24,40 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from . import indexed
+from .errors import ValidationFailed, shown
+
 _DEFAULT_LAYER_RE = re.compile(r"Layer \d+$")
 
 
 def _is_suspicious_layer(name: str) -> bool:
     return name.strip() == "" or bool(_DEFAULT_LAYER_RE.fullmatch(name.strip()))
+
+
+def _export_color_mode(value: object) -> str:
+    if isinstance(value, str):
+        # Tilemap remains eligible as a validation criterion, not a conversion target.
+        if value.strip().lower() == "tilemap":
+            return "tilemap"
+        try:
+            return indexed.normalise_color_mode(value)
+        except ValidationFailed:
+            pass
+    allowed = ", ".join(sorted((*indexed.COLOR_MODES, "tilemap")))
+    raise ValidationFailed(
+        f"allowed_color_modes must contain only: {allowed}. Got {shown(value)}."
+    )
+
+
+def normalise_export_criteria(
+    *, tile_multiple: int | None, allowed_color_modes: list[str] | None,
+) -> list[str] | None:
+    """Reject invalid criteria and return the canonical colour mode list."""
+    if tile_multiple is not None and tile_multiple <= 0:
+        raise ValidationFailed(f"tile_multiple must be a positive pixel count. Got {shown(tile_multiple)}.")
+    if allowed_color_modes is None:
+        return None
+    return [_export_color_mode(value) for value in allowed_color_modes]
 
 
 def evaluate(
@@ -51,8 +80,13 @@ def evaluate(
     """Evaluate a sprite's `get_sprite_info` dict against game-export criteria.
 
     Returns {passed, checks, errors, warnings}. `passed` is True iff no error-level
-    check failed (warnings never fail the validation).
+    check failed (warnings never fail the validation). Invalid criteria raise
+    `ValidationFailed` instead of being treated as sprite defects.
     """
+    allowed_color_modes = normalise_export_criteria(
+        tile_multiple=tile_multiple, allowed_color_modes=allowed_color_modes,
+    )
+
     checks: list[dict] = []
     errors: list[str] = []
     warnings: list[str] = []
@@ -77,7 +111,7 @@ def evaluate(
         check("width", w == expected_width, "error", f"width {w} != expected {expected_width}")
     if expected_height is not None:
         check("height", h == expected_height, "error", f"height {h} != expected {expected_height}")
-    if tile_multiple:
+    if tile_multiple is not None:
         ok = w % tile_multiple == 0 and h % tile_multiple == 0
         check("tile_multiple", ok, "error", f"canvas {w}x{h} is not a multiple of {tile_multiple}")
     if allowed_color_modes:

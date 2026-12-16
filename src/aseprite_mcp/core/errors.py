@@ -77,9 +77,8 @@ def shown(value) -> str:
 class ValidationFailed(AsepriteMCPError):
     """Validation failed, when failure is represented as an exception.
 
-    Note: the `validate_sprite_for_game_export` tool reports failures in its returned
-    manifest (`validation.passed == False`) rather than raising; this exists for any
-    future exception-style validation path.
+    `validate_sprite_for_game_export` reports failed sprite checks in its manifest
+    (`validation.passed == False`), but raises this for invalid criteria.
     """
 
 
