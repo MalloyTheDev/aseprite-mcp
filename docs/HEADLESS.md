@@ -372,7 +372,7 @@ sprites in a temporary workspace:
   shipped file.
 
 Measured on **2026-12-15**, same build, with `aseprite -b --script`, for the `app.useTool`
-section: every row of its table, including the one preference write and the one crash
+section: every row of its table, including the one preference write and the shading crash
 described there.
 
 Measured on **2026-10-05**, same build and route, for section 7 and the colour-bar
