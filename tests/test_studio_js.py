@@ -139,6 +139,195 @@ function element(id) {
   return elements.get(id);
 }
 
+// ---- a recording 2D context -----------------------------------------------------------
+// The default canvas context is a stub: every call is accepted and nothing is kept, so a
+// paint that draws the wrong thing, or the right thing in the wrong place, passes. A test
+// that cares makes a recorder (`T.context()`), paints into it (`paint(ctx)`), and reads
+// `ctx.log`: one entry per call, in order, each with the transform in force after it (`m`,
+// as [a, b, c, d, e, f]), the global alpha and the fill and stroke styles. A draw (drawImage,
+// fillRect, clearRect, strokeRect, putImageData) also says where it landed on the canvas:
+// `quad`, its four corners in device pixels, and `box`, the bounding box of those. An
+// image is kept by reference (`image`) and named by `T.named` (else "?"), so a test can
+// say "the float, then the layers above" without comparing pixels. `T.pixelBox(entry, x,
+// y)` is where pixel (x, y) of the image an entry drew (a drawImage, or a fill with an
+// image pattern) landed. Nothing here changes what an existing test sees: the page's own
+// contexts are still stubs unless a scenario asks otherwise (`T.realCanvases()`).
+const names = new WeakMap();
+let unnamed = 0;
+function nameOf(thing) {
+  if (thing === null || thing === undefined) return String(thing);
+  if (typeof thing !== "object" && typeof thing !== "function") return String(thing);
+  return names.get(thing) || "?";
+}
+const IDENTITY = [1, 0, 0, 1, 0, 0];
+function multiply(m, n) {          // m then n, as the canvas composes: m * n
+  return [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+          m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+          m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+}
+function apply(m, x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
+function quadOf(m, x, y, w, h) {
+  return [apply(m, x, y), apply(m, x + w, y), apply(m, x + w, y + h), apply(m, x, y + h)];
+}
+function boxOf4(quad) {
+  const xs = quad.map((p) => p[0]), ys = quad.map((p) => p[1]);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+function matrixOf(t) {             // a DOMMatrix-like { a..f } or six numbers
+  if (t && typeof t === "object") return [t.a ?? 1, t.b ?? 0, t.c ?? 0, t.d ?? 1, t.e ?? 0, t.f ?? 0];
+  return IDENTITY.slice();
+}
+// Pixels for a canvas that keeps them: RGBA bytes, sized to the canvas when first used and
+// again whenever its size has changed (as assigning width or height clears a real one).
+function pixelsOf(canvas) {
+  if (!canvas) return null;
+  const w = Math.max(0, Math.floor(+canvas.width || 0)), h = Math.max(0, Math.floor(+canvas.height || 0));
+  if (!canvas.__px || canvas.__px.w !== w || canvas.__px.h !== h) {
+    canvas.__px = { w, h, data: new Uint8ClampedArray(w * h * 4) };
+  }
+  return canvas.__px;
+}
+function recorder(canvas) {
+  let m = IDENTITY.slice();
+  const style = { fillStyle: "#000000", strokeStyle: "#000000", globalAlpha: 1, lineWidth: 1,
+                  globalCompositeOperation: "source-over", imageSmoothingEnabled: true };
+  const stack = [];
+  const log = [];
+  const styleName = (s) => (s && typeof s === "object" ? "pattern:" + nameOf(s.image) : s);
+  const note = (op, args, extra) => {
+    const entry = Object.assign({ op, args: args.map((a) => (a && typeof a === "object" ? nameOf(a) : a)),
+      m: m.slice(), alpha: style.globalAlpha, fill: styleName(style.fillStyle),
+      stroke: styleName(style.strokeStyle) }, extra || {});
+    if (style.fillStyle && typeof style.fillStyle === "object") entry.pattern = style.fillStyle;
+    log.push(entry);
+    return entry;
+  };
+  const where = (x, y, w, h) => { const quad = quadOf(m, x, y, w, h); return { quad, box: boxOf4(quad) }; };
+  const own = {
+    log, canvas,
+    get recorder() { return true; },
+    save() { stack.push({ m: m.slice(), style: Object.assign({}, style) }); note("save", []); },
+    restore() {
+      const top = stack.pop();
+      if (top) { m = top.m; Object.assign(style, top.style); }
+      note("restore", []);
+    },
+    translate(x, y) { m = multiply(m, [1, 0, 0, 1, x, y]); note("translate", [x, y]); },
+    rotate(a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      m = multiply(m, [c, s, -s, c, 0, 0]); note("rotate", [a]);
+    },
+    scale(x, y) { m = multiply(m, [x, 0, 0, y, 0, 0]); note("scale", [x, y]); },
+    transform(a, b, c, d, e, f) {
+      m = multiply(m, [a, b, c, d, e, f]); note("transform", [a, b, c, d, e, f]);
+    },
+    setTransform(...args) {
+      m = args.length >= 6 ? args.slice(0, 6) : matrixOf(args[0]);
+      note("setTransform", args.length >= 6 ? args.slice(0, 6) : [m.slice()]);
+    },
+    resetTransform() { m = IDENTITY.slice(); note("resetTransform", []); },
+    getTransform() { const [a, b, c, d, e, f] = m; return { a, b, c, d, e, f }; },
+    drawImage(image, ...rest) {
+      let sx = 0, sy = 0, sw = +image.width || 0, sh = +image.height || 0, dx, dy, dw = sw, dh = sh;
+      if (rest.length >= 8) [sx, sy, sw, sh, dx, dy, dw, dh] = rest;
+      else if (rest.length >= 4) [dx, dy, dw, dh] = rest;
+      else [dx, dy] = rest;
+      note("drawImage", [image, ...rest], Object.assign({ image, source: { x: sx, y: sy, w: sw, h: sh },
+        dest: { x: dx, y: dy, w: dw, h: dh } }, where(dx, dy, dw, dh)));
+    },
+    fillRect(x, y, w, h) { note("fillRect", [x, y, w, h], where(x, y, w, h)); },
+    strokeRect(x, y, w, h) { note("strokeRect", [x, y, w, h], where(x, y, w, h)); },
+    clearRect(x, y, w, h) {
+      note("clearRect", [x, y, w, h], where(x, y, w, h));
+      const px = pixelsOf(canvas);
+      if (!px || m.some((v, i) => v !== IDENTITY[i])) return;      // only a plain clear is kept
+      for (let j = Math.max(0, y); j < Math.min(px.h, y + h); j++)
+        for (let i = Math.max(0, x); i < Math.min(px.w, x + w); i++) {
+          px.data.fill(0, (j * px.w + i) * 4, (j * px.w + i) * 4 + 4);
+        }
+    },
+    fill(...args) { note("fill", args); },
+    stroke(...args) { note("stroke", args); },
+    fillText(text, x, y) { note("fillText", [String(text), x, y], where(x, y, 0, 0)); },
+    measureText: (text) => ({ width: String(text).length * 6 }),
+    createPattern(image, repetition) {
+      return { image, repetition, transform: IDENTITY.slice(),
+               setTransform(t) { this.transform = matrixOf(t); } };
+    },
+    createImageData(w, h) {
+      if (w && typeof w === "object") { h = w.height; w = w.width; }
+      return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+    },
+    getImageData(x, y, w, h) {
+      const out = own.createImageData(w, h), px = pixelsOf(canvas);
+      if (px) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const sx = x + i, sy = y + j;
+        if (sx < 0 || sy < 0 || sx >= px.w || sy >= px.h) continue;
+        out.data.set(px.data.subarray((sy * px.w + sx) * 4, (sy * px.w + sx) * 4 + 4), (j * w + i) * 4);
+      }
+      return out;
+    },
+    putImageData(image, x, y) {
+      // Not transformed, as in a browser: it writes device pixels.
+      note("putImageData", [image, x, y], { image, quad: quadOf(IDENTITY, x, y, image.width, image.height),
+        box: { x, y, w: image.width, h: image.height } });
+      const px = pixelsOf(canvas);
+      if (!px) return;
+      for (let j = 0; j < image.height; j++) for (let i = 0; i < image.width; i++) {
+        const tx = x + i, ty = y + j;
+        if (tx < 0 || ty < 0 || tx >= px.w || ty >= px.h) continue;
+        const from = (j * image.width + i) * 4;
+        px.data.set(image.data.subarray(from, from + 4), (ty * px.w + tx) * 4);
+      }
+    },
+  };
+  return new Proxy(own, {
+    get(target, key) {
+      if (key in target) return target[key];
+      if (key in style) return style[key];
+      if (typeof key === "symbol" || key === "then") return undefined;
+      // Anything else the page calls (beginPath, rect, arc, setLineDash) is logged by name
+      // and does nothing, as the stub did.
+      return (...args) => { note(String(key), args); return stub(); };
+    },
+    set(target, key, value) {
+      if (key in style || !(key in target)) style[key] = value;
+      else target[key] = value;
+      return true;
+    },
+  });
+}
+// A canvas element that keeps its pixels and whose context records: what `T.realCanvases()`
+// makes `document.createElement("canvas")` return. `colour(x, y)` reads one pixel back as
+// "#rrggbbaa", or "" off the canvas.
+function recordingCanvas(w = 0, h = 0) {
+  const canvas = { tagName: "CANVAS", width: w, height: h, style: stub(), dataset: {} };
+  names.set(canvas, "canvas" + (++unnamed));
+  let ctx = null;
+  canvas.getContext = () => (ctx = ctx || recorder(canvas));
+  canvas.colour = (x, y) => {
+    const px = pixelsOf(canvas);
+    if (x < 0 || y < 0 || x >= px.w || y >= px.h) return "";
+    const i = (y * px.w + x) * 4;
+    return "#" + [...px.data.subarray(i, i + 4)].map((n) => n.toString(16).padStart(2, "0")).join("");
+  };
+  return canvas;
+}
+// Where pixel (x, y) of the image an entry drew landed, as a box in device pixels: through
+// a drawImage's source and destination rectangles, or a pattern fill's own transform, and
+// then the context's transform. Null for an entry that drew no image.
+function pixelBox(entry, x, y) {
+  let toUser;
+  if (entry.op === "drawImage") {
+    const s = entry.source, d = entry.dest, kx = d.w / s.w, ky = d.h / s.h;
+    toUser = [kx, 0, 0, ky, d.x - s.x * kx, d.y - s.y * ky];
+  } else if (entry.pattern) {
+    toUser = entry.pattern.transform;
+  } else return null;
+  return boxOf4(quadOf(multiply(entry.m, toUser), x, y, 1, 1));
+}
+
 const sandbox = {
   console,
   URLSearchParams,
@@ -203,6 +392,20 @@ const sandbox = {
     let go;
     const promise = new Promise((resolve) => { go = resolve; });
     return { promise, go };
+  },
+  // The recording canvas (see `recorder`): a context to paint into, a canvas that keeps its
+  // pixels, a name for a picture in the log, and where a picture's pixel landed.
+  context: (canvas) => recorder(canvas || null),
+  canvas: (w, h) => recordingCanvas(w, h),
+  named: (thing, name) => { names.set(thing, name); return thing; },
+  nameOf,
+  pixelBox,
+  at: (m, x, y) => apply(m, x, y),
+  // From here on every canvas the page makes keeps its pixels and records what is drawn.
+  realCanvases: () => {
+    const make = sandbox.document.createElement;
+    sandbox.document.createElement = (tag, ...rest) =>
+      (String(tag).toLowerCase() === "canvas" ? recordingCanvas() : make(tag, ...rest));
   },
   },
 };
@@ -4640,15 +4843,20 @@ return out;
                     "flipped": 330}
 
 
+_CHANGED = "The transform was not applied because the frame, layer or file changed."
+_REREAD = "The transform was not applied because the sprite was read again."
 _QUEUED = {
     "nothing drops it": ("", None),
-    "the next frame by key": ('key(".")', "frame, layer or file changed"),
-    "a frame cell": ("cellClick(2)", "frame, layer or file changed"),
-    "another layer": ('doc.layer = "Other"; key("Enter")', "frame, layer or file changed"),
-    "another file": ('openFile("b.aseprite")', "sprite was read again"),
-    "the sprite read again": ("openFile(doc.file, true)", "sprite was read again"),
-    "Claude's turn": ("setBusy(true)", "Claude started drawing"),
-    "a replaced selection": ("sel.rect = { x: 0, y: 0, w: 2, h: 2 }", "selection changed"),
+    "the next frame by key": ('key(".")', _CHANGED),
+    "a frame cell": ("cellClick(2)", _CHANGED),
+    "another layer": ('doc.layer = "Other"; key("Enter")', _CHANGED),
+    "another file": ('openFile("b.aseprite")', _REREAD),
+    "the sprite read again": ("openFile(doc.file, true)", _REREAD),
+    # Issue 311: a reworded sentence here passed while only "Claude started drawing" was
+    # checked, so each message is pinned whole.
+    "Claude's turn": ("setBusy(true)", "Claude started drawing, so the transform was cancelled."),
+    "a replaced selection": ("sel.rect = { x: 0, y: 0, w: 2, h: 2 }",
+                             "The transform was cancelled because the selection changed."),
     "a failed lift read": ("failing = true", "The transform was not applied: boom"),
     "Escape": ('key("Escape")', "The transform was not applied."),
     "Ctrl+Z": ('press("z", { ctrlKey: true })', "Transform cancelled"),
@@ -4700,7 +4908,7 @@ return { queued, writesBefore, writes: edits().length - before, said: heard(), c
         assert seen["writes"] == 1 and seen["said"] == [], "one write when the read lands"
     else:
         assert seen["writes"] == 0 and len(seen["said"]) == 1, "nothing written, one message"
-        assert expected in seen["said"][0]
+        assert seen["said"] == [expected], "the whole sentence: a reworded one is a change"
 
 
 def test_play_pressed_while_an_enter_is_still_being_read_says_the_transform_is_being_applied(tmp_path):
@@ -6456,3 +6664,291 @@ return { plain, after: [doc.layer, doc.layerName], notices: notices().length };
 
     assert seen["plain"] == ["#1", "x", 0]
     assert seen["after"] == ["#2", "top"] and seen["notices"] == 1
+
+
+# ---- issue 311: what is drawn, where, and with which transform -------------------------
+# The stand-in's canvas used to accept every call and keep nothing, so a paint that drew
+# the wrong thing, or the right thing in the wrong place, passed. These read the recording
+# context (`T.context()`, see the harness) instead.
+
+
+def test_the_recording_context_composes_transforms_as_a_canvas_does(tmp_path):
+    """The recorder is what the tests below stand on, so it is checked against hand-worked
+    numbers: a translate, then a quarter turn, then a scale, compose right to left on the
+    point, and save and restore bring back the transform and the alpha."""
+    seen = _run("""
+const ctx = T.context(), pic = T.named({ width: 4, height: 2 }, "pic");
+ctx.save();
+ctx.translate(10, 20); ctx.rotate(Math.PI / 2); ctx.scale(2, 1);
+ctx.globalAlpha = 0.5; ctx.fillStyle = "#123456";
+ctx.fillRect(1, 0, 1, 1);
+ctx.drawImage(pic, 0, 0, 8, 4);
+ctx.restore();
+ctx.fillRect(0, 0, 1, 1);
+const pattern = ctx.createPattern(pic, "no-repeat");
+pattern.setTransform({ a: 3, b: 0, c: 0, d: 3, e: 5, f: 7 });
+ctx.fillStyle = pattern; ctx.fillRect(5, 7, 12, 6);
+// Pixels kept by a canvas that keeps them; a quarter-turned clear is not applied to them.
+const canvas = T.canvas(2, 2), c = canvas.getContext("2d"), image = c.createImageData(2, 2);
+image.data.set([1, 2, 3, 4], 4);
+c.putImageData(image, 0, 0);
+const round = (b) => [b.x, b.y, b.w, b.h].map((v) => Math.round(v * 1e6) / 1e6);
+const [fill, draw, plain, patterned] = ctx.log.filter((e) => ["fillRect", "drawImage"].includes(e.op));
+return {
+  ops: ctx.log.map((e) => e.op),
+  fill: [round(fill.box), fill.alpha, fill.fill],
+  draw: [round(draw.box), draw.args[0], round(T.pixelBox(draw, 1, 0))],
+  plain: [round(plain.box), plain.alpha, plain.m],
+  patterned: [patterned.fill, round(T.pixelBox(patterned, 1, 1))],
+  kept: [canvas.colour(0, 0), canvas.colour(1, 0), canvas.colour(2, 0)],
+  read: [...c.getImageData(1, 0, 1, 1).data],
+};
+""", tmp_path)
+
+    assert seen["ops"] == ["save", "translate", "rotate", "scale", "fillRect", "drawImage",
+                           "restore", "fillRect", "fillRect"]
+    # (1, 0)-(2, 1) scaled by 2 across is (2, 0)-(4, 1); a quarter turn takes (x, y) to
+    # (-y, x), so (-1, 2)-(0, 4); moved by (10, 20): x 9 to 10, y 22 to 24.
+    assert seen["fill"] == [[9, 22, 1, 2], 0.5, "#123456"]
+    # The 4 x 2 picture drawn 8 x 4 is 16 x 4 after the scale, turned: x 6 to 10, y 20 to 36.
+    # Its pixel (1, 0) is 2 x 2 user units at (2, 0), scaled to (4, 0)-(8, 2), turned and moved.
+    assert seen["draw"] == [[6, 20, 4, 16], "pic", [8, 24, 2, 4]]
+    assert seen["plain"] == [[0, 0, 1, 1], 1, [1, 0, 0, 1, 0, 0]]
+    assert seen["patterned"] == ["pattern:pic", [8, 10, 3, 3]]
+    assert seen["kept"] == ["#00000000", "#01020304", ""]
+    assert seen["read"] == [1, 2, 3, 4]
+
+
+def test_the_handle_preview_is_mirrored_and_turned_about_the_floats_centre(tmp_path):
+    """The preview drawn while the turn handle is dragged, read from the drawImage that
+    shows the lifted pixels: each pixel lands where mirroring the float left to right and
+    turning it about its own centre puts it. Worked out here from that description, not
+    from the page's code. Kills: no mirror, no turn, a turn about a corner."""
+    seen = _run(_xform("""
+T.realCanvases();
+const pic = sprite(40, 40); block(pic); await settle();
+select(8, 8, 11, 11);
+press("ArrowRight"); press("ArrowLeft"); await settle();       // lifted, not moved
+shifted("h"); await settle();                                  // mirrored left to right
+const k = 1 + (TURN_GAP / cam.zoom) / Math.hypot(2, 2);
+fire("pointerdown", at(10 + 2 * k, 10 - 2 * k)); await settle();
+const a = (-45 + 35) * Math.PI / 180;
+fire("pointermove", at(10 + 6 * Math.cos(a), 10 + 6 * Math.sin(a)));
+const t = carry.t, L = stageLayout();
+T.named(carry.lifted, "lifted");
+const ctx = T.context(); paint(ctx);
+const shown = ctx.log.filter((e) => e.op === "drawImage" && e.image === carry.lifted);
+const centre = (b) => [b.x + b.w / 2, b.y + b.h / 2];
+const expected = (i, j) => {
+  let u = i + 0.5 - t.w / 2, v = j + 0.5 - t.h / 2;
+  if (t.fx) u = -u;
+  if (t.fy) v = -v;
+  const r = t.angle * Math.PI / 180;
+  const x = u * Math.cos(r) - v * Math.sin(r), y = u * Math.sin(r) + v * Math.cos(r);
+  return [L.ox + (t.x + t.w / 2 + x) * L.cell, L.oy + (t.y + t.h / 2 + y) * L.cell];
+};
+const gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+const out = { grabbed: drag.xform && drag.xform.name, sketch: carry.sketch, fx: t.fx, angle: t.angle,
+  draws: shown.length, gaps: [] };
+for (const [i, j] of [[0, 0], [3, 0], [0, 3], [2, 1]]) {
+  out.gaps.push(gap(centre(T.pixelBox(shown[0], i, j)), expected(i, j)));
+}
+fire("pointerup", at(10 + 6 * Math.cos(a), 10 + 6 * Math.sin(a)));
+return out;
+"""), tmp_path)
+
+    assert seen["grabbed"] == "turn" and seen["sketch"] is True and seen["fx"] is True
+    assert seen["angle"] not in (0, 90, 180, 270), "a turn the quarter-turn path does not take"
+    assert seen["draws"] == 1
+    assert all(g < 1e-6 for g in seen["gaps"]), seen["gaps"]
+
+
+def test_the_lifted_pictures_keep_a_lassos_mask_and_each_colour_channel(tmp_path):
+    """A ring-shaped lasso over a block of one colour with another in its corner: the
+    lifted picture (drawn while a handle is dragged) and the built one (drawn otherwise)
+    hold the ring's pixels with every channel as read, and nothing in the hole. Colours with
+    four different channels, so a swapped or misplaced byte shows."""
+    seen = _run(_xform("""
+T.realCanvases();
+const pic = sprite(40, 40);
+pic.ctx.fillStyle = "#12345678"; pic.ctx.fillRect(8, 8, 3, 3);
+pic.ctx.fillStyle = "#fedcba98"; pic.ctx.fillRect(8, 8, 1, 1);
+await settle();
+setTool("lasso"); key("Escape"); key("Escape");
+sel.rect = { x: 8, y: 8, w: 3, h: 3, mask: [[true, true, true], [true, false, true], [true, true, true]] };
+press("ArrowRight"); press("ArrowLeft"); await settle();
+const rows = (canvas) => [0, 1, 2].map((y) => [0, 1, 2].map((x) => canvas.colour(x, y)));
+return { lifted: rows(carry.lifted), built: rows(carry.picture) };
+"""), tmp_path)
+
+    a, b, none = "#fedcba98", "#12345678", "#00000000"
+    ring = [[a, b, b], [b, none, b], [b, b, b]]
+    assert seen["lifted"] == ring
+    assert seen["built"] == ring
+
+
+def test_the_off_the_canvas_note_shows_while_a_handle_is_dragged(tmp_path):
+    """A float wholly off the canvas, dragged by a corner handle: the note is there during
+    the drag, not only once the handle is let go, and the paint marks the box in red."""
+    seen = _run(_xform("""
+const pic = sprite(40, 40); block(pic, 34, 8); await settle();
+select(34, 8, 37, 11);
+press("ArrowRight", { shiftKey: true }); await settle();             // x = 42: off the canvas
+fire("pointerdown", at(46, 12)); await settle();
+fire("pointermove", at(47, 13));
+const L = stageLayout(), b = angleBox(carry.t, carry.t.angle);
+const ctx = T.context(); paint(ctx);
+const red = ctx.log.filter((e) => e.op === "fillRect" && e.fill === "#ff728533").map((e) => e.box);
+const out = { grabbed: drag.xform && drag.xform.name, sketch: carry.sketch, note: carry.note,
+  red, box: { x: L.ox + b.x * L.cell, y: L.oy + b.y * L.cell, w: b.w * L.cell, h: b.h * L.cell } };
+fire("pointerup", at(47, 13));
+return out;
+"""), tmp_path)
+
+    assert seen["grabbed"] == "se" and seen["sketch"] is True
+    assert seen["note"] == "Off the canvas: move it back in to apply"
+    assert seen["red"] == [seen["box"]]
+
+
+def test_a_tile_stamp_on_the_second_frame_is_sent_for_the_second_frame(tmp_path):
+    seen = _run(_TILEMAP + """
+doc.frames = [{ duration: 0.1 }, { duration: 0.1 }]; doc.frame = 2;
+pen.tool = "pencil";
+press(4, 4); endStroke();
+await T.settle();
+return sent().map((r) => [r.body.frame, r.body.layer, cellKeys(r.body)]);
+""", tmp_path)
+
+    assert seen == [[2, "#1", ["0,0"]]]
+
+
+_GRID_SNAP = """
+doc.file = "g.aseprite"; doc.w = 20; doc.h = 20;
+const v = viewOf();
+const targets = (x, y) => { v.grid = { on: true, w: 8, h: 8, x, y }; return snapTargets(); };
+"""
+
+
+def test_grid_snapping_never_reaches_a_line_past_the_canvas_edge(tmp_path):
+    """Lines every 8 from 0 on a canvas 20 across are 0, 8 and 16; the next, 24, is past
+    the edge and is not a target, even when it is the nearest."""
+    seen = _run(_GRID_SNAP + """
+const t = targets(0, 0);
+return { nearEdge: snapFind(23, t.x, 4), pastEdge: snapFind(22.6, t.x, 1.5),
+         below: snapFind(17.2, t.y, 1.5) };
+""", tmp_path)
+
+    # 23: the canvas edge (20) is 3 away and wins; the line at 24 would be 1 away.
+    assert seen == {"nearEdge": 20, "pastEdge": None, "below": 16}
+
+
+def test_grid_snapping_never_reaches_a_line_before_the_canvas_start(tmp_path):
+    """Lines every 8 from 6 are 6 and 14; the one before them, -2, is off the canvas."""
+    seen = _run(_GRID_SNAP + """
+const t = targets(6, 6);
+return { before: snapFind(-1.5, t.x, 1), first: snapFind(6.4, t.y, 1) };
+""", tmp_path)
+
+    assert seen == {"before": None, "first": 6}
+
+
+@pytest.mark.parametrize("offset, value, expected", [
+    (-3, -2.6, None),     # lines at 5 and 13; -3 is not one of them
+    (-3, 5.3, 5),
+    (13, 5.2, 5),         # an offset past one step is the same grid as 13 - 8
+    (-11, 13.4, 13),      # and one more than a step below zero
+])
+def test_a_grid_offset_outside_one_step_is_wrapped_into_it(tmp_path, offset, value, expected):
+    seen = _run(_GRID_SNAP + f"""
+const t = targets({offset}, {offset});
+return [snapFind({value}, t.x, 0.5), snapFind({value}, t.y, 0.5)];
+""", tmp_path)
+
+    assert seen == [expected, expected]
+
+
+def test_a_custom_grid_with_a_negative_offset_draws_its_lines_on_the_sprite_only(tmp_path):
+    """Lines every 4 offset by -3 on a sprite 10 across are at 1, 5 and 9: each drawn where
+    the sprite pixel edge is, none at -3 and none past the right edge."""
+    seen = _run(_canvas("""
+sprite(10, 10); await T.settle();
+view.getBoundingClientRect = () => ({ width: 200, height: 160, left: 0, top: 0 });
+Object.assign(viewOf().grid, { on: true, w: 4, h: 4, x: -3, y: -3, colour: "#00ff7f" });
+const L = stageLayout(), ctx = T.context(); paint(ctx);
+const rects = ctx.log.filter((e) => e.op === "rect" && e.fill === "#00ff7f").map((e) => e.args);
+return { ox: L.ox, oy: L.oy, cell: L.cell, w: L.w, h: L.h,
+  xs: rects.filter((r) => r[2] === 1).map((r) => r[0]), ys: rects.filter((r) => r[3] === 1).map((r) => r[1]),
+  spans: rects.map((r) => (r[2] === 1 ? [r[1], r[3]] : [r[0], r[2]])) };
+"""), tmp_path)
+
+    ox, oy, cell = seen["ox"], seen["oy"], seen["cell"]
+    assert cell == 8                                  # the zoom the canvas helpers set
+    assert seen["xs"] == [ox + n * cell for n in (1, 5, 9)]
+    assert seen["ys"] == [oy + n * cell for n in (1, 5, 9)]
+    # Each line runs across the sprite and no further.
+    assert all(span in ([oy, seen["h"]], [ox, seen["w"]]) for span in seen["spans"]), seen["spans"]
+
+
+@pytest.mark.parametrize("ratio", [1, 1.25, 1.5, 2])
+def test_a_pixel_drawn_at_every_zoom_lands_where_the_stage_shows_that_pixel(tmp_path, ratio):
+    """At each zoom step and this device pixel ratio: paint the stage into a recorder, find
+    where it shows sprite pixel (x, y), press the pencil there, and the stroke is written to
+    (x, y), the stage's picture holds it, and the next paint shows it in the same place. A
+    pixel is chosen only where whole device pixels can reach it: below 100% several sprite
+    pixels share one, and only every (1 / cell)-th starts on a device pixel. The rulers are
+    off: their band covers the canvas's top and left edges, and a press there is a guide."""
+    seen = _run(_tools(f"""
+const pic = sprite(16, 16); await T.settle();
+setTool("pencil"); pen.ink = "#ff0000"; pen.size = 1; cam.rulers = false;
+window.devicePixelRatio = {ratio};
+view.getBoundingClientRect = () => ({{ width: 301, height: 199, left: 10, top: 20 }});
+// The draw that shows the stage's picture: a drawImage of it, or a fill with it as a pattern.
+const shows = (e) => (e.op === "drawImage" && e.image === doc.buf) ||
+                     (e.op === "fillRect" && e.pattern && e.pattern.image === doc.buf);
+const shownAt = (ctx) => ctx.log.filter(shows);
+const out = [];
+for (const zoom of ZOOMS) {{
+  cam.zoom = zoom; cam.x = 0; cam.y = 0;
+  pic.ctx.clearRect(0, 0, 16, 16);
+  const L = stageLayout(), ctx = T.context(); paint(ctx);
+  const shown = shownAt(ctx);
+  const per = Math.round(1 / L.cell);
+  const picks = L.cell >= 1 ? [[8, 8], [7, 9], [0, 15], [15, 0]] : [[0, 0], [per, per], [2 * per, per]];
+  const step = {{ zoom, cell: L.cell, draws: shown.length, hits: [] }};
+  for (const [x, y] of picks) {{
+    const where = T.pixelBox(shown[0], x, y);
+    if (x >= 16 || y >= 16) continue;
+    const inside = where.x >= 0 && where.y >= 0 &&
+                   where.x + where.w <= view.width && where.y + where.h <= view.height;
+    if (!inside) continue;
+    // A point inside the device pixel the sprite pixel starts in, back in CSS pixels.
+    const dx = where.x + Math.min(where.w, 1) / 2, dy = where.y + Math.min(where.h, 1) / 2;
+    const event = {{ pointerId: 1, button: 0, altKey: false, shiftKey: false, ctrlKey: false,
+      preventDefault() {{}},
+      clientX: 10 + dx * 301 / view.width, clientY: 20 + dy * 199 / view.height }};
+    const before = edits().length;
+    fire("pointerdown", event); fire("pointerup", event);
+    await T.settle();
+    const sent = edits().slice(before).map((r) => r.body.pixels.map((p) => p.x + "," + p.y).join(" "));
+    // The paint that follows shows the new pixel in the same place.
+    const again = T.context(); paint(again);
+    const box = T.pixelBox(shownAt(again)[0], x, y);
+    step.hits.push({{ want: x + "," + y, sent, held: pic.colour(x, y),
+      same: [box.x, box.y, box.w, box.h].join() === [where.x, where.y, where.w, where.h].join(),
+      covered: shownAt(again).some((e) => e.box.x <= box.x + 1e-9 && e.box.y <= box.y + 1e-9 &&
+        e.box.x + e.box.w >= box.x + box.w - 1e-9 && e.box.y + e.box.h >= box.y + box.h - 1e-9) }});
+    pic.ctx.clearRect(0, 0, 16, 16);
+  }}
+  out.push(step);
+}}
+return out;
+"""), tmp_path)
+
+    assert len(seen) == 15, "every zoom step"
+    for step in seen:
+        assert step["draws"] >= 1, step
+        assert step["hits"], f"no pixel of the sprite reachable at {step['zoom']}"
+        for hit in step["hits"]:
+            assert hit["sent"] == [hit["want"]], (step["zoom"], hit)
+            assert hit["held"] == "#ff0000ff", (step["zoom"], hit)
+            assert hit["same"] and hit["covered"], (step["zoom"], hit)
