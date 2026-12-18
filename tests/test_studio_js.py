@@ -26,6 +26,7 @@ script, which is how each test was shown to fail when the behaviour it guards is
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import pathlib
@@ -181,15 +182,51 @@ function matrixOf(t) {             // a DOMMatrix-like { a..f } or six numbers
 // Pixels for a canvas that keeps them: RGBA bytes, sized to the canvas when first used and
 // again whenever its size has changed (as assigning width or height clears a real one).
 function pixelsOf(canvas) {
-  if (!canvas) return null;
+  if (!canvas || !canvas.keepsPixels) return null;
   const w = Math.max(0, Math.floor(+canvas.width || 0)), h = Math.max(0, Math.floor(+canvas.height || 0));
   if (!canvas.__px || canvas.__px.w !== w || canvas.__px.h !== h) {
     canvas.__px = { w, h, data: new Uint8ClampedArray(w * h * 4) };
   }
   return canvas.__px;
 }
+function invert(m) {
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (!det) return null;
+  return [m[3] / det, -m[1] / det, -m[2] / det, m[0] / det,
+          (m[2] * m[5] - m[3] * m[4]) / det, (m[1] * m[4] - m[0] * m[5]) / det];
+}
+function hexBytes(colour) {
+  const match = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(String(colour));
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  return [n >> 16, (n >> 8) & 255, n & 255, match[2] ? parseInt(match[2], 16) : 255];
+}
+// One source pixel onto one kept pixel: source-over, destination-out or copy, at `alpha`,
+// on straight (not premultiplied) bytes, rounded. Another operation is not modelled and
+// writes nothing, so a test relying on it fails rather than passes on a guess.
+function blendInto(data, at, src, alpha, operation) {
+  const sa = (src[3] / 255) * alpha, da = data[at + 3] / 255;
+  if (operation === "copy") { data.set([src[0], src[1], src[2], Math.round(sa * 255)], at); return; }
+  if (operation === "destination-out") {
+    data[at + 3] = Math.round(da * (1 - sa) * 255);
+    if (!data[at + 3]) data.fill(0, at, at + 3);     // a canvas keeps no colour where nothing is
+    return;
+  }
+  if (operation !== "source-over") return;
+  const oa = sa + da * (1 - sa);
+  if (oa <= 0) { data.fill(0, at, at + 4); return; }
+  for (let k = 0; k < 3; k++) data[at + k] = Math.round((src[k] * sa + data[at + k] * da * (1 - sa)) / oa);
+  data[at + 3] = Math.round(oa * 255);
+}
+// Whether a device point is inside every clip in force (each a box, or "path" for a clip
+// the recorder cannot place, which keeps everything).
+function insideClips(clips, x, y) {
+  return clips.every((c) => c === "path" || (x >= c.x && y >= c.y && x < c.x + c.w && y < c.y + c.h));
+}
 function recorder(canvas) {
   let m = IDENTITY.slice();
+  let clips = [];          // the clip in force: boxes in device pixels, each narrowing the last
+  let path = [];           // the current path's rectangles, as boxes in device pixels
   const style = { fillStyle: "#000000", strokeStyle: "#000000", globalAlpha: 1, lineWidth: 1,
                   globalCompositeOperation: "source-over", imageSmoothingEnabled: true };
   const stack = [];
@@ -198,7 +235,8 @@ function recorder(canvas) {
   const note = (op, args, extra) => {
     const entry = Object.assign({ op, args: args.map((a) => (a && typeof a === "object" ? nameOf(a) : a)),
       m: m.slice(), alpha: style.globalAlpha, fill: styleName(style.fillStyle),
-      stroke: styleName(style.strokeStyle) }, extra || {});
+      stroke: styleName(style.strokeStyle), composite: style.globalCompositeOperation,
+      clip: clips.length ? clips.map((c) => (c === "path" ? c : Object.assign({}, c))) : null }, extra || {});
     if (style.fillStyle && typeof style.fillStyle === "object") entry.pattern = style.fillStyle;
     log.push(entry);
     return entry;
@@ -207,11 +245,26 @@ function recorder(canvas) {
   const own = {
     log, canvas,
     get recorder() { return true; },
-    save() { stack.push({ m: m.slice(), style: Object.assign({}, style) }); note("save", []); },
+    save() {
+      stack.push({ m: m.slice(), style: Object.assign({}, style), clips: clips.slice() });
+      note("save", []);
+    },
     restore() {
       const top = stack.pop();
-      if (top) { m = top.m; Object.assign(style, top.style); }
+      if (top) { m = top.m; Object.assign(style, top.style); clips = top.clips; }
       note("restore", []);
+    },
+    // The path is modelled as far as rectangles go, which is what a clip to a box needs;
+    // any other shape in it makes a clip that is recorded but keeps every pixel.
+    beginPath() { path = []; note("beginPath", []); },
+    rect(x, y, w, h) {
+      path.push(boxOf4(quadOf(m, x, y, w, h)));
+      note("rect", [x, y, w, h], where(x, y, w, h));
+    },
+    clip(...args) {
+      if (args.length || path.length !== 1) clips.push("path");
+      else clips.push(Object.assign({}, path[0]));
+      note("clip", args);
     },
     translate(x, y) { m = multiply(m, [1, 0, 0, 1, x, y]); note("translate", [x, y]); },
     rotate(a) {
@@ -233,10 +286,62 @@ function recorder(canvas) {
       if (rest.length >= 8) [sx, sy, sw, sh, dx, dy, dw, dh] = rest;
       else if (rest.length >= 4) [dx, dy, dw, dh] = rest;
       else [dx, dy] = rest;
-      note("drawImage", [image, ...rest], Object.assign({ image, source: { x: sx, y: sy, w: sw, h: sh },
+      const entry = note("drawImage", [image, ...rest], Object.assign({ image,
+        source: { x: sx, y: sy, w: sw, h: sh },
         dest: { x: dx, y: dy, w: dw, h: dh } }, where(dx, dy, dw, dh)));
+      // Between two canvases that keep pixels, the pixels are drawn too: each device pixel
+      // whose centre the destination covers takes the nearest source pixel (smoothing off).
+      const to = pixelsOf(canvas), from = image && image.keepsPixels ? pixelsOf(image) : null;
+      if (!to || !from || !sw || !sh) return;
+      const back = invert(multiply(m, [dw / sw, 0, 0, dh / sh, dx - sx * dw / sw, dy - sy * dh / sh]));
+      if (!back) return;
+      const b = entry.box;
+      for (let y = Math.max(0, Math.floor(b.y)); y < Math.min(to.h, Math.ceil(b.y + b.h)); y++) {
+        for (let x = Math.max(0, Math.floor(b.x)); x < Math.min(to.w, Math.ceil(b.x + b.w)); x++) {
+          if (!insideClips(clips, x + 0.5, y + 0.5)) continue;
+          const [u, v] = apply(back, x + 0.5, y + 0.5), i = Math.floor(u), j = Math.floor(v);
+          if (i < sx || j < sy || i >= sx + sw || j >= sy + sh) continue;
+          if (i < 0 || j < 0 || i >= from.w || j >= from.h) continue;
+          const at = (j * from.w + i) * 4;
+          blendInto(to.data, (y * to.w + x) * 4, from.data.subarray(at, at + 4), style.globalAlpha,
+                    style.globalCompositeOperation);
+        }
+      }
     },
-    fillRect(x, y, w, h) { note("fillRect", [x, y, w, h], where(x, y, w, h)); },
+    fillRect(x, y, w, h) {
+      const entry = note("fillRect", [x, y, w, h], where(x, y, w, h));
+      const to = pixelsOf(canvas), fill = style.fillStyle;
+      // A pattern of a canvas that keeps pixels (no repeat): each device pixel whose centre
+      // the rectangle covers takes the nearest pattern pixel, through the pattern's own
+      // transform and the context's.
+      const image = fill && typeof fill === "object" ? fill.image : null;
+      const from = image && image.keepsPixels ? pixelsOf(image) : null;
+      if (to && from) {
+        const back = invert(multiply(m, fill.transform)), b = entry.box;
+        if (!back) return;
+        for (let j = Math.max(0, Math.floor(b.y)); j < Math.min(to.h, Math.ceil(b.y + b.h)); j++) {
+          for (let i = Math.max(0, Math.floor(b.x)); i < Math.min(to.w, Math.ceil(b.x + b.w)); i++) {
+            if (!insideClips(clips, i + 0.5, j + 0.5)) continue;
+            const [u, v] = apply(back, i + 0.5, j + 0.5), si = Math.floor(u), sj = Math.floor(v);
+            if (si < 0 || sj < 0 || si >= from.w || sj >= from.h) continue;
+            const at = (sj * from.w + si) * 4;
+            blendInto(to.data, (j * to.w + i) * 4, from.data.subarray(at, at + 4), style.globalAlpha,
+                      style.globalCompositeOperation);
+          }
+        }
+        return;
+      }
+      const colour = hexBytes(fill);
+      if (!to || !colour || m[1] || m[2]) return;       // a plain colour, not turned
+      const b = entry.box;
+      for (let j = Math.max(0, Math.round(b.y)); j < Math.min(to.h, Math.round(b.y + b.h)); j++) {
+        for (let i = Math.max(0, Math.round(b.x)); i < Math.min(to.w, Math.round(b.x + b.w)); i++) {
+          if (insideClips(clips, i + 0.5, j + 0.5)) {
+            blendInto(to.data, (j * to.w + i) * 4, colour, style.globalAlpha, style.globalCompositeOperation);
+          }
+        }
+      }
+    },
     strokeRect(x, y, w, h) { note("strokeRect", [x, y, w, h], where(x, y, w, h)); },
     clearRect(x, y, w, h) {
       note("clearRect", [x, y, w, h], where(x, y, w, h));
@@ -302,7 +407,7 @@ function recorder(canvas) {
 // makes `document.createElement("canvas")` return. `colour(x, y)` reads one pixel back as
 // "#rrggbbaa", or "" off the canvas.
 function recordingCanvas(w = 0, h = 0) {
-  const canvas = { tagName: "CANVAS", width: w, height: h, style: stub(), dataset: {} };
+  const canvas = { tagName: "CANVAS", width: w, height: h, style: stub(), dataset: {}, keepsPixels: true };
   names.set(canvas, "canvas" + (++unnamed));
   let ctx = null;
   canvas.getContext = () => (ctx = ctx || recorder(canvas));
@@ -450,6 +555,8 @@ for (const name of BROWSER_CLASSES) {
   }
 }
 for (const name of ["matchMedia", "getComputedStyle"]) sandbox[name] = () => stub();
+// What the page decodes the split's pictures with: Node has the browser's own.
+Object.assign(sandbox, { atob, Blob, Response, DecompressionStream });
 new vm.Script(source, { filename: "studio.js" }).runInContext(context);
 
 (async () => {
@@ -6719,6 +6826,40 @@ return {
     assert seen["read"] == [1, 2, 3, 4]
 
 
+def test_the_recording_canvas_draws_pixels_through_transforms_clips_and_composite_modes(tmp_path):
+    """drawImage between two canvases that keep pixels writes the pixels, nearest
+    neighbour, through the transform and only inside a box clip; destination-out cuts;
+    every entry says which composite operation and which clip were in force."""
+    seen = _run("""
+const src = T.named(T.canvas(2, 1), "src"), s = src.getContext("2d"), img = s.createImageData(2, 1);
+img.data.set([255, 0, 0, 255, 0, 0, 255, 128]);
+s.putImageData(img, 0, 0);
+const dst = T.canvas(6, 2), d = dst.getContext("2d");
+d.save();
+d.beginPath(); d.rect(0, 0, 3, 2); d.clip();               // the right half is cut off
+d.translate(1, 0); d.scale(2, 2);
+d.drawImage(src, 0, 0);                                       // 2 x 1 drawn 4 x 2 from x = 1
+d.restore();
+d.globalCompositeOperation = "destination-out";
+d.fillStyle = "#000000"; d.fillRect(1, 1, 1, 1);
+d.globalCompositeOperation = "source-over";
+d.globalAlpha = 0.5; d.fillStyle = "#00ff00"; d.fillRect(4, 0, 1, 1);
+const row = (y) => [0, 1, 2, 3, 4, 5].map((x) => dst.colour(x, y));
+const drawn = d.log.find((e) => e.op === "drawImage");
+const cut = d.log.find((e) => e.op === "fillRect");
+return { top: row(0), bottom: row(1), clip: drawn.clip, composite: [drawn.composite, cut.composite],
+         after: d.log[d.log.length - 1].clip };
+""", tmp_path)
+
+    red, half_green, none = "#ff0000ff", "#00ff0080", "#00000000"
+    # Red covers x 1-2, blue x 3-4; the clip keeps x 0-2, so blue is cut entirely.
+    assert seen["top"] == [none, red, red, none, half_green, none]
+    assert seen["bottom"] == [none, none, red, none, none, none]
+    assert seen["clip"] == [{"x": 0, "y": 0, "w": 3, "h": 2}]
+    assert seen["composite"] == ["source-over", "destination-out"]
+    assert seen["after"] is None, "restore takes the clip away"
+
+
 def test_the_handle_preview_is_mirrored_and_turned_about_the_floats_centre(tmp_path):
     """The preview drawn while the turn handle is dragged, read from the drawImage that
     shows the lifted pixels: each pixel lands where mirroring the float left to right and
@@ -6952,3 +7093,514 @@ return out;
             assert hit["sent"] == [hit["want"]], (step["zoom"], hit)
             assert hit["held"] == "#ff0000ff", (step["zoom"], hit)
             assert hit["same"] and hit["covered"], (step["zoom"], hit)
+
+
+# ---- issue 310: a floating transform drawn between the layers around it ------------------
+
+# The server's split of the frame, faked: `answer` is what /api/split says (a promise or a
+# value), and its pictures are RGBA bytes the size of the sprite, by name. `drawnOrder()`
+# paints the stage into a recorder and lists what each draw showed: "split" for the frame
+# put back together from the split, "checker" for the place the float left, "stage" for the
+# server's whole-frame picture, "float" for the float drawn over it. `shownPixel(x, y)` is a
+# pixel of that put-together frame, `layerPixel(x, y)` one of the layer with the float put
+# down in it, each as "#rrggbbaa".
+_SPLIT = r"""
+T.realCanvases();
+const pic = sprite(16, 16); block(pic, 4, 4); await settle();
+T.named(doc.buf, "stage");
+const hex = (bytes, x, y, w = 16) => "#" + [...bytes.subarray((y * w + x) * 4, (y * w + x) * 4 + 4)]
+  .map((n) => n.toString(16).padStart(2, "0")).join("");
+// Below: blue everywhere. The layer (at full strength): red everywhere. Above: one black
+// pixel at 15, 15.
+const bytes = (colour, only) => {
+  const out = new Uint8ClampedArray(16 * 16 * 4);
+  const [r, g, b, a] = [1, 3, 5, 7].map((i) => parseInt(colour.slice(i, i + 2) || "ff", 16));
+  for (let i = 0; i < 16 * 16; i++) if (only === undefined || i === only) out.set([r, g, b, a], i * 4);
+  return out;
+};
+const sent = { below: bytes("#0000ff"), own: bytes("#ff0000"), above: bytes("#000000", 15 * 16 + 15) };
+let decoded = 0;
+const realPictureFrom = pictureFrom;
+pictureFrom = async (name) => { decoded += 1; return sent[name]; };
+let answer = { status: 200, body: { exact: true, opacity: 255, width: 16, height: 16,
+                                    below: "below", own: "own", above: ["above"] } };
+T.route("/api/split", () => answer);
+const splits = () => T.requests.filter((r) => r.path.startsWith("/api/split"));
+// Painted on a stage of a real size: the stub's box is empty, and the pointer helpers are
+// worked out for that, so the box is real only while the picture is painted.
+const paintedOnStage = () => {
+  const emptyBox = view.getBoundingClientRect;
+  view.getBoundingClientRect = () => ({ width: 200, height: 200, left: 0, top: 0 });
+  const ctx = T.context();
+  try { paint(ctx); } finally { view.getBoundingClientRect = emptyBox; }
+  return ctx;
+};
+const drawnOrder = () => {
+  // Whichever picture the stage holds now, unless the test named it.
+  if (doc.buf && T.nameOf(doc.buf) !== "new stage") T.named(doc.buf, "stage");
+  const c = shownCarry();
+  if (c && c.picture) T.named(c.picture, "float");
+  if (c && c.lifted) T.named(c.lifted, "lifted");
+  if (c && c.gone) T.named(c.gone, "checker");
+  const ctx = paintedOnStage();
+  const split = splitShown();
+  if (split && split.made) T.named(split.made.canvas, "split");   // made as the stage is painted
+  // The paper under the sprite is a pattern of its own small canvas; it is not listed.
+  if (checkers.pattern) T.named(checkers.pattern.image, "paper");
+  return ctx.log.filter((e) => e.op === "drawImage" || (e.op === "fillRect" && e.pattern))
+    .map((e) => (e.op === "drawImage" ? T.nameOf(e.image) : T.nameOf(e.pattern.image)))
+    .filter((n) => n !== "?" && n !== "paper");
+};
+const shownPixel = (x, y) => { drawnOrder(); return splitShown().made.canvas.colour(x, y); };
+const layerPixel = (x, y) => { drawnOrder(); return hex(splitShown().made.layer, x, y); };
+const lift = async () => { select(4, 4, 7, 7); press("ArrowRight"); await settle(); };
+"""
+
+
+def _split(body: str):
+    return _xform(_SPLIT + body)
+
+
+def test_a_lifted_area_shows_the_layers_below_it_and_the_float_sits_between_its_neighbours(tmp_path):
+    """The issue's case: the float's layer is drawn without the lifted pixels, over the
+    layers below, so they show through where the pixels were; the layers above go over the
+    float. One request, for the layer by address, carrying the file's stamp; one picture
+    drawn."""
+    seen = _run(_split("""
+stamps.set(doc.file, "123-456");
+const before = drawnOrder();
+await lift();
+const asked = splits().map((r) => Object.fromEntries(new URLSearchParams(r.path.split("?")[1])));
+const out = { before, during: drawnOrder(), asked };
+// The layer alone, red everywhere, with the lifted 4 x 4 (now one to the right) cut out
+// where it was: x 4 to 7.
+out.own = [3, 4, 7, 8].map((x) => hex(sent.own, x, 5));
+out.shown = [[3, 5], [4, 5], [5, 5], [5, 4], [8, 5], [15, 15]].map(([x, y]) => shownPixel(x, y));
+return out;
+"""), tmp_path)
+
+    assert seen["before"] == ["stage"]
+    assert seen["during"] == ["split"], "no checker, no stage picture, no float on top"
+    assert seen["asked"] == [{"file": "a.aseprite", "frame": "1", "layer": "#1", "expect": "123-456"}]
+    assert seen["own"] == ["#ff0000ff", "#00000000", "#00000000", "#ff0000ff"]
+    # The layer's own red; below through the hole the lift left; the float (red, green
+    # corner at 5, 4) in the layer; the layer above over everything.
+    assert seen["shown"] == ["#ff0000ff", "#0000ffff", "#ff0000ff", "#00ff00ff", "#ff0000ff", "#000000ff"]
+
+
+@pytest.mark.parametrize("opacity, red, green", [(255, "#ff0000ff", "#00ff00ff"),
+                                                 (128, "#80007fff", "#00807fff"),
+                                                 (77, "#4d00b2ff", "#004db2ff"),
+                                                 (0, "#0000ffff", "#0000ffff")])
+def test_the_layer_and_its_float_are_drawn_at_the_layer_s_opacity_with_aseprite_s_blend(
+        tmp_path, opacity, red, green):
+    """The layer, with the float in it, goes over the layers below at the opacity the server
+    gives (layer times cel), by Aseprite's integer blend: red over blue at 128 is
+    (128, 0, 127), not the (128, 0, 128) a canvas would round to. The same for the sketch of
+    a handle drag."""
+    seen = _run(_split(f"""
+answer.body.opacity = {opacity};
+await lift();
+const still = [shownPixel(6, 5), shownPixel(5, 4), shownPixel(4, 5)];
+fire("pointerdown", at(9, 8)); await settle();        // the float's bottom right corner
+fire("pointermove", at(10, 9));
+const dragging = [carry.sketch, shownPixel(6, 5), shownPixel(5, 4), shownPixel(4, 5), shownPixel(0, 0)];
+fire("pointerup", at(10, 9));
+return {{ still, dragging, order: drawnOrder() }};
+"""), tmp_path)
+
+    assert seen["still"] == [red, green, "#0000ffff"]
+    assert seen["dragging"] == [True, red, green, "#0000ffff", red], "the layer kept round the sketch"
+    assert seen["order"] == ["split"]
+
+
+def test_the_float_replaces_the_pixels_its_layer_kept_as_the_write_does(tmp_path):
+    """Partly transparent float pixels over pixels the layer kept: the preview's layer has
+    each float pixel with any alpha in place of the layer's pixel, exactly as the write sets
+    it, and a float pixel with no alpha leaves the layer's pixel. Checked against the very
+    pixels the commit sends."""
+    seen = _run(_split("""
+// The lifted 4 x 4 at (4, 4): green corner, red, a half-transparent blue at (5, 5), an
+// alpha-1 grey at (7, 7) and an empty pixel at (6, 6).
+pic.ctx.fillStyle = "#0000ff80"; pic.ctx.fillRect(5, 5, 1, 1);
+pic.ctx.fillStyle = "#80808001"; pic.ctx.fillRect(7, 7, 1, 1);
+pic.ctx.clearRect(6, 6, 1, 1);
+await lift();
+for (let i = 0; i < 4; i++) { press("ArrowRight"); await settle(); }   // over kept red, x 9 to 12
+const preview = {}, shown = {};
+for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+  preview[x + "," + y] = layerPixel(x, y); shown[x + "," + y] = shownPixel(x, y);
+}
+const kept = {};
+for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) kept[x + "," + y] = hex(sent.own, x, y);
+key("Enter"); await settle();
+const write = edits()[0].body.pixels.map((p) => [p.x + "," + p.y, p.color]);
+return { preview, shown, kept, write };
+"""), tmp_path)
+
+    preview, kept = seen["preview"], seen["kept"]
+    write = dict(seen["write"])
+    whole = {k: (v + "ff" if len(v) == 7 else v) for k, v in write.items()}
+    for where, colour in preview.items():
+        assert colour == whole.get(where, kept[where]), where
+    assert preview["10,5"] == "#0000ff80", "replaced, not blended over the red"
+    assert preview["12,7"] == "#80808001", "an alpha of 1 is kept, not lost to a canvas"
+    assert "11,6" not in write and preview["11,6"] == "#ff0000ff", "no alpha: the layer's pixel stays"
+    assert preview["5,5"] == "#00000000", "lifted and not covered: erased"
+    # On the stage, over the blue below: the half-transparent blue is blue, and the alpha-1
+    # grey, which took the red's place in the layer, moves the blue by less than a level.
+    assert seen["shown"]["10,5"] == "#0000ffff"
+    assert seen["shown"]["12,7"] == "#0000ffff"
+    assert seen["shown"]["13,7"] == "#ff0000ff"
+
+
+def test_a_float_that_cannot_be_applied_is_not_put_down_and_is_drawn_faint_over_the_frame(tmp_path):
+    seen = _run(_split("""
+answer.body.opacity = 128;
+await lift();
+for (let i = 0; i < 3; i++) { press("ArrowRight"); await settle(); }   // green corner at 8, 4
+const on = layerPixel(8, 4);
+carry.note = "Too many pixels for one change";       // as a count over the cap says it
+const noted = layerPixel(8, 4);
+for (let i = 0; i < 12; i++) { press("ArrowRight"); await settle(); }  // wholly off the canvas
+const ctx = paintedOnStage();
+const float = ctx.log.find((e) => e.op === "drawImage" && e.image === carry.picture);
+return { note: Boolean(carry.note), on, noted, layer: layerPixel(9, 5), order: drawnOrder(),
+         alpha: Math.round(float.alpha * 1000) / 1000 };
+"""), tmp_path)
+
+    assert seen["note"] is True
+    assert seen["on"] == "#00ff00ff" and seen["noted"] == "#ff0000ff", "not put down"
+    assert seen["layer"] == "#ff0000ff"
+    assert seen["order"] == ["split", "float"]
+    assert seen["alpha"] == 0.251
+
+
+def test_a_lasso_lift_cuts_only_its_selected_pixels_from_the_layer(tmp_path):
+    seen = _run(_split("""
+setTool("lasso"); key("Escape"); key("Escape");
+sel.rect = { x: 4, y: 4, w: 3, h: 3, mask: [[true, true, true], [true, false, true], [true, true, true]] };
+press("ArrowRight"); await settle();
+return [4, 5, 6].map((x) => hex(sent.own, x, 5));
+"""), tmp_path)
+
+    assert seen == ["#00000000", "#ff0000ff", "#00000000"], "the hole in the ring stays on its layer"
+
+
+def test_every_layer_above_is_drawn_in_turn_over_the_float(tmp_path):
+    """Two overlapping half-transparent layers above: each goes over what is under it in
+    turn, as Aseprite draws them, which is not the same as the two drawn into one picture
+    first."""
+    seen = _run(_split("""
+sent.a1 = bytes("#ffffff80"); sent.a2 = bytes("#00000080");
+answer.body.above = ["a1", "a2"];
+await lift();
+return [shownPixel(6, 5), shownPixel(4, 5)];
+"""), tmp_path)
+
+    # Red, then white at 128: (255, 128, 128); then black at 128: (127, 64, 64).
+    # Blue through the hole, then white: (128, 128, 255); then black: (64, 64, 127).
+    assert seen == ["#7f4040ff", "#40407fff"]
+
+
+@pytest.mark.parametrize("why", ["hidden", "tilemap", "reference", "blend", "z-index", "mismatch",
+                                 "too large", "too many layers", "size unknown"])
+def test_a_split_the_server_says_is_not_exact_keeps_the_checker(tmp_path, why):
+    seen = _run(_split(f"""
+answer = {{ status: 200, body: {{ exact: false, why: "{why}" }} }};
+await lift();
+return {{ order: drawnOrder(), split: Boolean(carry.split), said: heard(), decoded }};
+"""), tmp_path)
+
+    assert seen == {"order": ["stage", "checker", "float"], "split": False, "said": [], "decoded": 0}
+
+
+@pytest.mark.parametrize("change", ["width", "height", "above"])
+def test_a_split_of_another_size_or_shape_is_not_used(tmp_path, change):
+    seen = _run(_split(f"""
+const change = "{change}";
+if (change === "above") answer.body.above = "above";
+else answer.body[change] = 17;
+await lift();
+return {{ order: drawnOrder(), split: Boolean(carry.split) }};
+"""), tmp_path)
+
+    assert seen == {"order": ["stage", "checker", "float"], "split": False}
+
+
+def test_a_sprite_over_the_layer_cap_is_not_split_and_keeps_the_checker(tmp_path):
+    seen = _run(_xform(_SPLIT + """
+const big = sprite(300, 300); block(big, 4, 4); await settle();
+T.named(doc.buf, "stage");
+await lift();
+return { asked: splits().length, order: drawnOrder() };
+"""), tmp_path)
+
+    assert seen == {"asked": 0, "order": ["stage", "checker", "float"]}
+
+
+def test_a_late_split_does_not_hold_up_the_lift_and_shows_when_it_comes(tmp_path):
+    seen = _run(_split("""
+const gate = T.deferred();
+const body = answer.body;
+answer = gate.promise.then(() => ({ status: 200, body }));
+await lift();
+const out = { lifted: Boolean(carry && carry.rows), waiting: drawnOrder() };
+press("ArrowRight"); await settle();                      // still works meanwhile
+out.moved = floatBox();
+gate.go(); await settle();
+out.after = drawnOrder();
+return out;
+"""), tmp_path)
+
+    assert seen["lifted"] is True and seen["waiting"] == ["stage", "checker", "float"]
+    assert seen["moved"] == "6,4,4,4"
+    assert seen["after"] == ["split"]
+
+
+@pytest.mark.parametrize("meanwhile", ["write", "escape", "layer"])
+def test_a_split_that_comes_when_it_is_no_longer_wanted_is_not_decoded_or_used(tmp_path, meanwhile):
+    """Pictures of the frame as it was before a write would hide that write; a float that
+    has gone, or a stage showing another layer, has no use for them. Not even decoded."""
+    seen = _run(_split(f"""
+const gate = T.deferred();
+const body = answer.body;
+answer = gate.promise.then(() => ({{ status: 200, body }}));
+await lift();
+const c = carry, how = "{meanwhile}";
+if (how === "write") doc.version += 1;     // a write answered while the split was rendering
+if (how === "escape") {{ key("Escape"); await settle(); }}
+if (how === "layer") doc.layer = "#2";      // the stage moved to another layer
+gate.go(); await settle();
+return {{ split: Boolean(c.split), decoded, order: drawnOrder()[0] }};
+"""), tmp_path)
+
+    assert seen["split"] is False and seen["decoded"] == 0
+    assert seen["order"] == "stage"
+
+
+@pytest.mark.parametrize("meanwhile", ["write", "escape", "layer"])
+def test_a_split_that_stops_being_wanted_while_it_is_decoded_is_not_used(tmp_path, meanwhile):
+    seen = _run(_split(f"""
+const gate = T.deferred();
+pictureFrom = async (name) => {{ decoded += 1; await gate.promise; return sent[name]; }};
+await lift();
+const c = carry, how = "{meanwhile}";
+if (how === "write") doc.version += 1;
+if (how === "escape") {{ key("Escape"); await settle(); }}
+if (how === "layer") doc.layer = "#2";
+gate.go(); await settle();
+return {{ split: Boolean(c.split), decoded }};
+"""), tmp_path)
+
+    assert seen == {"split": False, "decoded": 3}
+
+
+@pytest.mark.parametrize("failure", ["status", "reject", "undecodable"])
+def test_a_failed_split_leaves_the_checker_and_says_nothing(tmp_path, failure):
+    seen = _run(_split(f"""
+const how = "{failure}";
+if (how === "status") answer = {{ status: 500, body: {{ error: "Aseprite did not answer." }} }};
+if (how === "reject") answer = {{ reject: "network" }};
+if (how === "undecodable") pictureFrom = async () => {{ throw new Error("not a picture"); }};
+await lift();
+return {{ order: drawnOrder(), said: heard(), carrying: Boolean(carry) }};
+"""), tmp_path)
+
+    assert seen == {"order": ["stage", "checker", "float"], "said": [], "carrying": True}
+
+
+def test_the_split_s_pictures_are_decoded_as_exact_bytes_and_a_wrong_size_is_refused(tmp_path):
+    """The real decoder: base64 of deflated RGBA rows, partly transparent pixels kept to the
+    last bit, which a PNG drawn into a canvas would not keep."""
+    import zlib
+
+    raw = bytes([10, 20, 30, 1, 200, 100, 50, 128] * 8)            # 4 x 4 pixels
+    data = base64.b64encode(zlib.compress(raw)).decode()
+    seen = _run(f"""
+const got = await pictureFrom("{data}", 4, 4);
+let wrong = null;
+try {{ await pictureFrom("{data}", 4, 5); }} catch (problem) {{ wrong = String(problem.message); }}
+let broken = null;
+try {{ await pictureFrom("bm90IGRlZmxhdGVk", 4, 4); }} catch (problem) {{ broken = "refused"; }}
+return {{ got: [...got], type: got.constructor.name, wrong, broken }};
+""", tmp_path)
+
+    assert seen["got"] == list(raw) and seen["type"] == "Uint8ClampedArray"
+    assert seen["wrong"] == "a picture of the wrong size"
+    assert seen["broken"] == "refused"
+
+
+def test_a_split_answered_stale_drops_the_float_and_its_pictures(tmp_path):
+    seen = _run(_split("""
+answer = { status: 409, body: { error: "changed", stale: true } };
+await lift();
+return { carrying: Boolean(carry), order: drawnOrder() };
+"""), tmp_path)
+
+    assert seen == {"carrying": False, "order": ["stage"]}
+
+
+def test_an_outside_change_after_the_split_came_drops_the_float_and_its_pictures(tmp_path):
+    seen = _run(_split("""
+await lift();
+const c = carry, had = Boolean(c.split);
+changedOutside(doc.file); await settle();
+return { had, carrying: Boolean(carry), kept: Boolean(c.split), order: drawnOrder() };
+"""), tmp_path)
+
+    assert seen == {"had": True, "carrying": False, "kept": False, "order": ["stage"]}
+
+
+def test_a_write_while_floating_makes_the_split_old_and_the_checker_comes_back(tmp_path):
+    seen = _run(_split("""
+await lift();
+const during = drawnOrder();
+doc.version += 1;                       // what any answered write does to the frame
+return { during, after: drawnOrder() };
+"""), tmp_path)
+
+    assert seen["during"] == ["split"]
+    assert seen["after"][0] == "stage" and "checker" in seen["after"]
+
+
+def test_escape_drops_the_split_and_the_stage_is_the_servers_picture_at_once(tmp_path):
+    seen = _run(_split("""
+await lift();
+const c = carry;
+key("Escape"); await settle();
+return { order: drawnOrder(), kept: Boolean(c.split) };
+"""), tmp_path)
+
+    assert seen == {"order": ["stage"], "kept": False}
+
+
+def test_the_frame_is_put_back_together_once_for_each_state_of_the_float(tmp_path):
+    """Not for each paint: painting again with the float where it was reuses the picture;
+    a move makes a new one, worked out only where the float is, and the same as the whole
+    frame worked out again, the place it moved from included."""
+    seen = _run(_split("""
+sent.a1 = bytes("#ffffff80"); answer.body.above = ["above", "a1"]; answer.body.opacity = 77;
+await lift();
+drawnOrder();
+const first = splitShown().made;
+drawnOrder(); drawnOrder();
+const same = splitShown().made === first;
+const whole = () => {
+  const split = splitShown(), all = composeSplit(split, split.made.layer);
+  let wrong = 0;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    if (split.made.canvas.colour(x, y) !== hex(all, x, y)) wrong += 1;
+  }
+  return wrong;
+};
+const out = { same, wrongFirst: whole() };
+for (let i = 0; i < 3; i++) { press("ArrowDown"); await settle(); drawnOrder(); }
+out.moved = splitShown().made !== first; out.canvasKept = splitShown().made.canvas === first.canvas;
+out.wrongMoved = whole();
+return out;
+"""), tmp_path)
+
+    assert seen == {"same": True, "wrongFirst": 0, "moved": True, "canvasKept": True, "wrongMoved": 0}
+
+
+def test_a_committed_result_is_held_with_its_layer_at_the_layer_s_opacity(tmp_path):
+    seen = _run(_split("""
+answer.body.opacity = 128;
+await lift();
+key("Enter"); await settle();
+const shown = held();
+return [[6, 5], [4, 5], [0, 0], [15, 15]].map(([x, y]) => shown.colour(x, y));
+"""), tmp_path)
+
+    # The float's red and the layer's red over blue at 128; blue through the hole; above.
+    assert seen == ["#80007fff", "#0000ffff", "#80007fff", "#000000ff"]
+
+
+def test_a_committed_split_float_stays_drawn_from_the_split_until_the_frame_is_read_again(tmp_path):
+    """Applied: while the write is on its way the stage is still the split; once it is
+    answered, the result drawn from the split stays until the frame is read again, then
+    the stage is the server's new picture, and the split's pictures are let go."""
+    seen = _run(_split("""
+const editGate = T.deferred();
+T.route("/api/edit", async () => { await editGate.promise; return { status: 200, body: {} }; });
+// The frame read after the write, held back so the moment between can be looked at.
+const frameGate = T.deferred();
+const realShow = showFrame;
+showFrame = async () => {
+  await frameGate.promise;
+  doc.buf = T.named(T.canvas(16, 16), "new stage"); doc.shown = null; draw();
+};
+await lift();
+const c = carry;
+key("Enter"); await settle();
+const writing = drawnOrder();
+editGate.go(); await settle();
+const answered = drawnOrder();
+const shown = held();
+const pixels = shown && [[3, 5], [4, 5], [5, 5], [5, 4], [15, 15]].map(([x, y]) => shown.colour(x, y));
+doc.version += 1;                       // another write to the frame: the hold would hide it
+const afterWrite = drawnOrder();
+frameGate.go(); await settle();
+const released = c.split === null;
+return { writing, answered, pixels, afterWrite, released, read: drawnOrder() };
+"""), tmp_path)
+
+    assert seen["writing"] == ["split"]
+    assert len(seen["answered"]) == 1 and seen["answered"][0].startswith("canvas"), seen["answered"]
+    # Own layer left of the hole; below through the hole; the float (moved one right, red
+    # with its green corner now at 5, 4); the layer above over everything.
+    assert seen["pixels"] == ["#ff0000ff", "#0000ffff", "#ff0000ff", "#00ff00ff", "#000000ff"]
+    assert seen["afterWrite"] == ["stage"]
+    assert seen["released"] is True
+    assert seen["read"] == ["new stage"]
+
+
+@pytest.mark.parametrize("moved", ["buf", "file", "frame"])
+def test_a_held_result_is_let_go_when_the_stage_shows_something_else(tmp_path, moved):
+    seen = _run(_split(f"""
+await lift();
+key("Enter"); await settle();
+const had = Boolean(held()), how = "{moved}";
+if (how === "buf") doc.buf = T.named(T.canvas(16, 16), "new stage");
+if (how === "file") doc.file = "b.aseprite";
+if (how === "frame") doc.frame = 2;
+return {{ had, now: held() === null, kept: stageHold === null }};
+"""), tmp_path)
+
+    assert seen == {"had": True, "now": True, "kept": True}
+
+
+# Aseprite's own render of random stacks (below, layer, above; each pixel any colour and any
+# alpha, many at 0, 1 and 255) with the middle layer at five opacities, RGB and grayscale:
+# made by drawing each stack into a real sprite and rendering it with the CLI, as the stage
+# does (tests/data/aseprite_normal_blend.json; `test_studio_split.py` checks it still holds).
+_BLEND_FIXTURE = pathlib.Path(__file__).parent / "data" / "aseprite_normal_blend.json"
+
+
+def test_the_page_s_blend_is_aseprite_s_to_the_last_level(tmp_path):
+    fixture = json.loads(_BLEND_FIXTURE.read_text(encoding="utf-8"))
+    seen = _run(f"""
+const fx = {json.dumps(fixture)};
+const out = {{}};
+for (const mode of ["rgb", "gray"]) {{
+  const {{ stacks, stage }} = fx[mode];
+  out[mode] = fx.ops.map((op, oi) => {{
+    let wrong = 0;
+    stacks.forEach(([below, layer, above], n) => {{
+      const bytes = (pixel) => new Uint8ClampedArray(pixel);
+      const split = {{ below: bytes(below), above: [bytes(above)], opacity: op }};
+      const got = [...composeSplit(split, new Uint8ClampedArray(layer))];
+      const want = stage[oi][n];
+      if (want[3] === 0 ? got[3] !== 0 : got.join() !== want.join()) wrong += 1;
+    }});
+    return [stacks.length, wrong];
+  }});
+}}
+return out;
+""", tmp_path)
+
+    for mode in ("rgb", "gray"):
+        assert len(seen[mode]) == 5
+        for count, wrong in seen[mode]:
+            assert count >= 64 and wrong == 0, (mode, seen[mode])

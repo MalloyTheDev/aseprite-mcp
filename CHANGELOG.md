@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: `GET /api/split`, the frame split around one layer (issue 310).** Read-only: it
+  takes `file`, `layer`, `frame` and, like a write, the file's `expect` stamp, and returns
+  the frame as pictures (the layers below, the lifted layer alone at full strength, and each
+  visible layer above that has anything on the frame, up to 8) as deflated raw RGBA in
+  base64, with the opacity the frame draws the layer at and `format: "rgba-deflate"`, or
+  `exact: false` and the reason when the stack cannot be reproduced. It is exact only when
+  the pictures put back together equal the stage's own render, taken from the preview cache
+  when it has it. It is behind the same sign-in check as the other routes, writes nothing to
+  the workspace, answers 409 with the new stamp if the file changed, and costs one Aseprite
+  launch per lift (a second when the stage's render is not cached). The size is bounded
+  before any launch, from the file's header for every file type: over 65,536 pixels answers
+  `too large`, an unreadable size `size unknown`, and the answer is bounded at 4 MiB. See
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#working-on-the-studio).
+
 - **`layer` accepts a stack-path address (issue 305).** `#N` or `#N/N/...`, such as `#2` or
   `#3/1`: the numbers are stack indices counted from 1 at the bottom, as `get_sprite_info`
   reports them, each step going into a group. `get_sprite_info` gives every layer an
@@ -708,6 +722,25 @@ All notable changes to this project are documented here. The format is based on
   file inside `.studio`.
 
 ### Fixed
+
+- **Studio: a floating transform hid the layers under the place it came from, and drew
+  over layers that should cover it (issue 310).** The stage is the server's render of every
+  layer, so the lifted area could only be shown as the checker and the float was drawn over
+  everything. Once the lift is read the page now asks for the frame split around the layer
+  and shows the layers below through the lifted area, the layers above over the float, and
+  the layer with the moved pixels as the write will put them (each pixel with any alpha
+  replaces what the layer had, a fully transparent one leaves it) at the layer's opacity.
+  The page blends with a port of Aseprite's integer normal blend, so the floating
+  picture and the held result equal the stage after the write; during a handle drag, partly
+  transparent pixels of the sketch can be one level off until release. The studio checks
+  every split against the stage's own render, and anything that does not match exactly keeps
+  the checker: a hidden lifted layer, a tilemap or reference layer, a blend mode other than
+  normal on it or a visible layer above it, a cel z-index, more than 8 visible layers above
+  with anything on the frame, an indexed sprite with a visible layer or cel below full
+  opacity, a sprite over 65,536 pixels or of unreadable size, or an answer over 4 MiB.
+  Layers inside groups, a Background, a reference or tilemap layer elsewhere, cel opacity
+  above, and grayscale with translucency split exactly. The
+  pictures never hold up the move. See [Transforming a selection](docs/STUDIO.md#transforming-a-selection).
 
 - **`cast_shadow`, `glow` and `add_drop_shadow` on a layer inside a group (issue 331).** The
   effect layer was put at the top level, outside the group, and a later frame was then

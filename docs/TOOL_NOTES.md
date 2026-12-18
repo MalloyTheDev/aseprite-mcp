@@ -237,8 +237,7 @@ For example, with the effect layer moved to the end of the group:
 `The layer named 'shadow' (at '#2/3') is not directly below 'body' (at '#2/1'), so an effect
 written into it would not sit where this tool places one. move_layer it to index 1, or pass
 new_layer with a different name.` A file made before the fix can hold a misplaced effect
-layer; it is refused in the same way. The cross-group message is written from the code and
-was not reproduced here.
+layer; it is refused in the same way.
 
 ## Finding Aseprite: the locations checked
 

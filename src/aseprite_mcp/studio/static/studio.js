@@ -1209,7 +1209,11 @@ function paint(ctx) {
   if (!ref.above) paintReference(ctx, L);
   for (const skin of doc.onion) { ctx.globalAlpha = skin.alpha; blit(skin.picture); }
   ctx.globalAlpha = 1;
-  blit(doc.buf);
+  // While a transform floats over a frame the server split around its layer, the frame is
+  // the split put back together with the float put down in its layer (`splitPicture`),
+  // drawn as the stage's picture is.
+  const split = splitShown();
+  blit(split ? splitPicture(split, shownCarry()) : held() || doc.buf);
   if (ref.above) paintReference(ctx, L);
   const view2 = { L, thick, part };
   for (const overlay of OVERLAYS) overlay(ctx, view2);
@@ -1332,7 +1336,26 @@ function overlayCarry(ctx, { L, thick }) {
   const c = shownCarry();
   if (!c) return;
   const { ox, oy, cell } = L, r = c.r, b = angleBox(c.t, c.t.angle);
-  if (c.gone) ctx.drawImage(c.gone, ox + r.x * cell, oy + r.y * cell, r.w * cell, r.h * cell);
+  // Put down in its layer by `paint` when the frame was split, unless it cannot be applied:
+  // then it is drawn over the frame, faint, at its layer's opacity. Without a split the
+  // place the pixels left is the checker and the float goes on top of everything.
+  const split = splitShown();
+  if (!split) {
+    if (c.gone) ctx.drawImage(c.gone, ox + r.x * cell, oy + r.y * cell, r.w * cell, r.h * cell);
+    drawFloat(ctx, c, L, 1);
+  } else if (c.note) drawFloat(ctx, c, L, split.opacity / 255);
+  if (c.note) {
+    ctx.fillStyle = "#ff728533";
+    ctx.fillRect(ox + b.x * cell, oy + b.y * cell, b.w * cell, b.h * cell);
+    ctx.strokeStyle = "#ff7285"; ctx.lineWidth = thick;
+    ctx.strokeRect(ox + b.x * cell + thick / 2, oy + b.y * cell + thick / 2, b.w * cell - thick, b.h * cell - thick);
+  }
+}
+// The float itself, at `opacity`, half that again while a note says it cannot be applied as
+// it is.
+function drawFloat(ctx, c, L, opacity) {
+  if (!c) return;
+  const { ox, oy, cell } = L, b = angleBox(c.t, c.t.angle);
   if (c.sketch && c.lifted) {        // a handle being dragged: scaled, mirrored and turned about the centre the build turns about
     // A quarter turn is built by `turnedRows`, which fills the turned box `b` exactly, so its
     // centre is b's; every other angle is turned about the scaled box's own centre, and `b`
@@ -1340,22 +1363,16 @@ function overlayCarry(ctx, { L, thick }) {
     const t = c.t, a = angleOf(t.angle), q = a === 90 || a === 270 ? b : t;
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.globalAlpha = c.note ? 0.5 : 1;
+    ctx.globalAlpha = (c.note ? 0.5 : 1) * opacity;
     ctx.translate(ox + (q.x + q.w / 2) * cell, oy + (q.y + q.h / 2) * cell);
     ctx.rotate(angleOf(t.angle) * Math.PI / 180);
     ctx.scale(t.fx ? -1 : 1, t.fy ? -1 : 1);
     ctx.drawImage(c.lifted, -t.w * cell / 2, -t.h * cell / 2, t.w * cell, t.h * cell);
     ctx.restore();
   } else if (c.picture && transformFits(c.t)) {
-    ctx.globalAlpha = c.note ? 0.5 : 1;
+    ctx.globalAlpha = (c.note ? 0.5 : 1) * opacity;
     ctx.drawImage(c.picture, ox + b.x * cell, oy + b.y * cell, b.w * cell, b.h * cell);
     ctx.globalAlpha = 1;
-  }
-  if (c.note) {
-    ctx.fillStyle = "#ff728533";
-    ctx.fillRect(ox + b.x * cell, oy + b.y * cell, b.w * cell, b.h * cell);
-    ctx.strokeStyle = "#ff7285"; ctx.lineWidth = thick;
-    ctx.strokeRect(ox + b.x * cell + thick / 2, oy + b.y * cell + thick / 2, b.w * cell - thick, b.h * cell - thick);
   }
 }
 // Whether the handles are shown: the selecting tools, a selection, a layer of pixels, and
@@ -3723,6 +3740,7 @@ function carrying() {
 function dropCarry(why, owed) {
   if (!carry) return;
   const queuedCommit = Boolean(carry.whenRead);
+  carry.split = null;              // its pictures go with it
   carry = null;
   if (why) toast(why);
   else if (queuedCommit) toast(owed || NOT_APPLIED + ".");
@@ -3738,6 +3756,184 @@ function shownCarry() {
   if (c) return c;
   const a = landing();
   return a && sel.rect === a.r ? a : null;
+}
+// ---- the frame split around a floating transform (issue 310) ---------------------------
+// The stage's picture is the server's render of every layer, so the place the pixels were
+// lifted from could only be shown as the checker, hiding the layers under it, and the
+// float was drawn over layers that should cover it. Once the lift is read, the page asks
+// the server once for the frame split around the layer: the layers below as one picture,
+// the layer alone at full strength with the opacity the frame draws it at, and each shown
+// layer above. It puts them back together itself, with the float put down in its layer
+// as the write will put it, with Aseprite's own arithmetic (`blendNormal`), so what it
+// shows is the stage's picture after the write. Asked for without waiting: the float works
+// with the checker until the pictures come, and keeps it if they never do. The server
+// answers not exact (and the checker stays) unless the pictures put back together equal
+// the stage's own render of the frame (see split.py for what that leaves out). The page
+// does not ask for a sprite over LAYER_CAP pixels. Any write to the frame makes the
+// pictures old, and they are not used.
+function askSplit(c) {
+  if (doc.w * doc.h > LAYER_CAP) return;
+  const t = c.target, version = doc.version, w = doc.w, h = doc.h;
+  const query = new URLSearchParams(withStamp({ file: t.file, frame: String(t.frame), layer: t.layer }));
+  call("/api/split?" + query).then(async (got) => {
+    if (!splitWanted(c, version)) return;
+    if (!got.ok) { if (got.stale) changedOutside(t.file); return; }
+    if (!got.exact || got.width !== w || got.height !== h || !Array.isArray(got.above)) return;
+    let pictures = null;
+    try { pictures = await Promise.all([got.below, got.own, ...got.above].map((data) => pictureFrom(data, w, h))); } catch (problem) { return; }
+    if (!splitWanted(c, version)) return;
+    const [below, own, ...above] = pictures;
+    c.split = { w, h, below, layer: withoutLifted(own, w, h, c), above,
+                opacity: clamp(Math.round(Number(got.opacity)) || 0, 0, 255), version, made: null };
+    draw();
+  }, () => {});
+}
+function splitWanted(c, version) { return carry === c && doc.version === version && onStage(c.target); }
+// The split the stage is drawn from now, or null: the float's, while it is under way and
+// the frame is as it was split, or while its commit is being written.
+function splitShown() {
+  const c = shownCarry();
+  if (!c || !c.split) return null;
+  return (c === carry && c.split.version === doc.version) || c === applying ? c.split : null;
+}
+// A picture the server sent: the sprite's RGBA bytes, straight (not premultiplied, so a
+// partly transparent pixel keeps its exact colour, which a PNG drawn into a canvas does
+// not), deflated, in base64.
+async function pictureFrom(data, w, h) {
+  const bytes = Uint8Array.from(atob(String(data)), (ch) => ch.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const raw = new Uint8ClampedArray(await new Response(stream).arrayBuffer());
+  if (raw.length !== w * h * 4) throw new Error("a picture of the wrong size");
+  return raw;
+}
+// Aseprite's normal blend, as its renderer draws a cel onto what is under it
+// (`rgba_blender_normal` with the cel's opacity, doc/blend_funcs.cpp), in integers: the
+// source's alpha times the opacity (MUL_UN8, rounded), then each channel moved toward the
+// source by alpha over the result's alpha, truncated. Measured against Aseprite's own
+// render of RGB and grayscale stacks at five opacities with no difference at all (the
+// fixture in tests). `onto` is changed in place, from byte `from` to byte `to`; both are
+// RGBA bytes of one size.
+function mulUn8(a, b) { const t = a * b + 0x80; return ((t >> 8) + t) >> 8; }
+function blendNormal(onto, src, opacity, from = 0, to = onto.length) {
+  for (let i = from; i < to; i += 4) {
+    const sa = src[i + 3];
+    if (!onto[i + 3]) {
+      onto[i] = src[i]; onto[i + 1] = src[i + 1]; onto[i + 2] = src[i + 2]; onto[i + 3] = mulUn8(sa, opacity);
+      continue;
+    }
+    if (!sa) continue;
+    const a = mulUn8(sa, opacity), ba = onto[i + 3], ra = a + ba - mulUn8(ba, a);
+    for (let k = i; k < i + 3; k++) onto[k] += Math.trunc((src[k] - onto[k]) * a / ra);
+    onto[i + 3] = ra;
+  }
+  return onto;
+}
+// The frame put back together: below, the layer at its opacity, each layer above in turn.
+// Into `out` only inside `box` (the rest is left as `out` has it), or the whole frame.
+function composeSplit(split, layer, out = null, box = null) {
+  const spans = [];
+  if (out && box) {
+    for (let y = box.y; y < box.y + box.h; y++) spans.push([(y * split.w + box.x) * 4, (y * split.w + box.x + box.w) * 4]);
+  } else {
+    out = new Uint8ClampedArray(split.below.length);
+    spans.push([0, out.length]);
+  }
+  for (const [from, to] of spans) {
+    out.set(split.below.subarray(from, to), from);
+    blendNormal(out, layer, split.opacity, from, to);
+    for (const above of split.above) blendNormal(out, above, 255, from, to);
+  }
+  return out;
+}
+// RGBA bytes the size of the sprite as a canvas, for the stage to draw like its own picture.
+function bytesPicture(bytes, w, h, canvas) {
+  canvas = canvas || document.createElement("canvas");
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext("2d"), image = ctx.createImageData(w, h);
+  image.data.set(bytes);
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+// The layer with the float put down in it as the write puts it down: the write (`changed`,
+// `placed`) erases the lifted pixels and sets each float pixel with any alpha to exactly its
+// colour, partly transparent ones included, so a pixel the layer kept under the float is
+// replaced, not blended under it; a float pixel with no alpha leaves the layer as it is.
+// Built from the very cells the commit sends. While a handle is dragged the float is the
+// sketch, drawn by the canvas at one pixel a cell and read back (a canvas keeps partly
+// transparent pixels premultiplied, so those can be a level off until the handle is let
+// go). A float that cannot be applied is not put down. With it, the box of the pixels the
+// float set, or null.
+function layerWithFloat(split, c) {
+  const layer = new Uint8ClampedArray(split.layer), w = split.w, h = split.h;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  const set = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
+  if (!c || c.note) return { layer, box: null };
+  if (c.sketch && c.lifted) {
+    split.sketch = split.sketch || document.createElement("canvas");
+    const canvas = split.sketch;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    drawFloat(ctx, c, { ox: 0, oy: 0, cell: 1 }, 1);
+    const float = ctx.getImageData(0, 0, w, h).data;
+    for (let i = 0; i < layer.length; i += 4) {
+      if (float[i + 3]) { layer.set(float.subarray(i, i + 4), i); set((i / 4) % w, Math.floor(i / 4 / w)); }
+    }
+  } else if (c.built && c.built.out) {
+    const b = angleBox(c.t, c.t.angle), cache = new Map();
+    c.built.out.forEach((row, dy) => row.forEach((cell, dx) => {
+      const x = b.x + dx, y = b.y + dy;
+      if (solidCell(cell) && x >= 0 && y >= 0 && x < w && y < h) { putCached(cache, layer, w, x, y, cell); set(x, y); }
+    }));
+  }
+  return { layer, box: x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 } };
+}
+// The picture the stage shows while the split is: worked out once for each state of the
+// float (where it is, its build, whether it is the sketch), not for each paint, and then
+// only where the float is: the frame without it is put together once.
+function splitPicture(split, c) {
+  const key = c ? [JSON.stringify(c.t), c.sketch, c.note].join("|") : "", built = c ? c.built : null;
+  const made = split.made;
+  if (made && made.key === key && made.built === built) return made.canvas;
+  if (!split.base) split.base = composeSplit(split, split.layer);
+  const { layer, box } = layerWithFloat(split, c), pixels = new Uint8ClampedArray(split.base);
+  if (box) composeSplit(split, layer, pixels, box);
+  split.made = { key, built, layer, canvas: bytesPicture(pixels, split.w, split.h, made && made.canvas) };
+  return split.made.canvas;
+}
+// The layer alone with the pixels the float lifted taken out: selected and not empty.
+function withoutLifted(layer, w, h, c) {
+  const r = c.r;
+  c.rows.forEach((row, y) => row.forEach((colour, x) => {
+    const px = r.x + x, py = r.y + y;
+    if ((r.mask && !r.mask[y][x]) || !solidCell(colour) || px < 0 || py < 0 || px >= w || py >= h) return;
+    layer.fill(0, (py * w + px) * 4, (py * w + px) * 4 + 4);
+  }));
+  return layer;
+}
+// A committed transform's result drawn from its split, shown in place of the stage's
+// picture until the frame is read again (`doc.buf` replaced) or the stage moves on.
+let stageHold = null;
+// The layer is the written layer: the split's layer with the very pixels the write sent
+// set in it, so it is what the file now holds, put back together as the frame is drawn.
+function holdSplit(c, pixels) {
+  const s = c.split, layer = new Uint8ClampedArray(s.layer), cache = new Map();
+  for (const [key, colour] of pixels) {
+    const [x, y] = key.split(",").map(Number), at = (y * s.w + x) * 4;
+    if (x < 0 || y < 0 || x >= s.w || y >= s.h) continue;
+    layer.fill(0, at, at + 4);
+    if (colour !== ERASE) putCached(cache, layer, s.w, x, y, colour);
+  }
+  stageHold = { picture: bytesPicture(composeSplit(s, layer), s.w, s.h), layer,
+                buf: doc.buf, file: doc.file, frame: doc.frame, version: doc.version };
+}
+// The held result, until the stage's picture is replaced, the stage moves to another
+// frame or file, or anything else is written to the frame.
+function held() {
+  const h = stageHold;
+  if (h && (h.buf !== doc.buf || h.file !== doc.file || h.frame !== doc.frame || h.version !== doc.version)) stageHold = null;
+  return stageHold ? stageHold.picture : null;
 }
 // The selection's pixels lifted: the read is queued like any change's, so it sees every
 // write asked for before it, and the preview shows the box until it comes back. Refused
@@ -3770,6 +3966,7 @@ function beginCarry() {
     c.erased = rows.reduce((n, row, y) => n + row.filter((colour, x) => (!r.mask || r.mask[y][x]) && solidCell(colour)).length, 0);
     c.gone = gonePicture(rows, c.r);
     c.lifted = floatPicture(rows, c.r);
+    askSplit(c);                     // never waited for: the float works with the checker meanwhile
     const dragging = drag.on && Boolean(drag.xform);
     buildCarry(c, dragging ? c.fine : true, !dragging);
     showTransform();
@@ -3922,9 +4119,16 @@ function commitCarry(leaving) {
     const { to, pixels } = changed(rows, r, transformChange(t, true));
     const kept = clipped(to);
     if (!kept) { toast("The transform is wholly off the canvas, so nothing was changed.", true); return null; }
-    return { pixels, saved: () => { if (sel.rect === r) changedSelection(r, kept); } };
+    // Written over a split frame: the result, drawn from the split, is the stage until the
+    // frame is read again, rather than the stage's own picture with the pixels painted
+    // over every layer. Held from the answer on, before the selection moves on.
+    return { pixels, saved: () => { if (c.split) holdSplit(c, pixels); if (sel.rect === r) changedSelection(r, kept); } };
   }, "transform");
-  const landed = () => { if (applying === c) applying = null; showTransform(); draw(); };
+  const landed = () => {
+    if (applying === c) applying = null;
+    c.split = null;                  // its pictures go with it; a written result is held
+    showTransform(); draw();
+  };
   done.then(landed, landed);
   showTransform();
   draw();
