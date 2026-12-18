@@ -957,5 +957,6 @@ def test_an_effect_layer_that_has_been_moved_is_not_reused(request):
     effects.glow(name, BODY, radius=2, layer="ball", frame=1, new_layer="halo")
     layers.move_layer(name, "halo", 1)
 
-    with pytest.raises(AsepriteError, match="no longer directly below"):
+    with pytest.raises(AsepriteError, match=r"'halo' \(at '#1'\) is not directly below "
+                       r"'ball' \(at '#3'\).*move_layer it to index 2"):
         effects.glow(name, BODY, radius=2, layer="ball", frame=2, new_layer="halo")

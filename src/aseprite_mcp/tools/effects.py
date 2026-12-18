@@ -526,6 +526,10 @@ def add_drop_shadow(
     local slayer = spr:newLayer()
     slayer.name = target.name .. " shadow"
     slayer.opacity = ARG.opacity
+    -- newLayer puts the layer at the top of the sprite, and stackIndex counts within a
+    -- parent, so the parent goes first: without it a shadow for a layer inside a group
+    -- landed at the top level, outside the group (#331).
+    slayer.parent = target.parent
     slayer.stackIndex = target.stackIndex
     spr:newCel(slayer, framenum, shadow, Point(0, 0))
     save_sprite(spr)
@@ -565,6 +569,18 @@ _EFFECT_LAYER_LUA = r"""
 local EFFECT_NS = "aseprite-mcp"
 local EFFECT_MARK = "effect_layer"
 
+-- A layer's address, walked up from the layer itself. `_search_layers` gives one only for
+-- layers found by name, and the subject may have been named by its address.
+local function effect_address(spr, lyr)
+  local steps = {}
+  local at = lyr
+  while at ~= spr do
+    table.insert(steps, 1, tostring(at.stackIndex))
+    at = at.parent
+  end
+  return "#" .. table.concat(steps, "/")
+end
+
 local function effect_layer_for(spr, below, name, framenum)
   -- Every layer with the name, through groups. Two of them make the name ambiguous: this
   -- used to take the last one found, which need not be the one the caller meant (#305).
@@ -587,9 +603,28 @@ local function effect_layer_for(spr, below, name, framenum)
           "first.", 0)
   end
   if found.parent ~= below.parent or found.stackIndex ~= below.stackIndex - 1 then
-    error("The layer named '" .. name .. "' is no longer directly below '" ..
-          below.name .. "', so an effect written into it would not sit where this tool " ..
-          "places one. Move it back, or pass new_layer with a different name.", 0)
+    -- Refused rather than moved into place. The layer's cels on other frames were
+    -- composited where it sits now, so moving it changes frames this call was not asked
+    -- about (a group's opacity or visibility starts applying to them), and a layer the
+    -- caller moved on purpose would be dragged back. Versions before #331 put the effect
+    -- layer for a subject inside a group at the top level, so an old file can hold one
+    -- this tool made in a place it never meant.
+    local here = "'" .. named[1].address .. "'"
+    local subject_at = "'" .. effect_address(spr, below) .. "'"
+    local way
+    if found.parent == below.parent then
+      local to = below.stackIndex
+      if found.stackIndex < below.stackIndex then to = below.stackIndex - 1 end
+      way = "move_layer it to index " .. tostring(to) .. ", or pass new_layer with a " ..
+            "different name."
+    else
+      way = "It is in a different group from '" .. below.name .. "', and move_layer " ..
+            "only reorders within a group, so pass new_layer with a different name, or " ..
+            "remove_layer " .. here .. " and apply the effect again on each frame it held."
+    end
+    error("The layer named '" .. name .. "' (at " .. here .. ") is not directly below '" ..
+          below.name .. "' (at " .. subject_at .. "), so an effect written into it would " ..
+          "not sit where this tool places one. " .. way, 0)
   end
   if found:cel(framenum) ~= nil then
     error("The layer named '" .. name .. "' already has a cel on frame " ..
@@ -611,9 +646,12 @@ local function add_effect_layer(spr, below, framenum, img, name, opacity)
     lyr.name = name
     -- Marked as ours, so a later call can tell its own layer from one holding artwork.
     lyr.properties(EFFECT_NS)[EFFECT_MARK] = true
-    -- newLayer lands on top of the stack; assigning the subject's own stackIndex slides
-    -- this layer into that slot and pushes the subject up one, which leaves the effect
-    -- underneath it.
+    -- newLayer lands on top of the sprite's stack. Moving it into the subject's parent
+    -- first matters because stackIndex counts within a parent: without it, a subject at
+    -- `#3/1` put its effect at the top level `#1`, outside the group (#331). Then
+    -- assigning the subject's own stackIndex slides this layer into that slot and pushes
+    -- the subject up one, which leaves the effect underneath it.
+    lyr.parent = below.parent
     lyr.stackIndex = below.stackIndex
   end
   lyr.opacity = opacity

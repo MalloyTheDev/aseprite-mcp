@@ -435,6 +435,16 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **A misplaced effect layer is refused with both addresses and the way forward (issue
+  331).** `cast_shadow` and `glow` already refused to write into a layer that was not
+  directly below its subject; the message now gives the layer's address and the subject's,
+  and says what to do. In the same group it names the exact `move_layer` index; across
+  groups, where `move_layer` cannot help, it says to pass a different `new_layer` name, or
+  to `remove_layer` the layer and apply the effect again on each frame it held. Compatibility
+  note: a file made before the fix can hold an effect layer outside its subject's group. It
+  is refused, not moved, because moving it would change frames that were already drawn.
+  See [Effect layers](docs/TOOL_NOTES.md#effect-layers-where-they-go).
+
 - **The three things called an outline are named apart** (#258). The filled silhouette
   has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
   `add_outline`) comes after shading, and a later shade still has to be scoped or it
@@ -698,6 +708,14 @@ All notable changes to this project are documented here. The format is based on
   file inside `.studio`.
 
 ### Fixed
+
+- **`cast_shadow`, `glow` and `add_drop_shadow` on a layer inside a group (issue 331).** The
+  effect layer was put at the top level, outside the group, and a later frame was then
+  refused because that layer was not directly below its subject. It now goes inside the
+  group, directly below the subject, so hiding the group hides the effect, and
+  `cast_shadow` and `glow` reuse it on later frames. Checked by running the three tools on a
+  layer in a group, on two frames. Subjects at the top level behave as before, and no
+  showcase script uses a group.
 
 - **Tests for `flip_sprite` (issue 288).** `flip_sprite` had no test that a pixel moved,
   and `"vertical"` was never exercised. A test now flips a sprite with two layers and two
