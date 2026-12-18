@@ -222,6 +222,38 @@ def _layer_pixels(query: dict[str, list[str]]) -> dict[str, Any]:
     return {"rows": rows}
 
 
+def _split(query: dict[str, list[str]], previews: _Previews | None = None) -> dict[str, Any]:
+    """The frame split around one layer, for a floating transform (see `split.py`).
+
+    Read-only, and checked like a write: with `expect`, a file that changed since the page
+    read it is refused as stale, before the render and again after it, so pictures of a
+    file the page no longer holds are never sent. "Exact" is judged against the very PNG
+    `/api/preview` gives the stage at scale 1, from `previews` when one is given (the
+    studio's cache, which usually has it), so a split is exact only if it equals what the
+    stage shows.
+    """
+    from .split import layer_split
+
+    filename = query.get("file", [""])[0]
+    layer = _layer_needed({"layer": query.get("layer", [None])[0]})
+    frame = _query_whole(query, "frame", "1", 1, 100_000)
+    expect = _expect({"expect": query["expect"][0]} if "expect" in query else {})
+    stamp = _stamp(filename)
+    if stamp is None:
+        raise Refused("That file is not in the workspace.")
+    if expect is not None and stamp != expect:
+        raise Stale(stamp)
+    stage = None
+    if previews is not None:
+        def stage() -> bytes:
+            return previews.get({"file": [filename], "frame": [str(frame)], "scale": ["1"]})
+    got = layer_split(filename, layer, frame, stage=stage)
+    after = _stamp(filename)
+    if after != stamp:
+        raise Stale(after)
+    return {**got, "stamp": stamp}
+
+
 class _Previews:
     """Rendered frames and tileset strips, kept until the file changes.
 
@@ -1243,12 +1275,17 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                     # Blank values kept, so `layer=` reaches a layer with an empty name.
                     blank = parse_qs(url.query, keep_blank_values=True)
                     self._json(200, {**_layer_pixels(blank), "stamp": stamp})
+                elif url.path == "/api/split":
+                    # Blank values kept, as for /api/pixels: an empty name is a layer.
+                    self._json(200, _split(parse_qs(url.query, keep_blank_values=True), previews))
                 elif url.path == "/api/tileset":
                     self._send(200, previews.tileset(query), "image/png")
                 elif url.path == "/api/tilemap":
                     self._send(200, previews.tilemap(query), "application/json")
                 else:
                     self._refuse(404, "No such route.")
+            except Stale as exc:
+                self._json(409, {"error": str(exc), "stale": True, "stamp": exc.stamp})
             except Exception as exc:
                 self._refuse(400, redact(str(exc)))
 

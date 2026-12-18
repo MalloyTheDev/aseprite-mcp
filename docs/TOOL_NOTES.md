@@ -10,6 +10,7 @@ what it does.
 - [`generate_ramp`: `sat_curve` and `easing`](#generate_ramp-sat_curve-and-easing)
 - [`validate_sprite_for_game_export`: each criterion](#validate_sprite_for_game_export-each-criterion)
 - [`surface_emission`: a source that matches the ramp](#surface_emission-a-source-that-matches-the-ramp)
+- [Effect layers: where they go](#effect-layers-where-they-go)
 - [Finding Aseprite: the locations checked](#finding-aseprite-the-locations-checked)
 
 ## Outline: three senses, and the ordering rule
@@ -204,6 +205,39 @@ still appears, since the overlap is still there). In a test on a green disc with
 top-step source, the refusal read: `source_color #a1ccac cannot be told apart from the
 ramp ... Nothing was changed.`, and a source 5.4 away from the top step ran with
 `source_tolerance` set to 2.7. None of the showcase scripts call this tool.
+
+## Effect layers: where they go
+
+`cast_shadow`, `glow` and `add_drop_shadow` each put their effect on a layer of its own.
+That layer goes **directly below its subject, inside the subject's group when the subject
+has one**, so hiding or moving the group takes the effect with it. On a subject at `#2/1`
+(the first layer of the second top-level group) the effect lands at `#2/1` and the subject
+moves up to `#2/2`. A subject at the top level gets an effect at the top level, as before.
+Before this was fixed (issue 331) the effect layer for a subject inside a group was put at
+the top level, outside the group.
+
+`cast_shadow` and `glow` reuse their layer on later frames: calling them again on frame 2
+with the same `new_layer` writes a second cel into the same layer. `add_drop_shadow` makes
+a new layer on every call, so a second frame gets a second layer, named after the subject
+with " shadow" on the end.
+
+A layer that already holds the effect but is no longer directly below its subject is
+**refused, not moved**: its cels on other frames were composited where it sits now, so
+moving it would change frames the call was not asked about, and one the caller moved on
+purpose would be dragged back. The refusal gives both addresses and the way forward:
+
+- In the same group: `move_layer` the effect layer to the index named in the message (the
+  subject's own index when the effect is above it, one less when it is below), or pass
+  `new_layer` with a different name.
+- In a different group: `move_layer` only reorders within a group, so pass `new_layer`
+  with a different name, or `remove_layer` the misplaced one and apply the effect again on
+  each frame it held.
+
+For example, with the effect layer moved to the end of the group:
+`The layer named 'shadow' (at '#2/3') is not directly below 'body' (at '#2/1'), so an effect
+written into it would not sit where this tool places one. move_layer it to index 1, or pass
+new_layer with a different name.` A file made before the fix can hold a misplaced effect
+layer; it is refused in the same way.
 
 ## Finding Aseprite: the locations checked
 

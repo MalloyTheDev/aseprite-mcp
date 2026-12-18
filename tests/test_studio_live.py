@@ -15,6 +15,7 @@ removes them (and what it exported) afterwards.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -25,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from pathlib import Path
 
 import pytest
@@ -272,6 +274,107 @@ def test_a_preview_is_a_png_of_the_right_size(live, made):
     assert kind == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n")
     with Image.open(io.BytesIO(data)) as picture:
         assert picture.size == (SIZE * 4, SIZE * 4)
+
+
+def test_the_split_of_a_frame_is_read_through_the_page_and_a_stale_one_is_refused(live, made):
+    """Issue 310's route, end to end: signed in, by address, with the file's stamp."""
+    name = _new_sprite(live, made)
+    live.stroke(name, 1, 1, RED)
+    stamp = live.get(f"/api/pixels?file={name}&x=0&y=0&w=1&h=1&frame=1")["stamp"]
+
+    got = live.get(f"/api/split?file={name}&layer=%231&frame=1&expect={stamp}")
+    status, text = live.refused(f"/api/split?file={name}&layer=%231&frame=1&expect=1-2", None)
+    token, live.token = live.token, "not-the-token"
+    try:
+        unsigned, _ = live.refused(f"/api/split?file={name}&layer=%231", None)
+    finally:
+        live.token = token
+
+    assert got["exact"] is True and got["opacity"] == 255 and got["stamp"] == stamp
+    own = zlib.decompress(base64.b64decode(got["own"]))
+    assert own[(1 * SIZE + 1) * 4:(1 * SIZE + 1) * 4 + 4] == bytes([255, 0, 0, 255])
+    assert status == 409 and '"stale": true' in text
+    assert unsigned == 403
+
+
+def _png_pixels(data: bytes) -> list[str]:
+    """A PNG's pixels as "#rrggbbaa", any with no alpha as "#00000000"."""
+    with Image.open(io.BytesIO(data)) as picture:
+        return ["#" + "".join(f"{v:02x}" for v in p) if p[3] else "#00000000"
+                for p in picture.convert("RGBA").getdata()]
+
+
+@pytest.mark.parametrize("opacity", [255, 128, 77])
+def test_the_split_preview_of_a_float_is_the_stage_the_write_leaves(live, made, tmp_path, opacity):
+    """Issue 310, end to end. Under the float's layer, opaque and partly transparent pixels;
+    above it, two partly transparent layers that overlap each other and the float. A float
+    with a partly transparent pixel and an empty one is moved over pixels its layer kept.
+    The page, fed the real split through its own decoder, puts the frame back together;
+    that, and the result it holds once the write is answered, are compared pixel for pixel
+    with the stage's own render of the frame after the page's write lands in the file."""
+    from aseprite_mcp.tools import drawing, layers
+    from test_studio_js import _run, _split
+
+    name = _new_sprite(live, made, 16)
+    drawing.draw_rectangle(name, 0, 0, 8, 16, "#0000ff", filled=True, layer="#1")
+    layers.add_layer(name, "glass")
+    drawing.draw_rectangle(name, 6, 0, 10, 16, "#00ff0060", filled=True, layer="glass")
+    layers.add_layer(name, "art", opacity=opacity)
+    drawing.draw_rectangle(name, 0, 0, 16, 12, "#ff0000", filled=True, layer="art")
+    drawing.draw_pixels(name, [{"x": 4, "y": 4, "color": "#00ff00"}, {"x": 5, "y": 5, "color": "#0000ff80"},
+                               {"x": 6, "y": 6, "color": "#00000000"}], layer="art")
+    layers.add_layer(name, "veil")
+    drawing.draw_rectangle(name, 8, 2, 8, 8, "#ffffff60", filled=True, layer="veil")
+    layers.add_layer(name, "tint", opacity=200)
+    drawing.draw_rectangle(name, 9, 4, 4, 8, "#ff00ff40", filled=True, layer="tint")
+    before = live.get(f"/api/split?file={name}&layer=%233&frame=1")
+    rows = live.get(f"/api/pixels?file={name}&layer=%233&x=0&y=0&w=16&h=16&frame=1")["rows"]
+    assert before["exact"] is True and before["opacity"] == opacity and len(before["above"]) == 2
+
+    seen = _run(_split(f"""
+sprite(16, 16, [{{ name: "Layer 1", isVisible: true, opacity: 255, stackIndex: 1 }},
+                {{ name: "glass", isVisible: true, opacity: 255, stackIndex: 2 }},
+                {{ name: "veil", isVisible: true, opacity: 255, stackIndex: 4 }},
+                {{ name: "tint", isVisible: true, opacity: 200, stackIndex: 5 }},
+                {{ name: "art", isVisible: true, opacity: {opacity}, stackIndex: 3 }}]);
+pictureFrom = realPictureFrom;             // the real split, through the page's own decoder
+answer = {{ status: 200, body: {json.dumps(before)} }};
+const layerRows = {json.dumps(rows)};
+T.route("/api/pixels", (q) => {{
+  const p = new URLSearchParams(q.path.split("?")[1]);
+  const x0 = +p.get("x"), y0 = +p.get("y"), w = +p.get("w"), h = +p.get("h");
+  const cut = layerRows.slice(y0, y0 + h).map((row) => row.slice(x0, x0 + w));
+  return {{ status: 200, body: {{ rows: cut }} }};
+}});
+select(4, 4, 7, 7); press("ArrowRight"); await settle();
+for (let i = 0; i < 3; i++) {{ press("ArrowRight"); await settle(); }}
+const read = (picture) => {{
+  const out = [];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {{
+    const c = picture.colour(x, y);
+    out.push(c.endsWith("00") ? "#00000000" : c);
+  }}
+  return out;
+}};
+drawnOrder();
+const preview = read(splitShown().made.canvas);
+key("Enter"); await settle();
+return {{ preview, held: read(held()), edit: edits()[0].body }};
+"""), tmp_path)
+
+    edit = {**seen["edit"], "file": name}
+    edit.pop("expect", None)
+    live.post("/api/edit", edit)
+    _, png = live.get_bytes(f"/api/preview?file={name}&frame=1&scale=1")
+    stage_after = _png_pixels(png)
+
+    assert edit["layer"] == "#3"
+    assert seen["preview"] == stage_after, "the float's preview is the stage after its write"
+    assert seen["held"] == stage_after, "and so is the result held until the frame is read"
+    after = live.get(f"/api/split?file={name}&layer=%233&frame=1")
+    own = zlib.decompress(base64.b64decode(after["own"]))
+    assert own[(5 * 16 + 9) * 4:(5 * 16 + 9) * 4 + 4] == bytes([0, 0, 255, 128]), "replaced the red"
+    assert own[(6 * 16 + 10) * 4:(6 * 16 + 10) * 4 + 4] == bytes([255, 0, 0, 255]), "the empty one left it"
 
 
 def test_a_page_that_is_not_signed_in_is_refused(live, made):

@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: `GET /api/split`, the frame split around one layer (issue 310).** Read-only: it
+  takes `file`, `layer`, `frame` and, like a write, the file's `expect` stamp, and returns
+  the frame as pictures (the layers below, the lifted layer alone at full strength, and each
+  visible layer above that has anything on the frame, up to 8) as deflated raw RGBA in
+  base64, with the opacity the frame draws the layer at and `format: "rgba-deflate"`, or
+  `exact: false` and the reason when the stack cannot be reproduced. It is exact only when
+  the pictures put back together equal the stage's own render, taken from the preview cache
+  when it has it. It is behind the same sign-in check as the other routes, writes nothing to
+  the workspace, answers 409 with the new stamp if the file changed, and costs one Aseprite
+  launch per lift (a second when the stage's render is not cached). The size is bounded
+  before any launch, from the file's header for every file type: over 65,536 pixels answers
+  `too large`, an unreadable size `size unknown`, and the answer is bounded at 4 MiB. See
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#working-on-the-studio).
+
 - **`layer` accepts a stack-path address (issue 305).** `#N` or `#N/N/...`, such as `#2` or
   `#3/1`: the numbers are stack indices counted from 1 at the bottom, as `get_sprite_info`
   reports them, each step going into a group. `get_sprite_info` gives every layer an
@@ -435,6 +449,16 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **A misplaced effect layer is refused with both addresses and the way forward (issue
+  331).** `cast_shadow` and `glow` already refused to write into a layer that was not
+  directly below its subject; the message now gives the layer's address and the subject's,
+  and says what to do. In the same group it names the exact `move_layer` index; across
+  groups, where `move_layer` cannot help, it says to pass a different `new_layer` name, or
+  to `remove_layer` the layer and apply the effect again on each frame it held. Compatibility
+  note: a file made before the fix can hold an effect layer outside its subject's group. It
+  is refused, not moved, because moving it would change frames that were already drawn.
+  See [Effect layers](docs/TOOL_NOTES.md#effect-layers-where-they-go).
+
 - **The three things called an outline are named apart** (#258). The filled silhouette
   has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
   `add_outline`) comes after shading, and a later shade still has to be scoped or it
@@ -698,6 +722,33 @@ All notable changes to this project are documented here. The format is based on
   file inside `.studio`.
 
 ### Fixed
+
+- **Studio: a floating transform hid the layers under the place it came from, and drew
+  over layers that should cover it (issue 310).** The stage is the server's render of every
+  layer, so the lifted area could only be shown as the checker and the float was drawn over
+  everything. Once the lift is read the page now asks for the frame split around the layer
+  and shows the layers below through the lifted area, the layers above over the float, and
+  the layer with the moved pixels as the write will put them (each pixel with any alpha
+  replaces what the layer had, a fully transparent one leaves it) at the layer's opacity.
+  The page blends with a port of Aseprite's integer normal blend, so the floating
+  picture and the held result equal the stage after the write; during a handle drag, partly
+  transparent pixels of the sketch can be one level off until release. The studio checks
+  every split against the stage's own render, and anything that does not match exactly keeps
+  the checker: a hidden lifted layer, a tilemap or reference layer, a blend mode other than
+  normal on it or a visible layer above it, a cel z-index, more than 8 visible layers above
+  with anything on the frame, an indexed sprite with a visible layer or cel below full
+  opacity, a sprite over 65,536 pixels or of unreadable size, or an answer over 4 MiB.
+  Layers inside groups, a Background, a reference or tilemap layer elsewhere, cel opacity
+  above, and grayscale with translucency split exactly. The
+  pictures never hold up the move. See [Transforming a selection](docs/STUDIO.md#transforming-a-selection).
+
+- **`cast_shadow`, `glow` and `add_drop_shadow` on a layer inside a group (issue 331).** The
+  effect layer was put at the top level, outside the group, and a later frame was then
+  refused because that layer was not directly below its subject. It now goes inside the
+  group, directly below the subject, so hiding the group hides the effect, and
+  `cast_shadow` and `glow` reuse it on later frames. Checked by running the three tools on a
+  layer in a group, on two frames. Subjects at the top level behave as before, and no
+  showcase script uses a group.
 
 - **Tests for `flip_sprite` (issue 288).** `flip_sprite` had no test that a pixel moved,
   and `"vertical"` was never exercised. A test now flips a sprite with two layers and two

@@ -2848,8 +2848,10 @@ def test_the_preview_turns_about_the_same_centre_the_built_box_has():
     other angle is turned about the scaled box's own centre, whatever frame is around it."""
     # overlayCarry takes a destructured parameter, which `_page_functions` cannot skip past.
     script = web.page().decode()
+    # It draws the float through drawFloat, which follows it; no split is shown here.
     start = script.index("function overlayCarry(")
-    overlay = script[start:script.index("\n}\n", start) + 3]
+    overlay = "const splitShown = () => null;\n" + script[
+        start:script.index("\n}\n", script.index("function drawFloat(", start)) + 3]
     got = _node(_page_functions("angleOf", "angleFrame", "angleBox", "turnedBox") + overlay + """
 const cases = [[3, 4, 90], [4, 3, 270], [2, 2, 45], [3, 4, 45], [5, 2, 135],
                [3, 4, 30], [5, 2, 200.5]];
@@ -2889,8 +2891,10 @@ def test_each_pixel_of_the_preview_lands_where_the_build_puts_it():
     Each case here has the two centres apart (a picture as small as 2 x 2 at 45 degrees
     loses pixels to the sampling, which moves the average by itself)."""
     script = web.page().decode()
+    # It draws the float through drawFloat, which follows it; no split is shown here.
     start = script.index("function overlayCarry(")
-    overlay = script[start:script.index("\n}\n", start) + 3]
+    overlay = "const splitShown = () => null;\n" + script[
+        start:script.index("\n}\n", script.index("function drawFloat(", start)) + 3]
     got = _node(_page_functions("angleOf", "angleFrame", "angleBox", "turnedBox", "turnedRows",
                                 "angleRows", "nearestRows") + overlay + """
 const out = [];
@@ -8771,3 +8775,40 @@ def test_the_command_line_still_takes_medium_and_says_low_is_the_default(monkeyp
         app.main(["--help"])
     assert shown.value.code == 0
     assert "default low" in " ".join(capsys.readouterr().out.split())
+
+
+# ---- issue 310: the split's cheap checks, without Aseprite -------------------------------
+
+
+def test_the_split_compares_pictures_as_the_stage_shows_them():
+    """A pixel with no alpha shows nothing, whatever colour it keeps: two pictures that
+    differ only there are the same picture; one level anywhere that shows is not."""
+    from PIL import Image
+
+    from aseprite_mcp.studio import split
+
+    a = Image.new("RGBA", (2, 1), (0, 0, 0, 0))
+    b = a.copy()
+    b.putpixel((0, 0), (200, 10, 30, 0))
+    c = a.copy()
+    c.putpixel((1, 0), (0, 0, 0, 1))
+
+    assert split.same_picture(a, b) is True
+    assert split.same_picture(a, c) is False
+    assert split.same_picture(a, Image.new("RGBA", (1, 2), (0, 0, 0, 0))) is False
+
+
+@pytest.mark.parametrize("kind", ["png", "gif", "bmp", "jpg", "tga"])
+def test_the_split_reads_an_image_s_size_from_its_header(tmp_path, kind):
+    from PIL import Image
+
+    from aseprite_mcp.studio import split
+
+    path = tmp_path / f"wide.{kind}"
+    Image.new("RGB", (300, 7), (1, 2, 3)).save(path)
+
+    assert split.canvas_size(path) == (300, 7)
+    (tmp_path / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert split.canvas_size(tmp_path / "broken.png") is None
+    assert split.canvas_size(tmp_path / "missing.gif") is None
+    assert split.canvas_size(tmp_path / "notes.txt") is None
