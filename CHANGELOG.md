@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Studio: `GET /api/split`, the frame split around one layer (issue 310).** Read-only: it
+  takes `file`, `layer`, `frame` and, like a write, the file's `expect` stamp, and returns
+  the frame as pictures (the layers below, the lifted layer alone at full strength, and each
+  visible layer above that has anything on the frame, up to 8) as deflated raw RGBA in
+  base64, with the opacity the frame draws the layer at and `format: "rgba-deflate"`, or
+  `exact: false` and the reason when the stack cannot be reproduced. It is exact only when
+  the pictures put back together equal the stage's own render, taken from the preview cache
+  when it has it. It is behind the same sign-in check as the other routes, writes nothing to
+  the workspace, answers 409 with the new stamp if the file changed, and costs one Aseprite
+  launch per lift (a second when the stage's render is not cached). The size is bounded
+  before any launch, from the file's header for every file type: over 65,536 pixels answers
+  `too large`, an unreadable size `size unknown`, and the answer is bounded at 4 MiB. See
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md#working-on-the-studio).
+
 - **`layer` accepts a stack-path address (issue 305).** `#N` or `#N/N/...`, such as `#2` or
   `#3/1`: the numbers are stack indices counted from 1 at the bottom, as `get_sprite_info`
   reports them, each step going into a group. `get_sprite_info` gives every layer an
@@ -435,6 +449,16 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **A misplaced effect layer is refused with both addresses and the way forward (issue
+  331).** `cast_shadow` and `glow` already refused to write into a layer that was not
+  directly below its subject; the message now gives the layer's address and the subject's,
+  and says what to do. In the same group it names the exact `move_layer` index; across
+  groups, where `move_layer` cannot help, it says to pass a different `new_layer` name, or
+  to `remove_layer` the layer and apply the effect again on each frame it held. Compatibility
+  note: a file made before the fix can hold an effect layer outside its subject's group. It
+  is refused, not moved, because moving it would change frames that were already drawn.
+  See [Effect layers](docs/TOOL_NOTES.md#effect-layers-where-they-go).
+
 - **The three things called an outline are named apart** (#258). The filled silhouette
   has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
   `add_outline`) comes after shading, and a later shade still has to be scoped or it
@@ -680,8 +704,9 @@ All notable changes to this project are documented here. The format is based on
   `export_tag_gif` and `save_sprite_as`, all present in v0.11.0, so the released versions
   that have them are affected. Fixed by never giving Aseprite a name with a brace. The
   server expands a pattern itself into the full list of literal paths, each goes through
-  the sandbox and the no-clobber check, one script writes exactly those files, and the
-  files that appear are compared with the list afterwards. `lua_path` and every single-file
+  the sandbox and the no-clobber check, one script writes exactly those files (into a
+  private folder, see the next entry), and the files that appear are compared with the
+  list. `lua_path` and every single-file
   output refuse any `{` or `}`, and `run_cli` refuses one in every argument except a layer
   or tag name given directly to a name flag (`--layer`, `--tag`, `--ignore-layer`,
   `--frame-tag`, `--import-layer`), which Aseprite matches as written. So layer and tag
@@ -697,7 +722,89 @@ All notable changes to this project are documented here. The format is based on
   `list_sprites` and the no-clobber check also skip a reserved folder, so neither names a
   file inside `.studio`.
 
+- **Pattern exports no longer leave a gap between the path check and the write (issues 317
+  and 316).** `export_frames`, `export_layers` and `export_tags` checked every planned path
+  and then had one Aseprite script write them, which for a long export left another process
+  time to create a target the check had found free, or to swap a destination folder for a
+  link out of the workspace. Aseprite now renders into a private folder made for the call
+  in the system's temporary folder, outside the workspace, and the server copies each file
+  into place itself. After the render the folder must still be the one that was made and
+  hold exactly the expected ordinary files (no link, junction or second name), or nothing
+  is placed. With `overwrite=False` each name is created exclusively and never through a
+  link, so a file or link that appeared while the export ran is refused and not replaced;
+  with `overwrite=True` the copy is written to a temporary name in the destination folder
+  and moved onto the target (the temporary name is removed on every error, but a killed
+  process can leave one named `.asemcp-<hex>.tmp`, which is safe to delete), so a link at
+  the name is replaced and never written through, and a destination that is a hard link is
+  replaced while its other names keep their old contents.
+  Each destination folder is checked against where it was planned to be before and after
+  every file, and held open without following a link where the platform allows it (Linux
+  and macOS, the latter untested); a file found outside its folder is deleted again and the failure says where
+  it was. Two output names that are one file on disk (a case or 8.3 short-name difference
+  the name check did not know about) are refused, naming both items (issue 316). Behaviour
+  changes: a pattern export whose render fails or times out now leaves the destination
+  untouched, where the files written before the failure used to stay; on a placement
+  failure `overwrite=False` removes what it placed and says "Nothing was exported" only
+  when that is verified, naming any file it could not remove, and `overwrite=True` stops
+  and lists the files written, any that another program changed after they were placed (left
+  as they are), and the files missing. A destination path over 260
+  characters now works where Windows long paths are enabled (measured with
+  `LongPathsEnabled=1` only). Pattern exports cost about 0.6 to 3 ms more per file (1 to 6 s
+  more for 2000 frames, measured on one Windows machine); the larger figure applies when
+  the workspace and the temporary folder are on the same fast drive. A pattern export is
+  refused when the temporary folder is inside the workspace, however it is reached: for
+  example when `TMP`, `TEMP` or `TMPDIR` is set to a folder in it, or when the workspace is
+  a drive root or a home folder, which holds the usual temporary folder. Set them outside
+  the workspace.
+  Without `overwrite` an export is all or nothing: if another program deletes or replaces
+  any file the export has placed before it finishes, every file it placed is removed again
+  and the error names the cause. With `overwrite=True` on Linux and macOS, a destination
+  that is a symbolic link (to a file or a folder) is replaced itself and the link's target
+  is never written to; Windows refuses to replace a junction and the export reports it. While an export runs other programs can read the files already
+  placed, but on Windows the destination folder and those above it cannot be renamed or
+  deleted, and a placed file another program deletes, moves or replaces before the export
+  finishes fails the export, naming it. The copies are not flushed to disk before the
+  export returns, as Aseprite's own saves were not. Single-file exports and saves still write straight to the final path
+  (issue 348). See [`SECURITY.md`](SECURITY.md) and
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+- **A `\\?\` or `\\.\` path could reach a reserved folder under
+  `ASEPRITE_MCP_ALLOW_ABSOLUTE=1`.** The prefixes (and `\\?\UNC\`) are now taken off for the
+  comparison with the reserved folder, so a path in that spelling into the studio's folder
+  is refused as the plain spelling is. The path returned is unchanged. The reserved folder is also
+  recognised by file identity (the folder itself and each folder above the path are
+  compared with it), so other names for it (`\\localhost\C$\...`,
+  `\\?\UNC\...`) are refused under that setting. The bug predates the pattern export
+  change.
+
 ### Fixed
+
+- **Studio: a floating transform hid the layers under the place it came from, and drew
+  over layers that should cover it (issue 310).** The stage is the server's render of every
+  layer, so the lifted area could only be shown as the checker and the float was drawn over
+  everything. Once the lift is read the page now asks for the frame split around the layer
+  and shows the layers below through the lifted area, the layers above over the float, and
+  the layer with the moved pixels as the write will put them (each pixel with any alpha
+  replaces what the layer had, a fully transparent one leaves it) at the layer's opacity.
+  The page blends with a port of Aseprite's integer normal blend, so the floating
+  picture and the held result equal the stage after the write; during a handle drag, partly
+  transparent pixels of the sketch can be one level off until release. The studio checks
+  every split against the stage's own render, and anything that does not match exactly keeps
+  the checker: a hidden lifted layer, a tilemap or reference layer, a blend mode other than
+  normal on it or a visible layer above it, a cel z-index, more than 8 visible layers above
+  with anything on the frame, an indexed sprite with a visible layer or cel below full
+  opacity, a sprite over 65,536 pixels or of unreadable size, or an answer over 4 MiB.
+  Layers inside groups, a Background, a reference or tilemap layer elsewhere, cel opacity
+  above, and grayscale with translucency split exactly. The
+  pictures never hold up the move. See [Transforming a selection](docs/STUDIO.md#transforming-a-selection).
+
+- **`cast_shadow`, `glow` and `add_drop_shadow` on a layer inside a group (issue 331).** The
+  effect layer was put at the top level, outside the group, and a later frame was then
+  refused because that layer was not directly below its subject. It now goes inside the
+  group, directly below the subject, so hiding the group hides the effect, and
+  `cast_shadow` and `glow` reuse it on later frames. Checked by running the three tools on a
+  layer in a group, on two frames. Subjects at the top level behave as before, and no
+  showcase script uses a group.
 
 - **Tests for `flip_sprite` (issue 288).** `flip_sprite` had no test that a pixel moved,
   and `"vertical"` was never exercised. A test now flips a sprite with two layers and two

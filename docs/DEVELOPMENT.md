@@ -141,6 +141,39 @@ uv run --locked python scripts/gen_tool_docs.py --check
   rejected input and the existing workspace, Lua, CLI, export, and timeout errors
   for their respective failures. These inherit from `AsepriteMCPError`, also
   available as `AsepriteError`. [Error types](../src/aseprite_mcp/core/errors.py)
+- A pattern export (`export_frames`, `export_layers`, `export_tags`) does not let Aseprite
+  write the final paths. `paths.staging()` in
+  [`core/paths.py`](../src/aseprite_mcp/core/paths.py) makes a private folder for the call
+  with `tempfile.mkdtemp` in `paths.scratch_folder()`, outside the workspace; the script
+  renders there under numbered names; `paths.verify_staging()` checks afterwards that the
+  folder is the one made and holds exactly the expected ordinary single-name files; and
+  [`core/placement.py`](../src/aseprite_mcp/core/placement.py) copies each file to its
+  target: an exclusive create that does not follow links for `overwrite=False`, a copy to
+  an exclusive temporary name in the destination folder and `os.replace` for
+  `overwrite=True`, with the destination folder checked by `realpath` before and after each
+  file and, where `os.open` takes a directory descriptor (Linux, macOS), held open so the
+  operations are relative to it. It also catches two names that are one file by
+  `paths.file_stamp` (below) and removes what a no-clobber call placed when a later file fails.
+  `paths.file_stamp()` is what tells one file from another that took its place: the file ID
+  on Windows, and (device, inode, inode change time, size) on POSIX, because a freed inode is
+  reused at once (measured on ext4: the same inode 200 times in 200, and a different change
+  time 200 times in 200). The stamp is taken after this call's last change to the file,
+  since a rename moves the change time. Descriptors are used where `paths.folder_descriptors()` is true (Linux and macOS), decided
+  once at import from CPython's `supports_dir_fd`, `supports_fd` and
+  `supports_follow_symlinks`, with `os.rename` standing for `os.replace`, which CPython never
+  lists. On POSIX the staging folder is held open after
+  `verify_staging` and the staged files are read through it. Nothing is fsynced. `placement.py` uses no Aseprite, so
+  [`tests/test_placement.py`](../tests/test_placement.py) runs in the pure tier, with the
+  directory-descriptor cases running only where the platform has them. The export tests
+  redirect staging by monkeypatching `paths.scratch_folder` to a folder under `tmp_path`;
+  the tests for a temporary folder that is a link or lies inside the workspace go through
+  the real `tempfile` lookup (`TMP`, `TEMP`, `TMPDIR`).
+  [`tests/data/pattern_export_sha256.json`](../tests/data/pattern_export_sha256.json) pins
+  the SHA-256 of every file a fixture set of exports writes, measured before the exports
+  were staged, and `test_staged_exports_write_the_bytes_the_unstaged_path_wrote` (editor
+  tier) compares against it. The bytes are Aseprite's, so the test is skipped under any
+  Aseprite version other than the one the file names (`aseprite`: 1.3.18.7); re-measure
+  and re-pin when the supported version changes.
 - Workflow tools return `workflow_manifest.v1`. Use `workflow_manifest` and the
   existing file, export, and sprite helpers for that result. [Manifest helpers](../src/aseprite_mcp/core/manifest.py)
 
@@ -300,6 +333,7 @@ refuses to draw its samples into a folder that already has files in it unless yo
 | [`project.py`](../src/aseprite_mcp/studio/project.py) | The saved conversation in `.studio/conversation.json`, the remembered sprite and frame in `.studio/opened.json`, and the desktop shortcut |
 | [`keys.py`](../src/aseprite_mcp/studio/keys.py) | Where the API key comes from, the only place it is written (the keychain), the check of a key with Anthropic when it is saved (`check_key`), and the redaction of key-shaped text |
 | [`web.py`](../src/aseprite_mcp/studio/web.py) | The page and its HTTP API on loopback only, with the Host check, one-time launch ticket and session token |
+| [`split.py`](../src/aseprite_mcp/studio/split.py) | The frame split around one layer, made for `GET /api/split`, which the page asks for while a transform floats (issue 310): the layers below as one picture, the lifted layer alone at full strength (the frame draws it at `opacity`), and each visible layer above that has anything on the frame, up to 8. One read-only Aseprite launch: the other layers are hidden in memory and nothing is saved; the pictures go through a scratch folder that is always deleted. The pictures travel as straight RGBA bytes, deflated, in base64 (`format: "rgba-deflate"`), not PNG, because a PNG decoded into a canvas is premultiplied and would change a partly transparent pixel. The answer is `{exact, opacity, width, height, format, below, own, above: [...], stamp}`, or `{exact: false, why, stamp}` with no pictures; a changed file answers 409 with the new stamp. "Exact" means the pictures put back together with Aseprite's integer normal blend equal the stage's own `/api/preview` render at scale 1, taken from the studio's preview cache when it has it and otherwise rendered in a second launch. Two bounds apply before any launch: the canvas size is read from the file header (`asefile` for `.aseprite` and `.ase`, PIL for png, gif, bmp, jpg, jpeg and tga) and over 65,536 pixels answers `too large`, and an unreadable size answers `size unknown`. A third applies after the render: an answer over 4 MiB is refused. It sits behind the same sign-in check as every other route, writes nothing to the workspace, and goes through the same workspace path rules. The blend the page uses is held to Aseprite three ways against one fixture, [`tests/data/aseprite_normal_blend.json`](../tests/data/aseprite_normal_blend.json): the page's blend in the pure tier (`test_studio_js.py`), a Python port in `test_studio_split.py`, and the installed Aseprite in the editor tier. |
 | [`window.py`](../src/aseprite_mcp/studio/window.py) | The app window, the system web view pointed at the same loopback page |
 | [`__main__.py`](../src/aseprite_mcp/studio/__main__.py) | The `aseprite-studio` command and its options |
 | [`static/`](../src/aseprite_mcp/studio/static/) | The page: `index.html`, `studio.css` and `studio.js` |

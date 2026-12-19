@@ -226,8 +226,12 @@ By characters of what was saved:
 ## What has been done about cost since these runs
 
 The nine runs above were made before the changes below. They are in the studio now, and
-none of them has been measured: no piece has been run again to see what it costs with them.
-Read the list as what was done, not as what it saved.
+the runs in [Effort and model, measured](#effort-and-model-measured-issue-320) were made
+with them, so what a piece costs with the changes taken together has been measured, on
+those prompts and that sample. What has not been measured: what each change saved on its
+own, whether the API accepts a conversation restored from a saved file (the replay of a
+history across a restart), and whether the studio's meter agrees with the Console's figure
+for the same runs. Read the list as what was done, not as what each part saved.
 
 - **Summarising later.** The conversation is summarised once it passes 300,000 tokens for
   every model but Haiku 5.5, which keeps 80,000 because it charges more for the whole of a

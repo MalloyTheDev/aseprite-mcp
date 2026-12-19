@@ -17,7 +17,7 @@ import pytest
 
 from aseprite_mcp.core.errors import AsepriteMCPError, LuaToolError
 from aseprite_mcp.core.runner import run_lua
-from aseprite_mcp.tools import batch, drawing, effects, export, inspect, layers, sprite
+from aseprite_mcp.tools import batch, cels, drawing, effects, export, frames, inspect, layers, sprite
 
 RED = "#ff0000"
 BLUE = "#0000ff"
@@ -219,7 +219,12 @@ def test_an_effect_layer_in_another_group_is_not_below_the_subject(request):
     stack = addresses(inspect.get_sprite_info(name)["layers"])
     assert ("#1", "fx") in stack and ("#3/2", "hero") in stack
     drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer="hero")
-    with pytest.raises(AsepriteMCPError, match=r"is no longer directly below 'hero'"):
+    # Both addresses are named, and the way forward is one that exists: move_layer cannot
+    # move a layer into a group, so it is not offered (#331).
+    with pytest.raises(AsepriteMCPError, match=r"The layer named 'fx' \(at '#1'\) is not "
+                       r"directly below 'hero' \(at '#3/2'\).*It is in a different group from "
+                       r"'hero', and move_layer only reorders within a group, so pass new_layer "
+                       r"with a different name, or remove_layer '#1'"):
         effects.cast_shadow(name, "hero", ramp, ground_y=12, new_layer="fx")
 
 
@@ -290,3 +295,168 @@ def test_add_layer_finds_its_group_before_it_makes_the_layer(request):
     batch.apply_operations(name, [{"op": "add_layer", "args": {"name": "too", "group": "#4"}}])
     assert addresses(inspect.get_sprite_info(name)["layers"]) == [
         ("#1", "a"), ("#2", "b"), ("#3", "c"), ("#4", "grp"), ("#4/1", "in"), ("#4/2", "too")]
+
+
+# ----- issue 331: an effect for a layer inside a group stays inside that group ----------
+
+RAMP = ["#202020", "#404040"]
+
+
+def stack_of(name: str) -> list[tuple[str, str]]:
+    return addresses(inspect.get_sprite_info(name)["layers"])
+
+
+def grouped_hero(request) -> str:
+    """The issue's reproduction: `Layer 1` at #1, `grp` at #2 holding only `hero`."""
+    name = canvas(request, 16, 16)
+    layers.add_group_layer(name, "grp")
+    layers.add_layer(name, "hero", group="grp")
+    drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer="hero")
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "grp"), ("#2/1", "hero")]
+    return name
+
+
+def second_frame(name: str, subject: str = "hero") -> None:
+    """Frame 2 with the subject drawn again and the effect layer empty there. A copy of
+    frame 1 would carry the effect's cel along, which is a different refusal."""
+    frames.add_frame(name)
+    drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer=subject, frame=2)
+
+
+def written(name: str, layer: str, frame: int = 1) -> int:
+    """Solid pixels on one layer alone, so a write to the wrong layer cannot hide."""
+    px = inspect.get_pixels(name, 0, 0, 16, 16, layer=layer, frame=frame)["pixels"]
+    return sum(1 for row in px for p in row if not p.lower().endswith("00"))
+
+
+@pytest.mark.parametrize("effect", ["cast_shadow", "glow"])
+def test_an_effect_for_a_grouped_subject_goes_inside_the_group_and_is_reused(request, effect):
+    name = grouped_hero(request)
+
+    def apply(frame: int) -> dict:
+        if effect == "cast_shadow":
+            return effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx",
+                                       frame=frame)
+        return effects.glow(name, RAMP, radius=1, layer="hero", new_layer="fx", frame=frame)
+
+    apply(1)
+    after = [("#1", "Layer 1"), ("#2", "grp"), ("#2/1", "fx"), ("#2/2", "hero")]
+    assert stack_of(name) == after
+    assert written(name, "#2/1") > 0
+    hero_pixels = written(name, "hero")
+    second_frame(name)
+    apply(2)                                           # reused, not refused
+    assert stack_of(name) == after                     # no second layer anywhere
+    assert written(name, "#2/1", frame=2) > 0
+    assert cels.get_cel(name, "#2/1", 1)["exists"] and cels.get_cel(name, "#2/1", 2)["exists"]
+    assert written(name, "hero") == hero_pixels         # the subject itself is untouched
+
+
+def test_add_drop_shadow_for_a_grouped_layer_goes_inside_the_group(request):
+    name = grouped_hero(request)
+    effects.add_drop_shadow(name, "hero")
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "grp"), ("#2/1", "hero shadow"),
+                              ("#2/2", "hero")]
+    assert written(name, "#2/1") > 0
+
+
+def test_add_drop_shadow_for_a_top_level_layer_is_unchanged(request):
+    name = canvas(request, 16, 16)
+    layers.add_layer(name, "hero")
+    drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer="hero")
+    effects.add_drop_shadow(name, "hero")
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "hero shadow"), ("#3", "hero")]
+
+
+def test_an_effect_in_a_group_two_deep_lands_directly_below_a_middle_subject(request):
+    """`hero` sits between two siblings in `inner`, itself inside `outer`, so the effect
+    has a layer to land above and one to land below; both stay where they were."""
+    # No tool nests a group in a group, so the stack is built directly.
+    name = canvas(request, 16, 16)
+    layers.add_group_layer(name, "outer")
+    layers.add_layer(name, "floor", group="outer")
+    run_lua("""
+    local spr = open_sprite(ARG.src)
+    local outer = find_layer(spr, "outer")
+    local inner = spr:newGroup(); inner.name = "inner"; inner.parent = outer
+    for _, n in ipairs({"under", "hero", "over"}) do
+      local l = spr:newLayer(); l.name = n; l.parent = inner
+    end
+    save_sprite(spr)
+    RESULT = {}
+    """, {"src": inspect.get_sprite_info(name)["filename"]})
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "outer"), ("#2/1", "floor"),
+                              ("#2/2", "inner"), ("#2/2/1", "under"), ("#2/2/2", "hero"),
+                              ("#2/2/3", "over")]
+    drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer="hero")
+    effects.cast_shadow(name, "#2/2/2", RAMP, ground_y=12, new_layer="fx")
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "outer"), ("#2/1", "floor"),
+                              ("#2/2", "inner"), ("#2/2/1", "under"), ("#2/2/2", "fx"),
+                              ("#2/2/3", "hero"), ("#2/2/4", "over")]
+    assert written(name, "#2/2/2") > 0
+    second_frame(name)
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx", frame=2)
+    assert written(name, "#2/2/2", frame=2) > 0
+    assert len(stack_of(name)) == 8
+
+
+def test_an_effect_for_the_lowest_of_several_grouped_layers(request):
+    """A subject first in its group, with a sibling above it."""
+    name = grouped_hero(request)
+    layers.add_layer(name, "cape", group="grp")
+    effects.glow(name, RAMP, radius=1, layer="hero", new_layer="fx")
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "grp"), ("#2/1", "fx"),
+                              ("#2/2", "hero"), ("#2/3", "cape")]
+
+
+def test_an_effect_in_a_hidden_group_is_hidden_with_it(request):
+    """The point of the fix: inside the group, the group's visibility governs the effect
+    as it governs the subject. Outside it, a hidden hero kept a visible shadow. The
+    group's own setting is not changed by the call. (Group opacity is not tested: this
+    Aseprite reads a group's opacity as nil and ignores a write to it.)"""
+    name = grouped_hero(request)
+    layers.set_layer_properties(name, "grp", visible=False)
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx")
+    info = inspect.get_sprite_info(name)["layers"]
+    grp = info[1]
+    assert (grp["name"], grp["isVisible"]) == ("grp", False)
+    assert [(lyr["address"], lyr["name"]) for lyr in grp["layers"]] == [("#2/1", "fx"),
+                                                                       ("#2/2", "hero")]
+    assert written(name, "#2/1") > 0
+    # The composite shows nothing of the group: no shadow pixel leaks out of it.
+    flat = inspect.get_pixels(name, 0, 0, 16, 16)["pixels"]
+    assert all(p.lower().endswith("00") for row in flat for p in row)
+
+
+def test_a_misplaced_effect_layer_in_the_same_group_names_the_move_that_fixes_it(request):
+    """Refused rather than repaired, and the index given is the one that works."""
+    name = grouped_hero(request)
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx")
+    layers.move_layer(name, "fx", 2)                   # now above the subject
+    assert stack_of(name)[2:] == [("#2/1", "hero"), ("#2/2", "fx")]
+    second_frame(name)
+    with pytest.raises(AsepriteMCPError, match=r"The layer named 'fx' \(at '#2/2'\) is not "
+                       r"directly below 'hero' \(at '#2/1'\).*move_layer it to index 1, or "
+                       r"pass new_layer with a different name\."):
+        effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx", frame=2)
+    assert stack_of(name)[2:] == [("#2/1", "hero"), ("#2/2", "fx")]   # nothing moved
+    layers.move_layer(name, "fx", 1)
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx", frame=2)
+    assert stack_of(name)[2:] == [("#2/1", "fx"), ("#2/2", "hero")]
+
+
+def test_a_misplaced_effect_layer_below_but_not_adjacent_names_its_own_index(request):
+    """The other direction: fx two below the subject moves up to sit right under it."""
+    name = canvas(request, 16, 16)
+    layers.add_layer(name, "hero")
+    drawing.draw_rectangle(name, 6, 4, 4, 8, BLUE, filled=True, layer="hero")
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx")
+    layers.move_layer(name, "fx", 1)                   # below Layer 1, two under hero
+    assert stack_of(name) == [("#1", "fx"), ("#2", "Layer 1"), ("#3", "hero")]
+    second_frame(name)
+    with pytest.raises(AsepriteMCPError, match=r"\(at '#1'\) is not directly below 'hero' "
+                       r"\(at '#3'\).*move_layer it to index 2,"):
+        effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx", frame=2)
+    layers.move_layer(name, "fx", 2)
+    effects.cast_shadow(name, "hero", RAMP, ground_y=12, new_layer="fx", frame=2)
+    assert stack_of(name) == [("#1", "Layer 1"), ("#2", "fx"), ("#3", "hero")]

@@ -474,6 +474,46 @@ applied, and the picture of the layer on the stage is never touched, so cancelli
 everything exactly as it was. Every preview is worked out from the pixels as they were
 lifted, never from the last preview, so scaling down and back up loses nothing.
 
+**The layers around it.** A moment after the lift the studio asks the server for the frame
+split around the layer, and, when it comes, draws the frame itself: the layers below show
+through the place the pixels left, the layer is drawn with the moved pixels put into it at
+the layer's opacity, and each visible layer above draws over the float. The moved pixels are
+shown in their layer exactly as applying the transform will write them. Each moved pixel with
+any alpha, a partly transparent one included, replaces what the layer had at that spot, and
+a fully transparent one leaves the layer as it is. The page blends with the same integer
+arithmetic as Aseprite's own normal blend, so the floating picture, and the result held on
+the stage after the write, equal what the stage shows once the frame is read again. The one
+exception is the sketch drawn while a handle is being dragged: a partly transparent pixel
+of it can be one level off until the handle is let go.
+
+The pictures appear when they are ready and never hold up the move: until they arrive the
+place the pixels left shows as the checker, and if they never arrive it stays so. Any
+write to the frame makes them stale, and they are not used after one. Once the transform is
+applied, its result is shown from the same pictures until the frame is read again.
+
+The studio checks every split against what the stage shows: the pictures put back together
+must equal the stage's own render of the frame, pixel for pixel, and anything that does not
+match exactly keeps the checker. That also covers cases the studio does not name, so the
+list below is what is refused before any picture is made, plus one case the check catches:
+
+- the lifted layer is hidden, or is inside a hidden group (it is kept visible so you can
+  see what you are moving);
+- it is a tilemap layer or a reference layer;
+- it, or a visible layer above it, has a blend mode other than normal;
+- a cel on the frame uses a z-index;
+- more than 8 visible layers above it have anything on the frame;
+- the sprite is over 65,536 pixels (256 by 256), or its size cannot be read from the file's
+  header without opening it in Aseprite, or the pictures together would be over 4 MiB;
+- an indexed sprite with a visible layer or cel below full opacity: Aseprite's indexed
+  render does not apply that opacity, so the pictures do not equal the stage (the check
+  catches it).
+
+Layers inside groups, a Background (lifted or below), a reference or tilemap layer
+elsewhere in the stack, the opacity of a cel on a layer above, and a grayscale sprite with
+translucent pixels are not reasons for the checker: they were measured to split exactly.
+A group's own opacity or blend mode is not measured (the tools here cannot set either on
+a group); if one changed the stage, the check would see the difference and keep the checker.
+
 | Drag | Does |
 | --- | --- |
 | A corner | Scales both ways; the opposite corner stays where it is |
@@ -1116,7 +1156,7 @@ What the studio keeps in the workspace, under `.studio`:
   them. Delete `.studio/undo` (with the studio closed) to forget the history.
 
 The studio's own folder is closed to every tool. Once the studio is running, the model's
-tool calls and every route the page uses (edits, previews, pixels, exports) refuse any
+tool calls and every route the page uses (edits, previews, pixels, splits, exports) refuse any
 path inside `.studio`, whatever its spelling (other capitals, trailing dots or spaces) and
 whether it is named directly or through a link elsewhere in the workspace that leads into
 it. The file list and the check for a file in the way skip it as well. That keeps Claude, and anything it reads, from reading or rewriting your conversations

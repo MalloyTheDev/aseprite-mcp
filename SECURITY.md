@@ -50,15 +50,19 @@ a file you do not trust into the workspace as handing it to that parser.
     `export_tags` expand their pattern in Python (`core.exportplan`) into the full list
     of literal paths; each goes through the sandbox and the no-clobber check, at most
     10,000 are allowed, two items that would share a path are refused, one script writes
-    exactly that list, and the files created are compared with it afterwards. `lua_path` and
+    exactly that list into a private folder (see *Pattern exports are staged*), and the
+    files created are compared with it before any is put in place. `lua_path` and
     every single-file output refuse any `{` or `}`, so a sprite whose own filename has a
     brace cannot be opened by the script tools. `run_cli` refuses a brace in every argument
     except a layer or tag name given directly to a name flag (`--layer`, `--tag`,
     `--ignore-layer`, `--frame-tag`, `--import-layer`), which Aseprite matches as written
     and never expands. On Windows, `"<>|?*` and control characters are refused up front in
     patterns, names and paths, naming their source. Nothing is created before the checks
-    pass, empty folders made by a failed export are removed, and an export that fails part
-    way raises `ExportError` listing the files written and missing. A layer, tag or group name
+    pass, and empty folders made by a failed export are removed. If the render fails,
+    nothing is put in place and the destination is as it was. If placement fails part-way,
+    without `overwrite` the files already placed are removed again and the error names any
+    that could not be; with `overwrite=True` the error lists the files written and those
+    missing (only files still at their paths count as written). A layer, tag or group name
     is refused when it would be part of a name and contains a path separator, a brace or
     a NUL, or is `.` or `..`. A pattern accepts only `{frame}` and `{tagframe}` (optional
     digits), `{duration}`, `{layer}`, `{group}`, `{tag}`, `{innertag}`, `{outertag}`,
@@ -71,7 +75,13 @@ a file you do not trust into the workspace as handing it to that parser.
     no-clobber check skip it too, so neither names a file inside it. The studio's `Session`
     switches it on for `.studio`, so neither the model's tool calls nor the page's routes
     can read or write its conversations and undo history. The MCP server alone reserves
-    nothing and behaves as before.
+    nothing and behaves as before. The reserved-folder comparison takes a Windows
+    `\\?\`, `\\.\` or `\\?\UNC\` prefix off first, and also recognises the folder by
+    file identity, so other names for it (`\\localhost\C$\...`, `\\?\UNC\...`) are
+    refused as the plain one is (under `ASEPRITE_MCP_ALLOW_ABSOLUTE=1`; this predates the
+    staging change). The path and each folder above it are compared with the reserved
+    folder. If the reserved folder is a link to the workspace or to a folder above it,
+    every path is refused, with a message saying so, until the link is removed.
   - **Untrusted JSON in the studio.** JSON the studio reads but did not write in this run
     (request bodies, the undo index, conversation files and their index, `opened.json`) is
     refused past 64 levels of nesting, decided by counting brackets before parsing so it
@@ -115,6 +125,109 @@ a file you do not trust into the workspace as handing it to that parser.
     It is worth naming so that "nothing outside the workspace" is not read as a stronger
     claim than it is. Measured: `os.link` into the workspace needs no privilege on NTFS,
     and `config.resolve` accepts the resulting name as contained, which it is.
+- **Pattern exports are staged (issues 317 and 316).** A check of a path and the write to
+  it are two steps, and for a pattern export (`export_frames`, `export_layers`,
+  `export_tags`) the gap between them used to last as long as the render. Aseprite now
+  renders into a private folder made for the one call in the system's temporary folder,
+  outside the workspace, and the server copies each file to its destination itself.
+  - **The staging folder.** Created by `tempfile.mkdtemp`. Measured on Windows: a protected
+    ACL for SYSTEM, Administrators and the owner only, nothing inherited. On POSIX it is
+    mode 0700, which a test asserts but only CI runs. The temporary folder may be reached
+    through a link, a junction or a short name; the staging path is resolved once, when
+    the folder is made. After the render the folder must be the same plain directory that
+    was made (same identity, not a link, junction or other reparse point) and hold exactly
+    the expected files, each an ordinary file with one name, or the export is refused and
+    nothing is placed. The folder is held from the identity check until its listing is
+    done (a descriptor on POSIX; on Windows a handle that stops it and the folders above
+    it being renamed or deleted). If it was replaced, the error says Aseprite may have
+    written the rendered files wherever the replacement led, and that the server neither
+    placed nor removed anything there. On Linux and macOS the folder is held open from the
+    moment it is checked and the rendered files are read through that descriptor, so a swap
+    of its path afterwards cannot change what is placed. It is removed without following a link on every
+    way out of the call, and at exit. A hard kill leaves it in the user's temporary
+    folder; nothing sweeps it.
+  - **The temporary folder must be outside the workspace.** A pattern export is refused,
+    with nothing exported, if the system temporary folder (`TMP` and `TEMP`, or `TMPDIR`
+    on macOS and Linux) is inside the workspace, however it is reached (link, junction,
+    short name, a share's alias), because anything writing in the workspace could then
+    swap the staging folder. A workspace that is a drive root or a home folder contains
+    the usual temporary folder, so exports are refused there until `TMP` and `TEMP`
+    (`TMPDIR` on macOS and Linux) are set outside the workspace. A workspace inside the
+    temporary folder is fine.
+  - **No-clobber (`overwrite=False`).** Each name is created exclusively and never through
+    a link: `O_CREAT | O_EXCL | O_NOFOLLOW` relative to the folder's descriptor on POSIX,
+    and on Windows `CreateFile` with `CREATE_NEW` and `FILE_FLAG_OPEN_REPARSE_POINT`,
+    because `os.open` with `O_EXCL` was measured there to follow a dangling symlink and
+    create the file it points to. A file or link another process put at a destination while
+    the export ran is refused, not replaced. On Windows a handle that only reads
+    attributes is kept on each placed file until the call ends, so other programs can
+    still open and read the files already placed, but the destination folder and the
+    folders above it cannot be renamed or deleted until the export finishes. A placed file
+    that another program deletes, moves or replaces before the export finishes fails the
+    export, naming it.
+  - **`overwrite=True`.** On Linux and macOS a destination that is a symbolic link (to a
+    file or a folder) is replaced itself and the link's target is never written to; on
+    Windows a junction is not replaced and the export reports it. The copy is written to an exclusive temporary name
+    (`.asemcp-<12 hex>.tmp`) in the destination folder and `os.replace`d onto the target,
+    with bounded retries, so a link at the name is replaced and nothing is written through
+    it. A destination that is a hard link is replaced, not written through; its other
+    names keep their old contents. The temporary name is removed on every error, but a
+    killed process can leave one, safe to delete. The copies are not fsynced: a crash
+    part-way can leave what an Aseprite save could.
+  - **The destination folder** is compared with where it was planned to be (by
+    `realpath`) before and after every file. On Linux and macOS the folder is opened once
+    without following a link and every operation is made relative to it, so a swap after a
+    check cannot move where a file goes; a file found in that folder after it was moved
+    away from its path is removed through it, except with `overwrite=True`, where a file
+    already renamed onto its name there has replaced the old file and is left in place,
+    and the failure says so. Windows has no such descriptor; there the file's own handle is
+    asked where the file really is and a file that landed elsewhere is deleted through that
+    handle. A file found outside its folder is removed again and the failure says where it
+    was.
+  - **Failure.** A render that fails or times out places nothing. If placement fails,
+    `overwrite=False` removes every file this call placed and says "Nothing was exported"
+    only when that is verified, naming any file it could not remove; `overwrite=True`
+    stops and lists the files written, any changed by another program and left as they are,
+    and the files missing (a file no longer at its path is not counted as written). Known
+    limit: after an `overwrite=True` failure, files already written into a destination
+    folder that was then moved away are listed as missing at their paths, and the message
+    does not say where they are.
+  - **Which file is which.** A placed or staged file is recognised by its file ID on
+    Windows, and by its inode, inode change time and size on Linux and macOS, because those
+    systems reuse a deleted file's inode at once (measured on ext4: the same inode 200
+    times in 200). A file another program puts in the place of this server's file is not
+    mistaken for it and not removed by it. A placed file whose inode is unchanged but whose
+    change time moved (another program's chmod, hard link, utime, extended attribute or
+    rewrite, or a new file the volume gave the same inode; the two cannot be told apart)
+    fails the export, is left in place in both modes, and is named as changed by another
+    program. On a volume with coarse change times, a new file of the same size made within
+    one tick on the same inode is not told apart. Without overwrite, if any placed file is deleted
+    or replaced before the export finishes, every file placed is removed again and the
+    error names the cause.
+  - **One file on two names (issue 316).** Two output names that are one file on the
+    volume (a case difference or an 8.3 short name the name check did not know about) are
+    caught by file identity, not by knowing the volume's rules: the second is refused,
+    naming both items. A volume that reports no file identity (inode 0) is compared by
+    normalised path instead, which cannot see that case but never refuses falsely.
+  - **What this considers.** A second writer in the workspace. It does not defend against
+    a process running as the same user with access to the temporary folder, which can
+    reach the staging folder as the server can; that is outside what this considers.
+  - **Not covered.** Every other output (single-file exports such as `export_png` and
+    `export_gif`, `save_sprite_as`, and the editing tools that save in place) still hands
+    Aseprite the final path after the check, so between the server's check and Aseprite's
+    write (one launch, typically a fraction of a second) another process with write
+    access to the workspace can still create the target or redirect its folder. That needs
+    a second writer in the workspace, which *Out of scope* below treats as trusted. It is
+    tracked as issue 348.
+  - **What was verified where.** The placement rules are tested in the pure tier against
+    real files and were measured on Windows (symlinks, junctions, exclusive create, the
+    staging folder's ACL, sharing and rename behaviour of the held handles). The Linux
+    paths (folder descriptors, inode reuse, symbolic-link replacement, a folder swapped
+    between checks) were run in the pure tier on ext4 under WSL with Python 3.12, not in
+    the editor tier; they also run in the Ubuntu CI job, and the automated suite runs on
+    Ubuntu and Windows only. macOS is untested (including case and NFC/NFD name behaviour
+    on APFS), and so are kernels with coarser change times. Temporary paths in 8.3 short-name form were not run. Volumes that
+    report no file identity are covered by simulation only.
 - **Workspace default (v0.8.0).** With `ASEPRITE_MCP_WORKSPACE` unset, the default is a
   sibling `workspace/` directory *only* when the package runs from a source checkout.
   Installed (`uvx --from git+https://github.com/MalloyTheDev/aseprite-mcp aseprite-mcp`;
@@ -126,8 +239,9 @@ a file you do not trust into the workspace as handing it to that parser.
 - **No-clobber output (v0.6.1+, completed in v0.8.0).** Every output-writing tool refuses
   to overwrite an existing file unless `overwrite=True`; multi-file exports validate every
   target before writing any of them. Pattern exports (`frames/walk_{frame}.png`) are
-  expanded by Aseprite itself, so they are checked against everything the pattern could
-  match. `export_minecraft_texture` was the last exception to the "validate every target
+  expanded by the server, so every file they would write is checked, and a target that
+  appears while the export runs is refused too (see *Pattern exports are staged*).
+  `export_minecraft_texture` was the last exception to the "validate every target
   first" half: it wrote the PNG and only then checked the `.png.mcmeta` sidecar, leaving
   half a texture behind when the sidecar was the conflict. (Through v0.7.0, six tools
   bypassed this and wrote silently: `export_layer`,

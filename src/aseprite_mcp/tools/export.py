@@ -12,7 +12,7 @@ import os
 import re
 
 from ..app import mcp
-from ..core import asefile, config, exportplan, gifmeta
+from ..core import asefile, config, exportplan, gifmeta, placement
 from ..core.errors import ExportError, ValidationFailed, WorkspaceError
 from ..core.limits import (
     MAX_CANVAS_DIMENSION,
@@ -27,6 +27,8 @@ from ..core.models import FRAME_GUARD_LUA, FrameRef
 from ..core.paths import (
     discard_selection_sidecar,
     ensure_output_path,
+    staging,
+    verify_staging,
 )
 from ..core.runner import CliName, run_cli, run_lua
 from .common import lua_path, resolve_path
@@ -115,13 +117,6 @@ def _read_sprite(src) -> exportplan.Sprite:
     )
 
 
-def _listing(folder) -> set[str]:
-    try:
-        return set(os.listdir(folder))
-    except OSError:
-        return set()
-
-
 def _export_pattern(filename: str, output_pattern: str, scale: int, overwrite: bool, *,
                     split_layers: bool = False, split_tags: bool = False,
                     include_hidden: bool = False) -> dict:
@@ -133,9 +128,13 @@ def _export_pattern(filename: str, output_pattern: str, scale: int, overwrite: b
     3. Each path goes through `config.resolve` (the workspace, links resolved for real,
        the reserved folder, Windows' names); two items on one path are refused naming
        both; an existing file is refused unless `overwrite`.
-    4. One script draws each item to its literal path.
-    5. The folders written into are listed before and after: a file that appeared and is
-       not on the list, or a listed file that is missing, is an error naming them.
+    4. One script draws each item into a private staging folder outside the workspace
+       (`paths.staging`), under a numbered name with the target's extension. The folder
+       must then be the one made and hold exactly those files, each an ordinary file
+       with one name (`paths.verify_staging`), or nothing is placed.
+    5. `placement.place` copies each file to its target, exclusively unless `overwrite`,
+       checking the folder each lands in (issue 317). A render that fails places
+       nothing, so the destination is as it was.
     """
     src = resolve_path(filename)
     scaled = _require_scale(scale, src)
@@ -176,7 +175,6 @@ def _export_pattern(filename: str, output_pattern: str, scale: int, overwrite: b
 
     # Every check has passed; only now is anything made on disk. The folders this call
     # creates are remembered so they can be removed again if nothing ends up in them.
-    folders = sorted({str(p.parent) for p in targets})
     made = _missing_folders(targets)
     try:
         for item in items:
@@ -184,38 +182,67 @@ def _export_pattern(filename: str, output_pattern: str, scale: int, overwrite: b
     except Exception:
         _remove_empty(made)
         raise
-    before = {folder: _listing(folder) for folder in folders}
-    new = {os.path.normcase(str(p)) for p in targets if p.name not in before[str(p.parent)]}
     timeout = config.timeout() + 0.1 * len(items) if len(items) > 200 else None
-    failure: Exception | None = None
     try:
-        run_lua(_WRITE_LUA, {
-            "src": lua_path(src), "scale": scaled, "all": bool(include_hidden),
-            "items": [{"layer": item.layer + 1, "frame": item.frame, "path": lua_path(path)}
-                      for item, path in zip(items, targets, strict=True)],
-        }, timeout=timeout)
-    except Exception as exc:  # reported below, with what was written
-        failure = exc
+        with staging() as stage:
+            staged = [stage.path / f"{i:05d}{path.suffix}" for i, path in enumerate(targets)]
+            try:
+                run_lua(_WRITE_LUA, {
+                    "src": lua_path(src), "scale": scaled, "all": bool(include_hidden),
+                    "items": [{"layer": item.layer + 1, "frame": item.frame,
+                               "path": lua_path(path)}
+                              for item, path in zip(items, staged, strict=True)],
+                }, timeout=timeout)
+            except Exception as exc:
+                raise ExportError(
+                    f"The export stopped part-way: {exc} Nothing was put in place, so the "
+                    "destination is as it was.") from exc
+            missing, extra, seen = verify_staging(stage, [p.name for p in staged])
+            if missing or extra:
+                gone = [str(targets[i]) for i in missing]
+                raise ExportError(
+                    "The export did not write exactly the files it listed, so nothing was "
+                    "put in place. "
+                    + (f"Missing ({len(gone)}): {_some(gone)}. " if gone else "")
+                    + (f"Not on the list: {_some(extra)}. " if extra else ""))
+            moves = [placement.Move(s, t, item.said, seen[s.name], stage.fd)
+                     for s, t, item in zip(staged, targets, items, strict=True)]
+            try:
+                placement.place(moves, overwrite=overwrite)
+            except placement.PlacementFailed as exc:
+                raise ExportError(_placement_message(exc, targets)) from exc.cause
     finally:
         _remove_empty(made)
-
-    # Compared whether or not the script finished, so a failure part-way still says
-    # which files exist now and which do not.
-    created = {os.path.normcase(os.path.join(folder, name))
-               for folder in folders for name in _listing(folder) - before[folder]}
-    written = [str(p) for p in targets if p.exists()]
-    missing = [str(p) for p in targets if not p.exists()]
-    extra = sorted(created - new)
-    if failure is not None or missing or extra or created != new:
-        head = (f"The export stopped part-way: {failure} " if failure is not None
-                else "The export did not write exactly the files it listed. ")
-        raise ExportError(
-            head
-            + f"Written ({len(written)} of {len(targets)}): {_some(written)}. "
-            + (f"Missing ({len(missing)}): {_some(missing)}. " if missing else "")
-            + (f"Not on the list: {_some(extra)}. " if extra else "")) from failure
     return {"ok": True, "output_pattern": str(output_pattern), "count": len(targets),
             "files": [str(p) for p in targets], "scale": int(scaled)}
+
+
+def _placement_message(failed, targets) -> str:
+    """What a failed placement says: with no-clobber, that nothing was exported (what had
+    been placed is gone again); with overwrite, which files were written and which not."""
+    head = f"The export stopped part-way: {failed.move.target} could not be put in place: " \
+           f"{failed.reason}. "
+    changed = [str(p) for p in failed.changed]
+    # Files another program changed after they were placed (POSIX): this export's or a new
+    # file in the same place, which cannot be told apart, so they are left as they are.
+    kept = (f"{len(changed)} that another program changed after they were placed "
+            f"{'were' if len(changed) != 1 else 'was'} left as "
+            f"{'they are' if len(changed) != 1 else 'it is'}: {_some(changed)}")
+    if failed.rolled_back and not failed.left and not changed:
+        return head + "Nothing was exported."
+    if failed.rolled_back:
+        left = [str(p) for p in failed.left]
+        said = head + "The files it had already written were removed again"
+        if left:
+            said += f", except {len(left)} that could not be: {_some(left)}"
+        return said + (f"; {kept}." if changed else ".")
+    written = [str(p) for p in failed.placed]
+    done = {os.path.normcase(p) for p in written + changed}
+    missing = [str(p) for p in targets if os.path.normcase(str(p)) not in done]
+    return (head + f"Written ({len(written)} of {len(targets)}): {_some(written)}. "
+            + (f"Changed by another program and left as they are ({len(changed)}): "
+               f"{_some(changed)}. " if changed else "")
+            + f"Missing ({len(missing)}): {_some(missing)}. ")
 
 
 def _some(paths: list[str], shown: int = 5) -> str:

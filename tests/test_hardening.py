@@ -155,7 +155,12 @@ def test_a_pattern_export_ignores_files_it_would_not_write(planned, monkeypatch)
         return {"written": len(args["items"])}
     monkeypatch.setattr(export, "run_lua", write)
     result = export.export_frames("s.aseprite", "out/f_{frame}.png")
-    assert written == ["f_0.png", "f_1.png"] and result["count"] == 2
+    # Aseprite renders into the staging folder; the server places the two files.
+    assert len(written) == 2 and result["count"] == 2
+    assert [pathlib.Path(f).name for f in result["files"]] == ["f_0.png", "f_1.png"]
+    assert sorted(p.name for p in (planned / "out").iterdir()) == [
+        "f_0.png", "f_1.png", "f_9.png", "idle_1.png"]
+    assert (planned / "out" / "f_9.png").read_bytes() == b"x"
 
 
 @pytest.mark.parametrize(
