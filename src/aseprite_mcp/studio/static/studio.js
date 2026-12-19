@@ -800,7 +800,7 @@ function showFiles() {
   const wanted = $("find").value.trim().toLowerCase();
   list.replaceChildren();
   const shown = app.files.filter((file) => file.name.toLowerCase().includes(wanted));
-  if (!shown.length) list.append(el("p", "empty", app.files.length ? "No file matches that." : "Nothing here yet. Sprites you and Claude make will appear here."));
+  if (!shown.length) list.append(el("p", "empty", app.files.length ? "No file matches that." : "Nothing here yet. Sprites you and " + assistantName() + " make will appear here."));
   for (const file of shown) {
     const row = el("button", "file" + (file.name === doc.file ? " on" : ""));
     row.dataset.file = file.name;
@@ -2893,7 +2893,7 @@ view.addEventListener("pointerdown", (event) => {
   }
   if (pen.tool === "picker" || (event.altKey && !ALT_KEEPS.includes(pen.tool))) { pick(point, second); return; }
   if (pen.tool === "wand") { wandAt(point, event); return; }
-  if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
+  if (!canEdit()) { if (app.busy) toast(assistantName() + " is drawing. Stop the turn or wait for it."); return; }
   if (pen.tool === "shade" && shadeOff()) { toast(SHADE_REASON, true); return; }
   const fromLayer = pen.tool === "shade" || pen.tool === "eraser" || (pen.tool === "fill" && !pen.sampleAll);
   if (fromLayer && !layerOrWait()) return;
@@ -3765,7 +3765,7 @@ function beginCarry() {
       dropCarry("", NOT_APPLIED + ": " + failed);
       return;
     }
-    if (app.busy) { dropCarry("", NOT_APPLIED + " because Claude started drawing."); return; }
+    if (app.busy) { dropCarry("", NOT_APPLIED + " because " + assistantName() + " started drawing."); return; }
     c.rows = rows;
     c.erased = rows.reduce((n, row, y) => n + row.filter((colour, x) => (!r.mask || r.mask[y][x]) && solidCell(colour)).length, 0);
     c.gone = gonePicture(rows, c.r);
@@ -3909,12 +3909,12 @@ function commitCarry(leaving) {
   }
   carry = null;
   applying = c;
-  const t = c.t, r = c.r, claude = "Claude started drawing before the transform was written, so it was not applied.";
+  const t = c.t, r = c.r, busyReason = assistantName() + " started drawing before the transform was written, so it was not applied.";
   const done = lineWrite(c.target, async () => {
-    if (app.busy) { toast(claude, true); return null; }
+    if (app.busy) { toast(busyReason, true); return null; }
     const rows = await readSelected(c.target, r);
     if (!rows) return null;                               // the read has said why
-    if (app.busy) { toast(claude, true); return null; }
+    if (app.busy) { toast(busyReason, true); return null; }
     if (!sameSelected(rows, c.rows, r.mask)) {
       toast("The selected pixels changed while they were being transformed, so nothing was changed.", true);
       return null;
@@ -4238,7 +4238,7 @@ function tileDown(event, layer) {
   // on pixels. The picker picks with either button; every other tool does nothing here.
   if (pen.tool === "picker" || (event.button === 0 && event.altKey)) { pickTile(point, layer); return; }
   if (!["pencil", "eraser"].includes(pen.tool)) { toast(TILE_REASON); return; }
-  if (!canEdit()) { if (app.busy) toast("Claude is drawing. Stop the turn or wait for it."); return; }
+  if (!canEdit()) { if (app.busy) toast(assistantName() + " is drawing. Stop the turn or wait for it."); return; }
   const erase = event.button === 2 || pen.tool === "eraser";
   if (!erase && (tiles.pick < 1 || tiles.pick >= layer.tileCount)) { toast("Choose a tile under Tiles in Inspect first.", true); return; }
   drag.on = true; drag.pan = false; drag.from = point; drag.to = point;
@@ -4808,7 +4808,7 @@ function render(event, live) {
       for (const image of event.images || []) {
         const img = el("img", "shot");
         img.src = "data:" + image.media_type + ";base64," + image.data;
-        img.alt = "What Claude is reviewing";
+        img.alt = "What " + assistantName() + " is reviewing";
         add(img, "shot");
       }
       break;
@@ -4849,8 +4849,8 @@ function render(event, live) {
       for (const image of event.images || []) {
         const img = el("img", "shot");
         img.src = "data:" + image.media_type + ";base64," + image.data;
-        img.alt = "What Claude looked at";
-        img.title = "What Claude looked at";
+        img.alt = "What " + assistantName() + " looked at";
+        img.title = img.alt;
         add(img, "shot");
       }
       break;
@@ -4894,10 +4894,12 @@ function sendBlocked() {
   const state = app.state;
   if (!state) return "";
   const why = [];
-  if (!state.aseprite.found) why.push("Aseprite was not found, so Claude cannot draw yet. Set ASEPRITE_PATH to the Aseprite program and start the studio again.");
+  if (!state.aseprite.found) why.push("Aseprite was not found, so " + assistantName() + " cannot draw yet. Set ASEPRITE_PATH to the Aseprite program and start the studio again.");
   if (state.needs_key) {
-    why.push(state.key.can_store ? "Add your Anthropic API key in the box above, then send."
-      : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY and start the studio again.");
+    why.push(state.key.can_store ? "Add your " + providerName() + " API key in the box above, then send."
+      : "This computer has no keychain the studio can use. Set " + keyEnvironment() + " and start the studio again.");
+  } else if (isOpenAI() && state.key.check === "malformed") {
+    why.push("The OpenAI API key is not usable. Replace it before sending a message.");
   }
   return why.join(" ");
 }
@@ -4916,7 +4918,7 @@ function setBusy(busy) {
   // Claude's turn changes files outside the write line: nothing read before or during it
   // is kept, and nothing is read until it is over.
   // A turn may change any file, so no stamp held before it is trusted after it.
-  if (busy) { forgetLayer(); stamps.clear(); dropCarry("Claude started drawing, so the transform was cancelled."); }
+  if (busy) { forgetLayer(); stamps.clear(); dropCarry(assistantName() + " started drawing, so the transform was cancelled."); }
   $("send").hidden = busy; $("stop").hidden = !busy;
   showSendable();
   $("input").disabled = busy; $("reset").disabled = busy;
@@ -4928,7 +4930,10 @@ function setBusy(busy) {
     working.timer = setInterval(showWorking, 1000);
   } else finishReplies();
   showWorking();
-  for (const id of ["undo", "redo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) $(id).disabled = busy || (id === "undo" && !(app.state && app.state.can_undo)) || (id === "redo" && !(app.state && app.state.can_redo));
+  for (const id of ["undo", "redo", "addframe", "dupframe", "newsprite", "model", "effort", "attach", "review"]) {
+    $(id).disabled = busy || (isOpenAI() && (id === "effort" || id === "review"))
+      || (id === "undo" && !(app.state && app.state.can_undo)) || (id === "redo" && !(app.state && app.state.can_redo));
+  }
   showFrameButtons();
 }
 // ---- the working line -------------------------------------------------------------------
@@ -4949,7 +4954,7 @@ function workingWords() {
     case "text": return "writing a reply";
     case "tool": return "writing a call to " + tool + (n ? ", " + size + " so far" : "");
     case "running": return "running " + tool;
-    case "waiting": return "waiting for Claude";
+    case "waiting": return "waiting for " + assistantName();
     default: return "";
   }
 }
@@ -5008,7 +5013,7 @@ async function settle() {
   following.owed.clear();            // the full refresh that follows settles every debt
   return left ? left.file : doc.file;
 }
-function looksLikeKey(text) { return /sk-ant-[A-Za-z0-9_-]{16,}/.test(text); }
+function looksLikeKey(text) { return /sk-(?:ant-[A-Za-z0-9_-]{8,}|(?!ant-)[A-Za-z0-9_-]{17,})/.test(text); }
 async function send(text) {
   if (looksLikeKey(text)) { render({ type: "error", text: "That looks like an API key, so it was not sent. Keys go in the key box, never in the conversation." }, true); return; }
   stopPlaying();
@@ -5053,6 +5058,36 @@ async function send(text) {
 }
 
 // ---- settings, spend, key --------------------------------------------------------------
+// The provider is selected by the local launch, not by the page or the active chat.
+// An older server or an ordinary launch still uses the existing Anthropic controls.
+function isOpenAI() { return app.state?.provider === "openai"; }
+function providerName() { return isOpenAI() ? "OpenAI" : "Anthropic"; }
+function assistantName() { return isOpenAI() ? "OpenAI" : "Claude"; }
+function keyEnvironment() { return isOpenAI() ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"; }
+function showProvider() {
+  const openai = isOpenAI();
+  $("provider").hidden = !openai;
+  $("model").title = "Which " + assistantName() + " model draws, with its price beside the default's. Kept with each conversation.";
+  $("input").setAttribute("aria-label", "Message to " + assistantName());
+  $("key").setAttribute("aria-label", providerName() + " API key");
+  $("attach").title = "Attach a reference image for " + assistantName() + " to look at";
+  $("styleopen").title = "Notes " + assistantName() + " follows for every drawing in this workspace";
+  $("styleintro").textContent = "Notes " + assistantName() + " is given at the start of every conversation in this workspace: palette, outline, light, size, mood. They are kept in studio-style.txt beside your sprites.";
+  $("check").title = "Colour, value and silhouette side by side: the check " + assistantName() + " runs on its own work (V)";
+  if (openai) $("startprompt").textContent = "Ask OpenAI for a sprite, make a blank one with New, or open a file from the workspace. Then draw on it right here.";
+  $("keyintro").textContent = openai
+    ? "Add an OpenAI API key for Studio chat. API usage is billed separately from ChatGPT."
+    : "Add your Anthropic API key to start. Anthropic bills you for what the studio uses.";
+  for (const id of ["effort", "review"]) {
+    $(id).hidden = openai;
+    $(id).disabled = openai || app.busy || app.state.busy;
+  }
+  $("reviewcost").hidden = openai;
+  $("spend").disabled = openai;
+  $("spend").title = openai
+    ? "Token counts from completed responses. API charges are not estimated here."
+    : "What this session has cost. Click to set the limit.";
+}
 // Beside the review switch: what the last pass cost, so the price of turning it up is in
 // view where it is chosen. Empty until a pass has run.
 function showReviewCost(cost) {
@@ -5061,13 +5096,18 @@ function showReviewCost(cost) {
 }
 
 function showSpend(usage) {
+  const openai = isOpenAI();
+  // An incomplete or timed-out request may have incurred charges Studio cannot count.
+  if (openai) $("spendtext").textContent = "Cost not estimated";
   if (!usage) return;
   const k = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-  const cap = app.state ? app.state.spend_cap : null;
-  const cost = usage.estimated_cost;
+  const cap = app.state && !openai ? app.state.spend_cap : null;
+  const cost = openai ? null : usage.estimated_cost;
   $("tokens").textContent = usage.requests ? k(usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens) + " tokens in, " + k(usage.output_tokens) + " out" : "";
-  $("spendtext").textContent = cost == null ? (usage.requests ? "Cost not known for this model" : "No spend yet")
-    : "About $" + cost.toFixed(2) + (cap ? " of $" + cap.toFixed(2) : "");
+  if (!openai) {
+    $("spendtext").textContent = cost == null ? (usage.requests ? "Cost not known for this model" : "No spend yet")
+      : "About $" + cost.toFixed(2) + (cap ? " of $" + cap.toFixed(2) : "");
+  }
   const share = cost != null && cap ? clamp(cost / cap, 0, 1) : 0;
   $("spendbar").style.width = Math.round(share * 100) + "%";
   $("spend").classList.toggle("near", share >= 0.75 && share < 1);
@@ -5106,8 +5146,9 @@ async function refresh() {
     return null;
   }
   app.state = state;
+  showProvider();
   fillSelect($("model"), state.models, state.model, state.model_prices);
-  fillSelect($("effort"), state.efforts, state.effort);
+  if (!isOpenAI()) fillSelect($("effort"), state.efforts, state.effort);
   $("place").textContent = state.aseprite.found ? state.workspace : "Aseprite was not found";
   if (!state.aseprite.found && !doc.file) {
     $("hint").hidden = false;
@@ -5119,16 +5160,20 @@ async function refresh() {
   $("keybox").hidden = !state.needs_key;
   $("savekey").disabled = !state.key.can_store;
   $("key").disabled = !state.key.can_store;
+  const keyAdvice = isOpenAI() ? "Use a separate project API key for Studio."
+    : "Use a key made only for the studio, with a low monthly limit set in the Anthropic console.";
   $("keynote").textContent = state.key.can_store
-    ? "Use a key made only for the studio, with a low monthly limit set in the Anthropic console. It is kept in this computer's keychain: other accounts and web pages cannot read it, but programs you run can. The studio never shows it again."
-    : "This computer has no keychain the studio can use. Set ANTHROPIC_API_KEY before starting the studio instead.";
+    ? keyAdvice + " It is kept in this computer's keychain: other accounts and web pages cannot read it, but programs you run can. The studio never shows it again."
+    : "This computer has no keychain the studio can use. Set " + keyEnvironment() + " before starting the studio instead.";
   $("undo").disabled = state.busy || !state.can_undo;
   $("redo").disabled = state.busy || !state.can_redo;
-  $("undo").title = stepTitle("Undo", state.undo_next, state, "Take back the last change, yours or Claude's (Ctrl+Z)");
+  $("undo").title = stepTitle("Undo", state.undo_next, state, "Take back the last change, yours or " + assistantName() + "'s (Ctrl+Z)");
   $("redo").title = stepTitle("Redo", state.redo_next, state, "Put back the change you last undid (Ctrl+Shift+Z or Ctrl+Y)");
   showPageNote(state);
-  $("review").value = String(state.review_passes);
-  showReviewCost(state.last_review_cost);
+  if (!isOpenAI()) {
+    $("review").value = String(state.review_passes);
+    showReviewCost(state.last_review_cost);
+  }
   takeServerTimeout(state.aseprite_timeout);
   showChips(state.attached);
   showSpend(state.usage);
@@ -5151,8 +5196,24 @@ const KEY_WORDS = {
   malformed: ["The key in ANTHROPIC_API_KEY is not a usable key", "bad"],
 };
 const keyPoll = { timer: 0 };
+const OPENAI_KEY_WORDS = {
+  bad_key: ["OpenAI did not accept this key", "bad"],
+  no_permission: ["This key could not use the OpenAI API", "bad"],
+  no_network: ["Key not checked: OpenAI could not be reached", ""],
+  unknown: ["Key not checked: no clear answer from OpenAI", ""],
+};
 function showKeyState(key) {
-  const node = $("keystate"), words = key.source ? KEY_WORDS[key.check] : null;
+  let words = key.source ? KEY_WORDS[key.check] : null;
+  if (key.source && isOpenAI()) {
+    if (["not_checked", "needs_workspace"].includes(key.check)) {
+      words = [key.source === "keychain" ? "Key saved; not verified" : "Key loaded; not verified", ""];
+    } else if (key.check === "malformed") {
+      words = [key.source === "environment" ? "The key in OPENAI_API_KEY is not usable" : "The stored OpenAI API key is not usable", "bad"];
+    } else {
+      words = OPENAI_KEY_WORDS[key.check] || words;
+    }
+  }
+  const node = $("keystate");
   node.hidden = !words;
   if (!words) return;
   node.textContent = words[0];
@@ -5326,12 +5387,14 @@ const money = (usage) => "about $" + (usage && usage.cost ? usage.cost : 0).toFi
 const sizeWords = (bytes) => bytes >= 1e6 ? (bytes / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round((bytes || 0) / 1e3)) + " KB";
 function showConversations(listed) {
   const rows = $("chatlist");
+  const openai = isOpenAI();
   rows.replaceChildren();
   for (const chat of listed.conversations || []) {
     const row = el("div", chat.id === listed.active ? "chat on" : "chat");
     const when = chat.updated ? new Date(chat.updated * 1000).toLocaleString() : "";
+    const cost = openai ? "Cost not estimated" : money(chat.usage) + " (estimate)";
     row.append(el("b", "", chat.title || "Untitled"),
-      el("small", "", [when, money(chat.usage) + " (estimate)", sizeWords(chat.bytes)].filter(Boolean).join(", ")));
+      el("small", "", [when, cost, sizeWords(chat.bytes)].filter(Boolean).join(", ")));
     const tools = el("span", "row");
     const opener = el("button", "btn quiet", chat.id === listed.active ? "Open now" : "Open");
     opener.type = "button";
@@ -5347,14 +5410,16 @@ function showConversations(listed) {
     const deleter = el("button", "btn quiet", "Delete");
     deleter.type = "button";
     deleter.onclick = () => {
-      if (window.confirm("Delete the conversation " + (chat.title || "Untitled") + "? It cannot be brought back. Your files stay as they are, and its spend stays in the total.")) conversationAction("delete", { id: chat.id });
+      const policy = openai ? "Your files stay as they are." : "Your files stay as they are, and its spend stays in the total.";
+      if (window.confirm("Delete the conversation " + (chat.title || "Untitled") + "? It cannot be brought back. " + policy)) conversationAction("delete", { id: chat.id });
     };
     tools.append(opener, renamer, deleter);
     row.append(tools);
     rows.append(row);
   }
-  const retired = listed.retired && listed.retired.requests ? " Deleted conversations: " + money(listed.retired) + "." : "";
-  $("chatnote").textContent = (listed.conversations || []).length + " of " + listed.most + " conversations kept in this workspace. Costs are estimates." + retired;
+  const retired = !openai && listed.retired && listed.retired.requests ? " Deleted conversations: " + money(listed.retired) + "." : "";
+  const costs = openai ? " Costs are not estimated." : " Costs are estimates." + retired;
+  $("chatnote").textContent = (listed.conversations || []).length + " of " + listed.most + " conversations kept in this workspace." + costs;
 }
 async function conversationAction(action, body) {
   const done = await queued(() => call("/api/conversation/" + action, body), keeps());
@@ -5858,7 +5923,7 @@ async function transformSprite(change, done, file) {
 function showSelectionButtons() {
   showTransform();
   setText("selwhy", sel.rect ? "" : "Select an area on the stage first: these act on a selection.");
-  setText("histwhy", app.busy ? "Not while Claude is drawing." :
+  setText("histwhy", app.busy ? "Not while " + assistantName() + " is drawing." :
     [$("undo").disabled && "Nothing to undo.", $("redo").disabled && "Nothing to redo."].filter(Boolean).join(" "));
   for (const id of ["selfliph", "selflipv", "selturncw", "selturnccw", "selturn", "selscale"]) $(id).disabled = !sel.rect;
   $("cropsel").disabled = !sel.rect;
@@ -5958,7 +6023,7 @@ $("zoomout").onclick = () => stepZoom(-1);
 $("fit").onclick = fit;
 $("play").onclick = play;
 $("model").onchange = (event) => setting({ model: event.target.value });
-$("effort").onchange = (event) => setting({ effort: event.target.value });
+$("effort").onchange = (event) => { if (!isOpenAI()) setting({ effort: event.target.value }); };
 $("attach").onclick = () => $("attachfile").click();
 $("attachfile").onchange = (event) => { attachFile(event.target.files[0]); event.target.value = ""; };
 $("input").addEventListener("paste", (event) => {
@@ -5972,7 +6037,7 @@ $("composer").addEventListener("drop", (event) => {
   $("composer").classList.remove("drop");
   if (event.dataTransfer && event.dataTransfer.files[0]) attachFile(event.dataTransfer.files[0]);
 });
-$("review").onchange = (event) => setting({ review_passes: Number(event.target.value) });
+$("review").onchange = (event) => { if (!isOpenAI()) setting({ review_passes: Number(event.target.value) }); };
 $("styleopen").onclick = () => {
   $("styletext").value = app.state ? app.state.style : "";
   const box = $("presets");
@@ -5990,13 +6055,17 @@ $("styledlg").onclose = async () => {
   if ($("styledlg").returnValue !== "ok") return;
   const done = await call("/api/style", { text: $("styletext").value });
   if (!done.ok) { toast(done.error, true); return; }
-  toast(done.style ? "Style saved. Claude gets it with your next message." : "Style cleared");
+  toast(done.style ? "Style saved. " + assistantName() + " gets it with your next message." : "Style cleared");
   await refresh();
 };
 $("help").onclick = () => show($("helpdlg"));
 for (const button of document.querySelectorAll("dialog .cancel")) button.onclick = () => button.closest("dialog").close("cancel");
-$("spend").onclick = () => { $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5; show($("capdlg")); };
-$("capdlg").onclose = () => { if ($("capdlg").returnValue === "ok") setting({ spend_cap: Number($("cap").value) }); };
+$("spend").onclick = () => {
+  if (isOpenAI()) return;
+  $("cap").value = app.state && app.state.spend_cap ? app.state.spend_cap : 5;
+  show($("capdlg"));
+};
+$("capdlg").onclose = () => { if (!isOpenAI() && $("capdlg").returnValue === "ok") setting({ spend_cap: Number($("cap").value) }); };
 $("newsprite").onclick = () => {
   const taken = new Set(app.files.map((file) => file.name));
   let name = "untitled.aseprite";

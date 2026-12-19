@@ -934,6 +934,32 @@ return { texts, openNowDisabled: openNow.disabled, openNowText: openNow.textCont
     assert seen["transcriptFetched"] is True and seen["dialogClosed"] == 1
 
 
+def test_openai_chat_list_and_delete_prompt_do_not_claim_cost_estimates(tmp_path):
+    seen = _run(_PAGE_STATE + """
+app.state = { provider: "openai" };
+const listed = {
+  most: 50, retired: { cost: 2.00, requests: 4 },
+  conversations: [{ id: "c-aaaaaaaaaaaa", title: "Sword", usage: { cost: 0, requests: 2 }, bytes: 2048 }],
+};
+const rows = [];
+$("chatlist").append = (...items) => rows.push(...items);
+showConversations(listed);
+const row = rows[0];
+answer = false;
+row.children.find((child) => child.tag === "span").children[2].onclick();
+return {
+  cost: row.children.find((child) => child.tag === "small").textContent,
+  note: $("chatnote").textContent, confirm: asked[0], posts: posts(),
+};
+""", tmp_path)
+
+    assert seen["cost"] == "Cost not estimated, 2 KB"
+    assert seen["note"] == "1 of 50 conversations kept in this workspace. Costs are not estimated."
+    assert seen["confirm"] == ("Delete the conversation Sword? It cannot be brought back. "
+                               "Your files stay as they are.")
+    assert seen["posts"] == []
+
+
 def test_new_chat_waits_behind_a_write_in_the_line_and_a_refusal_does_not_reload(tmp_path):
     seen = _run(_PAGE_STATE + """
 T.route("/api/reset", () => ({ status: 200, body: { ok: true } }));
@@ -5707,6 +5733,148 @@ const fullState = (over) => Object.assign({
 }, over || {});
 T.route("/api/state", () => ({ status: 200, body: STATE }));
 """
+
+
+@pytest.mark.parametrize("provider", ["undefined", "'anthropic'"])
+def test_provider_omitted_or_anthropic_keeps_the_existing_first_run_controls(tmp_path, provider):
+    state = (
+        "fullState({ provider: " + provider + ", needs_key: true, "
+        "key: { source: null, can_store: false, check: 'none' } })"
+    )
+    seen = _run(_chat(_PICKERS.replace("STATE", state) + """
+await refresh();
+return {
+  badgeHidden: $("provider").hidden, effort: selects.effort.hidden, review: $("review").hidden,
+  spendDisabled: $("spend").disabled, models: labels(selects.model), note: $("keynote").textContent,
+  blocked: $("blocked").textContent, intro: $("keyintro").textContent,
+};
+"""), tmp_path)
+
+    assert seen["badgeHidden"] and not seen["effort"] and not seen["review"]
+    assert not seen["spendDisabled"]
+    assert seen["models"][1] == ["sonnet-x", "sonnet-x (1x price)"]
+    assert "ANTHROPIC_API_KEY" in seen["note"] and "ANTHROPIC_API_KEY" in seen["blocked"]
+    assert "Anthropic bills" in seen["intro"]
+
+
+_OPENAI_PICKER = """fullState({
+  provider: "openai", models: ["gpt-test"], model: "gpt-test", model_prices: {},
+  needs_key: true, key: { source: null, check: "none", can_store: false },
+  spend_cap: 5, usage: {
+    requests: 1, input_tokens: 20, output_tokens: 8, cache_read_tokens: 10, cache_write_tokens: 0,
+    estimated_cost: 0.25
+  }
+})"""
+
+
+def test_openai_setup_labels_billing_and_keeps_unsupported_controls_disabled_after_a_turn(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", _OPENAI_PICKER) + """
+await refresh();
+const afterBoot = {
+  intro: $("keyintro").textContent, blocked: $("blocked").textContent, note: $("keynote").textContent,
+  badge: !$("provider").hidden, model: labels(selects.model), modelTitle: selects.model.title,
+  spendDisabled: $("spend").disabled, spendText: $("spendtext").textContent, tokens: $("tokens").textContent,
+};
+setBusy(true);
+setBusy(false);
+plainById("effort").onchange({ target: { value: "high" } });
+$("review").onchange({ target: { value: "2" } });
+$("capdlg").returnValue = "ok";
+$("capdlg").onclose();
+await T.settle();
+return {
+  afterBoot, disabled: [$("effort").disabled, $("review").disabled],
+  hidden: [$("effort").hidden, $("review").hidden, $("reviewcost").hidden],
+  settings: T.requests.filter((r) => r.path === "/api/settings").length,
+};
+"""), tmp_path)
+
+    boot = seen["afterBoot"]
+    assert boot["badge"] and boot["model"] == [["gpt-test", "gpt-test"]]
+    assert "OpenAI" in boot["modelTitle"] and "billed separately from ChatGPT" in boot["intro"]
+    assert "OPENAI_API_KEY" in boot["blocked"] and "OPENAI_API_KEY" in boot["note"]
+    assert "Anthropic" not in boot["note"]
+    assert boot["spendDisabled"] and boot["spendText"] == "Cost not estimated"
+    assert boot["tokens"] == "30 tokens in, 8 out"
+    assert seen["hidden"] == [True, True, True]
+    assert seen["disabled"] == [True, True] and seen["settings"] == 0
+
+
+def test_openai_cost_is_never_estimated_and_claude_retains_its_spend_meter(tmp_path):
+    seen = _run(_chat("""
+const size = { requests: 1, input_tokens: 4, output_tokens: 7, cache_read_tokens: 3, cache_write_tokens: 0 };
+const out = [];
+const note = () => out.push([$("spendtext").textContent, $("tokens").textContent || ""]);
+app.state = { provider: "openai", spend_cap: 5 };
+showSpend(null); out.push([$("spendtext").textContent]);
+showSpend({ ...size, requests: 0, estimated_cost: null }); note();
+showSpend({ ...size, estimated_cost: null }); note();
+showSpend({ ...size, estimated_cost: 4 }); note();
+app.state = { spend_cap: 5 };
+showSpend({ ...size, requests: 0, estimated_cost: null }); note();
+showSpend({ ...size, estimated_cost: null }); note();
+showSpend({ ...size, estimated_cost: 4 }); note();
+return out;
+"""), tmp_path)
+
+    assert seen == [
+        ["Cost not estimated"], ["Cost not estimated", ""], ["Cost not estimated", "7 tokens in, 7 out"],
+        ["Cost not estimated", "7 tokens in, 7 out"], ["No spend yet", ""],
+        ["Cost not known for this model", "7 tokens in, 7 out"],
+        ["About $4.00 of $5.00", "7 tokens in, 7 out"],
+    ]
+
+
+def test_openai_key_is_cleared_from_the_page_before_save_and_reported_as_not_verified(tmp_path):
+    seen = _run(_chat(_PICKERS.replace("STATE", "current") + """
+let current = """ + _OPENAI_PICKER + """;
+current.key.can_store = true;
+const gate = T.deferred();
+T.route("/api/key", async () => {
+  await gate.promise;
+  current.needs_key = false;
+  current.key = { source: "keychain", check: "not_checked", can_store: true };
+  return { status: 200, body: { source: "keychain", checked: false } };
+});
+await refresh();
+const visible = !$("keybox").hidden;
+const key = "sk-proj-" + "z".repeat(32);
+$("key").value = key;
+const saved = $("savekey").onclick();
+const cleared = $("key").value === "";
+gate.go();
+await saved;
+const calls = T.requests.filter((r) => r.path === "/api/key");
+return {
+  visible, cleared, closed: $("keybox").hidden, sendEnabled: !$("send").disabled,
+  status: $("keystate").textContent, payloadIsScoped: calls.length === 1
+    && calls[0].body.key === key && Object.keys(calls[0].body).length === 1,
+  statusContainsKey: JSON.stringify(app.state).includes(key),
+};
+"""), tmp_path)
+
+    assert seen == {
+        "visible": True, "cleared": True, "closed": True, "sendEnabled": True,
+        "status": "Key saved; not verified", "payloadIsScoped": True, "statusContainsKey": False,
+    }
+
+
+def test_neither_providers_key_can_be_sent_from_studio_chat(tmp_path):
+    seen = _run(_chat("""
+const starts = ["sk-ant-", "sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"];
+const keys = starts.map((start) => start + "z".repeat(32));
+for (const provider of ["anthropic", "openai"]) {
+  app.state = { provider };
+  for (const key of keys) await send("Copied this by accident: " + key);
+}
+return {
+  requests: T.requests.filter((r) => r.path === "/api/chat").length,
+  notices: logNode.kids.length,
+  plainTextAccepted: !looksLikeKey("draw a red mushroom with a bright outline"),
+};
+"""), tmp_path)
+
+    assert seen == {"requests": 0, "notices": 10, "plainTextAccepted": True}
 
 
 def test_the_model_picker_shows_each_models_price_beside_its_name(tmp_path):

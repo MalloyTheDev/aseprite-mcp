@@ -16,7 +16,7 @@ import subprocess
 
 from ..app import mcp
 from ..core import config
-from ..core.runner import AsepriteError
+from ..core.runner import AsepriteError, child_environment
 from .common import resolve_path
 
 
@@ -54,6 +54,7 @@ def open_in_editor(filename: str) -> dict:
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
         "close_fds": True,
+        "env": child_environment(),
     }
     if os.name == "nt":
         # Detach so the GUI survives this server process and never blocks.

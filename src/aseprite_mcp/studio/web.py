@@ -54,8 +54,8 @@ from ..core.errors import AsepriteMCPError
 from ..core.limits import MAX_CANVAS_DIMENSION, MAX_CANVAS_PIXELS, MAX_TILE_LIST_LENGTH
 from ..tools.common import resolve_path
 from . import keys as key_checks
-from . import launch
-from .agent import EFFORTS, MODELS, Busy, Session, relative_price
+from . import launch, openai_keys
+from .agent import EFFORTS, MODELS, OPENAI_MODELS, Busy, Session, relative_price
 from .history import OutsideChange
 from .keys import KeyStore, check_shape, looks_like_key, redact
 from .project import FOLDER, MAX_JSON_DEPTH, OPENED, LastOpened, TooDeep, read_json
@@ -1094,7 +1094,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
     `check_key` asks Anthropic whether a key works before it is stored; the tests give
     it a stand-in so that nothing they do reaches the network.
     """
-    keys = keys or KeyStore()
+    openai = session.provider == "openai"
+    keys = keys or (openai_keys.OpenAIKeyStore() if openai else KeyStore())
     check_key = check_key or key_checks.check_key
     key_checks_run = _KeyChecks(check_key)
     opened = opened or LastOpened(config.workspace() / FOLDER / OPENED)
@@ -1154,12 +1155,13 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 # What is running, for the page and for a bug report: the packaged app or
                 # an install of the package.
                 "packaged": launch.packaged(),
+                "provider": session.provider,
                 "model": session.model,
-                "effort": session.effort,
-                "models": list(MODELS),
+                "effort": None if openai else session.effort,
+                "models": list(OPENAI_MODELS if openai else MODELS),
                 # Each model's price against the default, for the picker's labels.
-                "model_prices": {name: relative_price(name) for name in MODELS},
-                "efforts": list(EFFORTS),
+                "model_prices": {} if openai else {name: relative_price(name) for name in MODELS},
+                "efforts": [] if openai else list(EFFORTS),
                 "spend_cap": session.spend_cap,
                 "review_passes": session.review_passes,
                 "last_review_cost": session.last_review_cost,
@@ -1171,7 +1173,8 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 # Where the key is and whether it works, never the key. A session with a
                 # stand-in client (the demo) has no use for a key, so none is checked.
                 "key": {"source": keys.source(), "can_store": keys.can_store(),
-                        "check": key_checks_run.status(keys) if session.needs_key else KEY_NOT_CHECKED},
+                        "check": key_checks_run.status(keys) if session.needs_key and not openai
+                        else KEY_NOT_CHECKED},
                 # Whether a message would fail for want of a key. Not the same as "no key
                 # is known": a session with a stand-in client needs none.
                 "needs_key": session.needs_key and not keys.source(),
@@ -1186,11 +1189,11 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
                 "undo_kept": session.checkpoints.durable,
                 "undo_note": session.history_note,
                 "conversation": {"id": session.conversation_id, "title": session.title,
-                                 "usage": session.conversation_usage.as_event(),
+                                 "usage": session.usage_event(session.conversation_usage),
                                  "note": session.conversation_note},
                 # What to put back on the stage at start, if it is still there.
                 "last_open": opened.load(),
-                "usage": session.usage.as_event(),
+                "usage": session.usage_event(),
             }
 
         # -- GET ---------------------------------------------------------------------
@@ -1488,6 +1491,15 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
         def _key(self, payload: dict[str, Any]) -> None:
             # Checked first, so a key is never stored while a turn is using the old one.
             session.forget_client()
+            if openai:
+                try:
+                    keys.save(payload.get("key"))
+                except ValueError as exc:
+                    self._refuse(400, str(exc))
+                    return
+                self._json(200, {"source": keys.source(), "checked": False,
+                                 "note": "Key saved locally; it has not been checked against OpenAI."})
+                return
             try:
                 key = check_shape(payload.get("key"))
             except ValueError as exc:
@@ -1525,7 +1537,7 @@ def make_server(session: Session, *, port: int = 0, ticket: str | None = None,
             text = payload.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise Refused("Say something first.")
-            if looks_like_key(text):
+            if looks_like_key(text) or openai_keys.looks_like_key(text):
                 raise Refused("That looks like an API key, so it was not sent. Keys go in the "
                               "key box, never in the conversation.")
             if session.busy:

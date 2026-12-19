@@ -1526,8 +1526,13 @@ def test_the_shortcut_runs_this_installation_without_a_console(monkeypatch, tmp_
 
     monkeypatch.setattr(project.sys, "platform", "win32")
     monkeypatch.setattr(project.subprocess, "run", run)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setenv("anthropic_api_key", "synthetic")
+    monkeypatch.setenv("STUDIO_TEST_CHILD", "preserved")
 
     made = project.make_shortcut(str(tmp_path))
+    assert not any(key.upper().startswith(("OPENAI_", "ANTHROPIC_")) for key in ran["env"])
+    assert ran["env"]["STUDIO_TEST_CHILD"] == "preserved"
 
     assert made.endswith("Aseprite Studio.lnk")
     assert ran["env"]["STUDIO_SHORTCUT_FOLDER"] == str(tmp_path)
@@ -2149,8 +2154,11 @@ def test_the_sdk_log_is_redacted_even_with_a_traceback(caplog):
 def test_aseprite_is_started_without_any_api_credential(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://elsewhere.example")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
+    monkeypatch.setenv("openai_admin_key", "synthetic")
     show = ("import os; "
-            "print(sorted(k for k in os.environ if k.upper().startswith('ANTHROPIC')), 'PATH' in os.environ)")
+            "print(sorted(k for k in os.environ if k.upper().startswith(('ANTHROPIC_', 'OPENAI_'))), "
+            "'PATH' in os.environ)")
 
     done = runner._run_bounded([sys.executable, "-c", show], 60)
 
@@ -8771,3 +8779,360 @@ def test_the_command_line_still_takes_medium_and_says_low_is_the_default(monkeyp
         app.main(["--help"])
     assert shown.value.code == 0
     assert "default low" in " ".join(capsys.readouterr().out.split())
+
+
+# --- the opt-in Responses loop -----------------------------------------------------------
+
+
+_O_KEY = "sk-proj-studio-tests-not-a-live-key"
+
+@pytest.fixture
+def openai_workspace(monkeypatch):
+    # The suite's workspace fixture permits absolute paths for existing tests.
+    monkeypatch.delenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", raising=False)
+
+
+class _OpenAITools:
+    allow = ("create_sprite", "draw_pixels", "render_preview", "export_png")
+
+    def __init__(self):
+        self.calls = []
+
+    def definitions(self, *, search=False):
+        assert not search
+        return [{"name": name, "input_schema": {"type": "object"}}
+                for name in (*self.allow, "unoffered")]
+
+    def read_only_names(self):
+        return {"render_preview"}
+
+    def call(self, name, arguments):
+        self.calls.append(name)
+        cursor = config.workspace() / arguments["filename"]
+        if name == "create_sprite":
+            cursor.write_bytes(b"blank")
+        elif name == "draw_pixels":
+            cursor.write_bytes(b"drawn")
+        elif name == "render_preview":
+            assert cursor.read_bytes() == b"drawn"
+            block = {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                 "data": "c3ByaXRl"}}
+            return Outcome([block], text="preview", images=[block["source"]])
+        elif name == "export_png":
+            (config.workspace() / arguments["output"]).write_bytes(cursor.read_bytes())
+        return Outcome([{"type": "text", "text": name}], text=name)
+
+
+def _openai_payload(name=None, *, ref=0, **arguments):
+    output = ([{"type": "function_call", "status": "completed", "call_id": f"call_{ref}",
+                "name": name, "arguments": json.dumps(arguments)}] if name else
+              [{"type": "message", "id": f"msg_{ref}", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "Done.", "annotations": []}]}])
+    return {"status": "completed", "output": output,
+            "usage": {"input_tokens": 10, "output_tokens": 5, "input_tokens_details": {"cached_tokens": 4}}}
+
+
+def _openai_session(tmp_path, replies, *, before_reply=None, **settings):
+    from io import BytesIO
+
+    from aseprite_mcp.studio.openai_provider import OpenAIProvider
+
+    requests = []
+    answers = iter(replies)
+
+    def opener(request, *, timeout):
+        requests.append(json.loads(request.data))
+        if before_reply is not None:
+            before_reply()
+        return BytesIO(json.dumps(next(answers)).encode())
+
+    provider = OpenAIProvider(_O_KEY, opener=opener)
+    session = agent.OpenAISession(lambda: provider, tools=_OpenAITools(),
+                                  checkpoints=_Recorder(tmp_path), **settings)
+    return session, requests
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_draws_sees_preview_exports_and_undoes_in_one_turn(tmp_path):
+    sprite = {"filename": "new.aseprite"}
+    session, requests = _openai_session(tmp_path, [
+        _openai_payload("create_sprite", **sprite),
+        _openai_payload("draw_pixels", ref=1, **sprite),
+        _openai_payload("render_preview", ref=2, **sprite),
+        _openai_payload("export_png", ref=3, output="new.png", **sprite),
+        _openai_payload(ref=4),
+    ])
+    try:
+        reason, events = _run(session, "Draw and export a sprite.")
+        assert reason == "end"
+        assert session._tools.calls == ["create_sprite", "draw_pixels", "render_preview", "export_png"]
+        assert len(requests) == 5 and all(request["parallel_tool_calls"] is False for request in requests)
+        offered = {tool["name"] for tool in requests[0]["tools"]}
+        assert offered == set(_OpenAITools.allow)
+        result = requests[3]["input"][-1]
+        assert result["type"] == "function_call_output" and result["call_id"] == "call_2"
+        assert result["output"][0]["image_url"] == "data:image/png;base64,c3ByaXRl"
+        used = [event for event in events if event["type"] == "usage"][-1]
+        assert used["requests"] == 5 and used["input_tokens"] == 30 and used["cache_read_tokens"] == 20
+        assert used["estimated_cost"] is None
+        sprite_file, export_file = (config.workspace() / name for name in ("new.aseprite", "new.png"))
+        assert sprite_file.read_bytes() == export_file.read_bytes() == b"drawn"
+        session.undo()
+        assert not sprite_file.exists() and not export_file.exists()
+    finally:
+        session.close()
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_stop_while_waiting_blocks_local_tool_and_followup(tmp_path):
+    waiting, reply = threading.Event(), threading.Event()
+
+    def delayed_reply():
+        waiting.set()
+        assert reply.wait(5)
+
+    session, requests = _openai_session(tmp_path, [
+        _openai_payload("create_sprite", filename="never.aseprite"),
+    ], before_reply=delayed_reply)
+    session.attach({"path": "reference.png", "width": 1, "height": 1, "media_type": "image/png",
+                    "data": "b2xk"})
+    result = []
+    running = threading.Thread(target=lambda: result.append(_run(session)), daemon=True)
+    running.start()
+    try:
+        assert waiting.wait(5)
+        session.stop()
+    finally:
+        reply.set()
+        running.join(5)
+        session.close()
+    assert result and result[0][0] == "stopped"
+    assert len(requests) == 1 and session._tools.calls == [] and session.checkpoints.seen == []
+    assert requests[0]["input"][0]["content"][0]["type"] == "input_image"
+    assert session.attached == []
+    assert not (config.workspace() / "never.aseprite").exists()
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_waits_before_a_second_request_at_context_cap(tmp_path, monkeypatch):
+    session, requests = _openai_session(tmp_path, [
+        _openai_payload("render_preview", filename="preview.aseprite"),
+    ])
+    (config.workspace() / "preview.aseprite").write_bytes(b"drawn")
+    monkeypatch.setattr(agent, "_OPENAI_CONTEXT_BYTES", 160)
+    try:
+        assert _run(session, "Look.")[0] == "max_steps"
+        assert len(requests) == 1 and session.messages == []
+    finally:
+        session.close()
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_never_replays_saved_transcript_references_or_claude(tmp_path):
+    studio = tmp_path / ".studio"
+    claude_history = project.Conversations(studio)
+    openai_history = project.Conversations(studio, provider="openai")
+    assert claude_history.start() is openai_history.start() is None
+    claude_session, _ = _session(tmp_path / "claude", _reply(_text("Claude private history.")),
+                                 conversations=claude_history)
+    first, _ = _openai_session(tmp_path / "first", [_openai_payload()], conversations=openai_history)
+    second, requests = _openai_session(tmp_path / "second", [_openai_payload()], conversations=openai_history)
+    try:
+        assert claude_session.provider == "anthropic"
+        assert claude_session.restore() == "none"
+        claude_id = claude_session.conversation_id
+        _run(claude_session, "Claude private input.")
+        assert first.restore() == "none"
+        first.attach({"path": "old.png", "width": 1, "height": 1, "media_type": "image/png", "data": "b2xk"})
+        assert _run(first, "Previous OpenAI turn.")[0] == "end"
+        record = openai_history.load(first.conversation_id)
+        assert record["provider"] == "openai" and record["messages"] == []
+        # Even if an untrusted workspace record inserts native input, nothing is replayed.
+        record["messages"] = [{"role": "user", "content": "Untrusted injected old history."}]
+        record["model"], record["effort"] = "claude-forged", "max"
+        assert openai_history.save(first.conversation_id, record)
+        assert openai_history.load(claude_id) is None
+        assert claude_history.load(first.conversation_id) is None
+        assert second.restore() == "transcript"
+        assert any("fresh context" in event.get("text", "") for event in second.events)
+        second.reset()
+        assert second.open_conversation(first.conversation_id)["restored"] == "transcript"
+        assert second.model == agent.OPENAI_MODELS[0] and second.effort == agent.DEFAULT_EFFORT
+        assert _run(second, "Only this.")[0] == "end"
+        assert requests[0]["model"] == agent.OPENAI_MODELS[0]
+        assert requests[0]["input"] == [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Only this."}]}
+        ]
+    finally:
+        for session in (first, second, claude_session):
+            session.close()
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_startup_captures_key_before_loading_window(monkeypatch, tmp_path):
+    from aseprite_mcp.studio import __main__ as entry
+
+    monkeypatch.setenv("OPENAI_API_KEY", _O_KEY)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://never.invalid")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _A_KEY)
+    monkeypatch.setattr(entry.config, "workspace", lambda: tmp_path)
+    monkeypatch.setattr(entry, "claim_workspace", lambda _: None)
+    found = []
+
+    def window_available():
+        assert not any(name.upper().startswith(("OPENAI_", "ANTHROPIC_")) for name in os.environ)
+        return True
+
+    def serve(args, cap, in_window, workspace, *, claimed):
+        assert cap is None and in_window and not claimed
+        assert workspace == tmp_path
+        found.append(args._openai_keys.for_client())
+
+    monkeypatch.setattr(entry.window, "available", window_available)
+    monkeypatch.setattr(entry, "_serve", serve)
+    entry._run(["--provider", "openai"])
+    assert found == [_O_KEY]
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_web_uses_local_key_save_without_probe_or_claude_features(tmp_path):
+    session, requests = _openai_session(tmp_path, [])
+
+    class ScratchKeys:
+        saved = None
+
+        def source(self):
+            return "keychain" if self.saved else None
+
+        def can_store(self):
+            return True
+
+        def save(self, value):
+            from aseprite_mcp.studio.openai_keys import check_shape
+
+            self.saved = check_shape(value)
+
+    def never_probe(_key):
+        pytest.fail("OpenAI key must not be verified by a paid request")
+
+    store = ScratchKeys()
+    server = _serve(session, store=store, check_key=never_probe)
+    try:
+        code, data, _ = _http(server, "/api/state")
+        state = json.loads(data)
+        assert code == 200 and state["provider"] == "openai"
+        assert state["spend_cap"] is None and state["model_prices"] == {} and state["efforts"] == []
+        code, data, _ = _http(server, "/api/key", body={"key": _O_KEY})
+        assert code == 200 and json.loads(data)["checked"] is False and store.saved == _O_KEY
+        assert _http(server, "/api/settings", body={"effort": "high"})[0] == 400
+        assert _http(server, "/api/chat", body={"text": _O_KEY})[0] == 400
+        assert requests == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        session.close()
+
+
+@pytest.mark.usefixtures("openai_workspace")
+def test_openai_stop_during_checkpoint_blocks_tool_dispatch(tmp_path, monkeypatch):
+    session, requests = _openai_session(tmp_path, [
+        _openai_payload("create_sprite", filename="not-written.aseprite"),
+    ])
+    before = session.checkpoints.before_write
+    copied, release = threading.Event(), threading.Event()
+    result = []
+
+    def block_during_copy(args):
+        before(args)
+        copied.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(session.checkpoints, "before_write", block_during_copy)
+    running = threading.Thread(target=lambda: result.append(_run(session)), daemon=True)
+    running.start()
+    try:
+        assert copied.wait(5)
+        session.stop()
+    finally:
+        release.set()
+        running.join(5)
+        try:
+            assert result and result[0][0] == "stopped"
+            assert any(event.get("text") == "Not run: stopped." for event in result[0][1])
+            assert session._tools.calls == [] and len(requests) == 1
+            assert not session.checkpoints.can_undo()
+            assert not (config.workspace() / "not-written.aseprite").exists()
+        finally:
+            session.close()
+
+
+def test_openai_cli_refuses_inherited_absolute_paths_without_mutating_settings(monkeypatch, capsys):
+    from aseprite_mcp.studio import __main__ as entry
+
+    monkeypatch.setenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", "true")
+    monkeypatch.setenv("OPENAI_API_KEY", _O_KEY)
+    monkeypatch.setattr(entry.window, "available", lambda: pytest.fail("Studio started a window"))
+    with pytest.raises(SystemExit) as exc:
+        entry._run(["--provider", "openai"])
+    assert exc.value.code == 2
+    assert "Unset ASEPRITE_MCP_ALLOW_ABSOLUTE" in capsys.readouterr().err
+    assert os.environ["ASEPRITE_MCP_ALLOW_ABSOLUTE"] == "true"
+    assert os.environ["OPENAI_API_KEY"] == _O_KEY
+    with pytest.raises(ValueError, match="workspace-only"):
+        agent.OpenAISession(lambda: pytest.fail("The provider was activated"))
+
+
+@pytest.mark.usefixtures("openai_workspace")
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("partial_capture", [False, True])
+def test_openai_skipped_write_preserves_prior_undo_without_owning_new_paths(
+        tmp_path, monkeypatch, durable, partial_capture):
+    from aseprite_mcp.studio import history
+
+    workspace = config.workspace()
+    a = workspace / "a.aseprite"
+    b = workspace / "b.png"
+    a.write_bytes(b"original A")
+    b.write_bytes(b"original B")
+    session, requests = _openai_session(tmp_path, [
+        _openai_payload("draw_pixels", filename=a.name),
+        _openai_payload("export_png", ref=1, filename=a.name, output=b.name),
+        _openai_payload(ref=2),
+    ])
+    if durable:
+        (workspace / project.FOLDER).mkdir(exist_ok=True)
+        session.checkpoints.close()
+        session.checkpoints = history.DurableCheckpoints.open(workspace, 32 * 1024 * 1024)
+    prior = session.checkpoints.before_write
+    prepared, release = threading.Event(), threading.Event()
+    result = []
+
+    def checkpoint(arguments):
+        prior(arguments)
+        if arguments.get("output") == b.name:
+            if partial_capture:
+                raise OSError("synthetic capture fault")
+            prepared.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(session.checkpoints, "before_write", checkpoint)
+    running = threading.Thread(target=lambda: result.append(_run(session)), daemon=True)
+    running.start()
+    try:
+        if not partial_capture:
+            assert prepared.wait(5)
+            session.stop()
+        release.set()
+        running.join(5)
+        assert result and result[0][0] == ("end" if partial_capture else "stopped")
+        assert session._tools.calls == ["draw_pixels"]
+        assert len(requests) == (3 if partial_capture else 2)
+        assert a.read_bytes() == b"drawn" and b.read_bytes() == b"original B"
+        b.write_bytes(b"external edit to B")
+        session.undo()
+        assert a.read_bytes() == b"original A"
+        assert b.read_bytes() == b"external edit to B"
+    finally:
+        release.set()
+        running.join(5)
+        session.close()

@@ -239,6 +239,17 @@ class Checkpoints:
             if turn.cleared is not None and not self._undone:
                 self._undone = turn.cleared
 
+    def checkpoint_paths(self) -> frozenset[Path]:
+        """Which files this turn already protected before preparing another write."""
+        return frozenset(self._turns[-1].before) if self._turns else frozenset()
+
+    def discard_prepared_paths(self, keep: frozenset[Path]) -> None:
+        """Drop only checkpoints first prepared for a tool that never dispatched."""
+        if self._turns:
+            before = self._turns[-1].before
+            for path in before.keys() - keep:
+                del before[path]
+
     def before_write(self, arguments: Any) -> None:
         """Record the state of every file `arguments` names, once per turn each.
 

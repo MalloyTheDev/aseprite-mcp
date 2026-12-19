@@ -13,8 +13,19 @@ from pathlib import Path
 from .. import __version__, config
 from ..core.errors import WorkspaceError
 from . import checkpoints, history, launch, window
-from .agent import DEFAULT_EFFORT, DEFAULT_MODEL, DEFAULT_SPEND_CAP, EFFORTS, MAX_SPEND_CAP, Session
+from .agent import (
+    DEFAULT_EFFORT,
+    DEFAULT_MODEL,
+    DEFAULT_SPEND_CAP,
+    EFFORTS,
+    MAX_SPEND_CAP,
+    OPENAI_WORKSPACE_ONLY,
+    OpenAISession,
+    Session,
+)
 from .keys import API_URL, KeyStore, quiet_the_logs
+from .openai_keys import OpenAIKeyStore
+from .openai_provider import OpenAIProvider, OpenAIProviderError
 from .project import (
     FOLDER,
     Conversations,
@@ -59,6 +70,40 @@ def _client_factory(keys: KeyStore):
         if key:
             return anthropic.Anthropic(api_key=key, base_url=API_URL)
         return anthropic.Anthropic()
+
+    return build
+
+
+class _StartupOpenAIKeys(OpenAIKeyStore):
+    """Keep the startup key in this process without passing it to UI child processes."""
+
+    def __init__(self, startup_key: str | None) -> None:
+        super().__init__()
+        self._startup_key = startup_key
+
+    def _from_environment(self) -> str | None:
+        return self._startup_key
+
+
+def _capture_provider_environment(provider: str) -> str | None:
+    key = None
+    # This is a one-time startup operation, before Studio starts UI or worker threads.
+    # The default Claude run does not need any OpenAI settings or keys either.
+    for name in tuple(os.environ):
+        upper = name.upper()
+        if upper.startswith("OPENAI_") or (provider == "openai" and upper.startswith("ANTHROPIC_")):
+            value = os.environ.pop(name, None)
+            if provider == "openai" and upper == "OPENAI_API_KEY":
+                key = value
+    return key
+
+
+def _openai_client_factory(keys: OpenAIKeyStore):
+    def build():
+        key = keys.for_client()
+        if not key:
+            raise OpenAIProviderError("Add an OpenAI API key in Studio before sending a message.")
+        return OpenAIProvider(key)
 
     return build
 
@@ -110,11 +155,13 @@ def main(argv: list[str] | None = None) -> None:
 def _run(argv: list[str] | None) -> None:
     parser = argparse.ArgumentParser(
         prog="aseprite-studio",
-        description="Aseprite Studio (beta): draw with Claude and by hand, beside a live "
-                    "preview, in its own window. Uses your own Anthropic API key.",
+        description="Aseprite Studio (beta): draw with a model and by hand beside a live preview. "
+                    "Uses your own API key.",
     )
+    parser.add_argument("--provider", choices=("anthropic", "openai"), default="anthropic",
+                        help="API provider (default anthropic; OpenAI is experimental)")
     parser.add_argument("--model", default=None,
-                        help=f"Claude model id (default {DEFAULT_MODEL}, or ASEPRITE_STUDIO_MODEL)")
+                        help=f"provider model id (Claude default {DEFAULT_MODEL}, or ASEPRITE_STUDIO_MODEL)")
     parser.add_argument("--effort", default=None, choices=EFFORTS,
                         help=f"how hard the model works per step (default {DEFAULT_EFFORT}, "
                              "or ASEPRITE_STUDIO_EFFORT); higher costs more")
@@ -133,6 +180,11 @@ def _run(argv: list[str] | None) -> None:
     how.add_argument("--no-open", action="store_true",
                      help="open nothing; print the link and serve until Ctrl+C")
     args = parser.parse_args(argv)
+
+    if args.provider == "openai" and config.allow_absolute():
+        parser.error(OPENAI_WORKSPACE_ONLY)
+    if args.provider == "openai" and (args.shortcut or args.effort is not None or args.max_spend is not None):
+        parser.error("--shortcut, --effort and --max-spend are not supported with --provider openai.")
 
     if args.shortcut:
         try:
@@ -153,14 +205,18 @@ def _run(argv: list[str] | None) -> None:
                          "this start has no console to stop it from. Start the studio from "
                          "a terminal to use it.")
 
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
-        raise SystemExit(_missing_sdk()) from None
-    quiet_the_logs()
+    startup_key = _capture_provider_environment(args.provider)
+    if args.provider == "openai":
+        args._openai_keys = _StartupOpenAIKeys(startup_key)
+    else:
+        try:
+            import anthropic  # noqa: F401
+        except ImportError:
+            raise SystemExit(_missing_sdk()) from None
+        quiet_the_logs()
 
     cap = args.max_spend
-    if cap is None and os.environ.get("ASEPRITE_STUDIO_MAX_SPEND"):
+    if args.provider == "anthropic" and cap is None and os.environ.get("ASEPRITE_STUDIO_MAX_SPEND"):
         try:
             cap = _spend(os.environ["ASEPRITE_STUDIO_MAX_SPEND"])
         except argparse.ArgumentTypeError as exc:
@@ -195,8 +251,9 @@ def _serve(args: argparse.Namespace, cap: float | None, in_window: bool, workspa
            claimed: bool = True) -> None:
     # Before this run's own folder exists, so it cannot be mistaken for a leftover.
     checkpoints.sweep()
-    keys = KeyStore()
-    conversations = Conversations(workspace / FOLDER)
+    provider = getattr(args, "provider", "anthropic")
+    keys = args._openai_keys if provider == "openai" else KeyStore()
+    conversations = Conversations(workspace / FOLDER, provider=provider)
     try:
         conversation_note = conversations.start()
     except ConversationsRefused as exc:
@@ -211,9 +268,13 @@ def _serve(args: argparse.Namespace, cap: float | None, in_window: bool, workspa
     except ValueError as exc:
         raise SystemExit(f"The studio cannot start: {exc}") from None
     try:
-        session = Session(_client_factory(keys), model=args.model, effort=args.effort,
-                          spend_cap=DEFAULT_SPEND_CAP if cap is None else cap,
-                          conversations=conversations, checkpoints=undo, history_note=undo_note)
+        common = {"model": args.model, "conversations": conversations,
+                  "checkpoints": undo, "history_note": undo_note}
+        if provider == "openai":
+            session = OpenAISession(_openai_client_factory(keys), **common)
+        else:
+            session = Session(_client_factory(keys), effort=args.effort,
+                              spend_cap=DEFAULT_SPEND_CAP if cap is None else cap, **common)
     except ValueError as exc:
         undo.close()
         raise SystemExit(f"The studio cannot start: {exc} Fix or unset "
@@ -252,8 +313,12 @@ def _show(args: argparse.Namespace, in_window: bool, session: Session, server, k
     print("Aseprite Studio (beta)")
     print(f"  version      {__version__}{' (packaged)' if launch.packaged() else ''}")
     print(f"  workspace    {config.workspace()}")
-    print(f"  model        {session.model} (effort {session.effort})")
-    print(f"  spend limit  ${session.spend_cap:.2f} for this session")
+    if session.provider == "openai":
+        print(f"  model        {session.model} (OpenAI API, experimental)")
+        print("  spend limit  not estimated here; use your API account settings")
+    else:
+        print(f"  model        {session.model} (effort {session.effort})")
+        print(f"  spend limit  ${session.spend_cap:.2f} for this session")
     try:
         print(f"  aseprite     {config.find_aseprite()}")
     except Exception as exc:
@@ -261,7 +326,7 @@ def _show(args: argparse.Namespace, in_window: bool, session: Session, server, k
     print(f"  api key      {keys.source() or 'not set yet; the studio will ask for it'}")
     if restored != "none":
         print("  conversation picked up where it was left" if restored == "all"
-              else "  conversation shown from last time; Claude starts fresh (different model or version)")
+              else f"  conversation shown from last time; {session.replay_notice}")
     if args.no_open:
         print(f"\n  {url}\n")
         print("The link works once, for the first page that opens it. Ctrl+C stops the studio.")

@@ -314,6 +314,22 @@ class DurableCheckpoints:
             if step.files or step.cleared is not None:
                 self._save()
 
+    def checkpoint_paths(self) -> frozenset[Path]:
+        """Which files the current unfinished step already protects."""
+        if self._undo and not self._undo[-1].ended:
+            return frozenset(self._undo[-1].files)
+        return frozenset()
+
+    def discard_prepared_paths(self, keep: frozenset[Path]) -> None:
+        """Forget paths first prepared for a canceled tool without restoring them."""
+        if self._undo and not self._undo[-1].ended:
+            files = self._undo[-1].files
+            extra = files.keys() - keep
+            for path in extra:
+                del files[path]
+            if extra:
+                self._save()
+
     def before_write(self, arguments: Any) -> None:
         """Keep what every file `arguments` names holds now, once per step each.
 
