@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import random
 import re
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -34,22 +35,55 @@ from aseprite_mcp.core.errors import (
 )
 from aseprite_mcp.core.exportplan import Layer, Sprite, plan, unsafe_name
 from aseprite_mcp.core.paths import ensure_output_path
+from aseprite_mcp.core.paths import scratch_folder as _real_scratch_folder
 
 
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     """A sandboxed workspace inside tmp_path, so tmp_path itself is outside it, with
-    absolute paths refused and the studio's folder reserved."""
+    absolute paths refused and the studio's folder reserved. The temporary folder the
+    exports stage in is `tmp_path/temp`, so a test can see that nothing is left there."""
+    from aseprite_mcp.core import paths
+
     workspace = tmp_path / "ws"
     workspace.mkdir()
+    (tmp_path / "temp").mkdir()
     monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(workspace))
     monkeypatch.delenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", raising=False)
+    monkeypatch.setattr(paths, "scratch_folder", lambda *_a: str(tmp_path / "temp"))
     config.reserve_folder(".studio")
     return workspace
 
 
 def _files(root: Path) -> set[str]:
     return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+def _staging_gone(ws: Path) -> bool:
+    """No staging folder is left in the temporary folder, and none was ever made in the
+    workspace."""
+    return not os.listdir(ws.parent / "temp") and not any(
+        e.name.startswith("asemcp") or e.name.startswith(".asemcp") for e in os.scandir(ws))
+
+
+def _folder_link(link: Path, target: Path) -> None:
+    """A link to a folder that needs no privilege: a junction on Windows, a symlink
+    elsewhere. Skips the test when neither can be made."""
+    try:
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot make a folder link here")
+
+
+def _file_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("cannot make a file symlink here (Windows without the privilege)")
 
 
 # ---------------------------------------------------------------- the rule, no editor
@@ -193,17 +227,22 @@ def piped(ws, monkeypatch):
     from aseprite_mcp.tools import export
     (ws / "s.aseprite").write_bytes(struct.pack("<IHHHHH", 128, 0xA5E0, 2, 4, 4, 32) + b"\0" * 114)
     state = {"sprite": _sprite(frames=2), "writes": 0, "extra": None, "skip": False,
-             "fail_after": None}
+             "fail_after": None, "during": None, "paths": []}
     monkeypatch.setattr(export, "_read_sprite", lambda src: state["sprite"])
 
     def write(_body, args, **_kwargs):
+        # Writes where it is told (the staging folder), then does whatever `during` says:
+        # the window between the render and placement is exactly the inside of this call.
         state["writes"] += 1
+        state["paths"] = [item["path"] for item in args["items"]]
         for n, item in enumerate(args["items"][1 if state["skip"] else 0:]):
             if state["fail_after"] is not None and n >= state["fail_after"]:
                 raise LuaToolError("the script stopped: disk full")
-            Path(item["path"]).write_bytes(b"png")
+            Path(item["path"]).write_bytes(b"png" + str(n).encode())
         if state["extra"]:
-            (ws / state["extra"]).write_bytes(b"stray")
+            (Path(args["items"][0]["path"]).parent / state["extra"]).write_bytes(b"stray")
+        if state["during"]:
+            state["during"]()
         return {"written": len(args["items"])}
     monkeypatch.setattr(export, "run_lua", write)
     return ws, export, state
@@ -267,43 +306,77 @@ def test_a_link_out_of_the_workspace_is_refused_for_the_file_that_uses_it(piped,
 
 
 @pytest.mark.pure
-def test_a_file_the_writer_made_off_the_list_is_an_error_naming_it(piped):
+@pytest.mark.parametrize("extra", ["stray.png", "00000.png.tmp"])
+def test_a_file_the_writer_made_off_the_list_is_an_error_naming_it(piped, extra):
+    """Checked in the staging folder, before anything is placed: nothing reaches the
+    destination, and the folder this call made is gone again."""
     ws, export, state = piped
-    state["extra"] = "o/stray.png"
-    (ws / "o").mkdir()
-    with pytest.raises(ExportError, match=r"Not on the list: .*stray\.png"):
+    state["extra"] = extra
+    with pytest.raises(ExportError, match=rf"nothing was put in place.*Not on the list: {re.escape(extra)}"):
         export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
+    assert not (ws / "o").exists()
 
 
 @pytest.mark.pure
 def test_a_listed_file_the_writer_did_not_make_is_an_error_naming_it(piped):
-    _ws, export, state = piped
+    ws, export, state = piped
     state["skip"] = True
     with pytest.raises(ExportError, match=r"Missing \(1\): .*f0\.png"):
         export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
 
 
 @pytest.mark.pure
-def test_a_missing_file_is_reported_with_the_files_that_were_written(piped):
-    _ws, export, state = piped
-    state["skip"] = True
-    with pytest.raises(ExportError, match=r"Written \(1 of 2\): .*f1\.png\. Missing \(1\): .*f0\.png"):
-        export.export_frames("s.aseprite", "o/f{frame}.png")
-
-
-@pytest.mark.pure
-def test_a_script_that_raises_part_way_still_reports_what_it_wrote(piped):
-    """The script's own error is kept, and the folder is still compared, so the caller
-    learns which files exist now and which do not."""
+def test_a_staged_name_that_is_not_a_plain_file_is_not_placed(piped):
+    """A folder (or a link) where a staged file should be is not a rendered file."""
     ws, export, state = piped
+
+    def swap():
+        first = Path(state["paths"][0])
+        first.unlink()
+        first.mkdir()
+    state["during"] = swap
+    with pytest.raises(ExportError, match=r"Missing \(1\): .*f0\.png.*Not on the list: 00000\.png"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_script_that_raises_part_way_places_nothing(piped, overwrite):
+    """The script's own error is kept as the cause, and nothing it wrote is placed, so
+    the destination is as it was: an existing file keeps its bytes even with overwrite."""
+    ws, export, state = piped
+    (ws / "o").mkdir()
+    if overwrite:
+        (ws / "o" / "f1.png").write_bytes(b"old")
     state["fail_after"] = 1
     with pytest.raises(ExportError) as caught:
-        export.export_frames("s.aseprite", "o/f{frame}.png")
+        export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=overwrite)
     said = str(caught.value)
-    assert "stopped part-way" in said and "disk full" in said
-    assert re.search(r"Written \(1 of 2\): .*f0\.png\. Missing \(1\): .*f1\.png", said), said
+    assert "stopped part-way" in said and "disk full" in said and "Nothing was put in place" in said
     assert isinstance(caught.value.__cause__, LuaToolError)
-    assert _files(ws) == {"s.aseprite", "o/f0.png"}
+    assert _files(ws) == {"s.aseprite"} | ({"o/f1.png"} if overwrite else set())
+    if overwrite:
+        assert (ws / "o" / "f1.png").read_bytes() == b"old"
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_timeout_is_an_export_error_with_the_timeout_as_its_cause(piped, monkeypatch):
+    from aseprite_mcp.core.errors import AsepriteTimeoutError
+
+    ws, export, _state = piped
+
+    def slow(_body, args, **_kwargs):
+        Path(args["items"][0]["path"]).write_bytes(b"half")
+        raise AsepriteTimeoutError("Aseprite did not finish in 90 s")
+    monkeypatch.setattr(export, "run_lua", slow)
+    with pytest.raises(ExportError, match="did not finish") as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert isinstance(caught.value.__cause__, AsepriteTimeoutError)
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
 
 
 @pytest.mark.pure
@@ -311,21 +384,21 @@ def test_folders_made_for_an_export_that_wrote_nothing_are_removed(piped):
     ws, export, state = piped
     (ws / "kept").mkdir()
     state["fail_after"] = 0
-    with pytest.raises(ExportError, match=r"Written \(0 of 2\): none"):
+    with pytest.raises(ExportError, match=r"stopped part-way"):
         export.export_frames("s.aseprite", "kept/new/deeper/f{frame}.png")
     assert (ws / "kept").is_dir(), "a folder that was there before is left alone"
     assert not (ws / "kept" / "new").exists(), "the folders this call made are gone"
 
 
 @pytest.mark.pure
-def test_folders_holding_a_written_file_are_kept(piped):
+def test_a_render_that_fails_after_some_files_leaves_no_folder_behind(piped):
     ws, export, state = piped
     state["sprite"] = _sprite([("a", -1, True), ("b", -1, True)])
     state["fail_after"] = 1
     with pytest.raises(ExportError, match="stopped part-way"):
         export.export_layers("s.aseprite", "out/{layer}/f.png")
-    assert _files(ws) == {"s.aseprite", "out/a/f.png"}
-    assert not (ws / "out" / "b").exists()
+    assert _files(ws) == {"s.aseprite"}
+    assert not (ws / "out").exists() and _staging_gone(ws)
 
 
 @pytest.mark.pure
@@ -367,6 +440,494 @@ def test_the_returned_list_is_what_was_written(piped):
     result = export.export_frames("s.aseprite", "o/f{frame001}.png")
     assert [Path(f).name for f in result["files"]] == ["f001.png", "f002.png"]
     assert _files(ws) == {"s.aseprite", "o/f001.png", "o/f002.png"}
+
+
+# ---------------------------------------------------------------- races during the render (issue 317)
+# Each hostile act is done by the fake writer, after it has written the staged files and
+# before it returns: exactly the window between the server's checks and placement.
+@pytest.fixture
+def placing(piped):
+    return piped
+
+
+@pytest.mark.pure
+def test_a_target_that_appears_during_the_render_is_not_replaced(placing):
+    ws, export, state = placing
+    state["sprite"] = _sprite(frames=3)
+    (ws / "o").mkdir()
+    state["during"] = lambda: (ws / "o" / "f1.png").write_bytes(b"intruder")
+    with pytest.raises(ExportError, match=r"o.f1\.png could not be put in place: a file appeared"
+                                          r".*Nothing was exported\.") as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert isinstance(caught.value.__cause__, FileExistsError)
+    assert (ws / "o" / "f1.png").read_bytes() == b"intruder"
+    assert _files(ws) == {"s.aseprite", "o/f1.png"}, "f0 was placed, then removed again"
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_with_overwrite_a_target_that_appears_during_the_render_is_replaced(placing):
+    ws, export, state = placing
+    (ws / "o").mkdir()
+    state["during"] = lambda: (ws / "o" / "f1.png").write_bytes(b"intruder")
+    result = export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=True)
+    assert result["count"] == 2
+    assert (ws / "o" / "f0.png").read_bytes() == b"png0"
+    assert (ws / "o" / "f1.png").read_bytes() == b"png1"
+    assert _files(ws) == {"s.aseprite", "o/f0.png", "o/f1.png"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_folder_swapped_for_a_link_out_during_the_render_gets_nothing(placing, tmp_path, overwrite):
+    """The planned folder is renamed away and a junction (a symlink elsewhere) to a folder
+    outside the workspace put in its place: nothing lands outside, and nothing is left in
+    the folder that was moved aside either."""
+    ws, export, state = placing
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ws / "o").mkdir()
+
+    def swap():
+        (ws / "o").rename(ws / "o_moved")
+        _folder_link(ws / "o", outside)
+    state["during"] = swap
+    with pytest.raises(ExportError, match=r"could not be put in place: the folder .*o now leads to"):
+        export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=overwrite)
+    assert not any(outside.iterdir())
+    assert not any((ws / "o_moved").iterdir())
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_symlink_put_at_a_target_during_the_render_is_refused(placing, tmp_path):
+    ws, export, state = placing
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"outside")
+    (ws / "o").mkdir()
+    state["during"] = lambda: _file_link(ws / "o" / "f0.png", outside)
+    with pytest.raises(ExportError, match=r"f0\.png could not be put in place: a file appeared"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert outside.read_bytes() == b"outside"
+    assert (ws / "o" / "f0.png").is_symlink() and not (ws / "o" / "f1.png").exists()
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_with_overwrite_a_symlink_at_a_target_is_replaced_not_followed(placing, tmp_path):
+    ws, export, state = placing
+    outside = tmp_path / "secret.png"
+    outside.write_bytes(b"outside")
+    (ws / "o").mkdir()
+    state["during"] = lambda: _file_link(ws / "o" / "f0.png", outside)
+    export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=True)
+    assert outside.read_bytes() == b"outside"
+    assert not (ws / "o" / "f0.png").is_symlink()
+    assert (ws / "o" / "f0.png").read_bytes() == b"png0"
+
+
+@pytest.mark.pure
+def test_a_failure_part_way_through_placement_rolls_back_without_overwrite(placing):
+    ws, export, state = placing
+    state["sprite"] = _sprite(frames=4)
+    (ws / "o").mkdir()
+    (ws / "keep.png").write_bytes(b"mine")
+    state["during"] = lambda: (ws / "o" / "f2.png").write_bytes(b"intruder")
+    with pytest.raises(ExportError, match=r"f2\.png could not be put in place.*Nothing was exported"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite", "keep.png", "o/f2.png"}
+
+
+@pytest.mark.pure
+def test_a_failure_part_way_through_placement_lists_what_was_written_with_overwrite(piped, monkeypatch):
+    import errno
+
+    ws, export, state = piped
+    state["sprite"] = _sprite(frames=3)
+    real = os.replace
+    calls = []
+
+    def flaky(src, dst, **kwargs):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(src, dst, **kwargs)
+    monkeypatch.setattr(os, "replace", flaky)
+    with pytest.raises(ExportError) as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=True)
+    said = str(caught.value)
+    assert re.search(r"stopped part-way: .*f1\.png could not be put in place: OSError: "
+                     r"Input/output error\. Written \(1 of 3\): .*f0\.png\. "
+                     r"Missing \(2\): .*f1\.png, .*f2\.png\.", said), said
+    assert isinstance(caught.value.__cause__, OSError)
+    assert _files(ws) == {"s.aseprite", "o/f0.png"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_two_targets_that_are_one_file_on_the_volume_are_refused_naming_both(piped, monkeypatch,
+                                                                            overwrite):
+    """Issue 316: a volume that takes two planned names for one file (case folding or a
+    short name the name key does not model). Modelled here by making the volume answer
+    for "B.png" with the file at "a.png"."""
+    from aseprite_mcp.core import placement
+
+    ws, export, state = piped
+    state["sprite"] = _sprite([("a", -1, True), ("B", -1, True)])
+    real = placement._Folder.lstat
+    monkeypatch.setattr(placement._Folder, "lstat",
+                        lambda self, name: real(self, "a.png" if name == "B.png" else name))
+    with pytest.raises(ExportError, match=r"layer 'a', frame 1 and layer 'B', frame 1 name one "
+                                          r"file on this volume"):
+        export.export_layers("s.aseprite", "o/{layer}.png", overwrite=overwrite)
+    assert (_files(ws) == {"s.aseprite", "o/a.png"}) is overwrite
+    assert (ws / "o" / "a.png").exists() is overwrite
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("failures, ok", [(2, True), (3, True), (4, False)])
+def test_a_locked_target_is_retried_then_named(piped, monkeypatch, failures, ok):
+    from aseprite_mcp.core import placement
+
+    ws, export, state = piped
+    state["sprite"] = _sprite(frames=1)
+    real = os.replace
+    left = [failures]
+    paused = []
+
+    def locked(src, dst, **kwargs):
+        if left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "Access is denied")
+        return real(src, dst, **kwargs)
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr(placement, "_sleep", paused.append)
+    if ok:
+        assert export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=True)["ok"]
+        assert (ws / "o" / "f0.png").read_bytes() == b"png0"
+    else:
+        with pytest.raises(ExportError, match=r"f0\.png could not be put in place: permission "
+                                              r"was refused"):
+            export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=True)
+        assert not (ws / "o").exists()
+    assert len(paused) == min(failures, 3) and sum(paused) <= 1.5
+    assert _staging_gone(ws)
+
+
+# ---------------------------------------------------------------- the staging folder
+# Outside the workspace, private, and checked after the render all the same. Each of
+# these is a scenario from the review probes, done by the fake writer at the moment the
+# probe's attacker acted.
+def _junction_or_link(link: Path, target: Path) -> None:
+    _folder_link(link, target)
+
+
+@pytest.mark.pure
+def test_the_renderer_is_handed_only_paths_in_a_private_folder_outside_the_workspace(piped):
+    ws, export, state = piped
+    export.export_frames("s.aseprite", "o/f{frame}.png")
+    stage = {os.path.normcase(str(Path(p).parent)) for p in state["paths"]}
+    assert len(stage) == 1
+    folder = Path(stage.pop())
+    assert folder.parent == Path(os.path.normcase(str(ws.parent / "temp")))
+    assert folder.name.startswith("asemcp_exp_")
+    assert [Path(p).name for p in state["paths"]] == ["00000.png", "00001.png"]
+    assert _staging_gone(ws)
+    assert sorted(os.listdir(ws)) == ["o", "s.aseprite"], "nothing else in the workspace"
+
+
+@pytest.mark.pure
+def test_the_staging_folder_is_private(ws):
+    """Measured, not assumed: mode 0700 on POSIX; on Windows a protected ACL that grants
+    nobody but SYSTEM, Administrators and the owner."""
+    import subprocess
+
+    from aseprite_mcp.core import paths
+
+    with paths.staging() as stage:
+        if os.name != "nt":
+            assert os.stat(stage.path).st_mode & 0o777 == 0o700
+            return
+        acl = subprocess.run(["icacls", str(stage.path)], capture_output=True, text=True,
+                             check=True).stdout
+    rows = [line.replace(str(stage.path), "").strip() for line in acl.splitlines()
+            if "(" in line]
+    assert rows and all(row.split(":")[0] in ("NT AUTHORITY\\SYSTEM", "BUILTIN\\Administrators",
+                                              "OWNER RIGHTS") for row in rows), rows
+    assert not any("(I)" in row for row in rows), "nothing inherited from the temp folder"
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_staging_folder_swapped_for_a_junction_after_the_render_places_nothing(piped, tmp_path,
+                                                                                overwrite):
+    """Review round 31, HIGH 1: the staging folder renamed aside and a junction to a
+    folder outside put in its place. Nothing outside is read, linked or deleted, and
+    nothing is placed."""
+    ws, export, state = piped
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for n in range(2):
+        (outside / f"{n:05d}.png").write_bytes(b"VICTIM")
+    (ws / "o").mkdir()
+    if overwrite:
+        (ws / "o" / "f0.png").write_bytes(b"OLD")
+
+    def swap():
+        stage = Path(state["paths"][0]).parent
+        stage.rename(stage.with_name(stage.name + "_aside"))
+        _junction_or_link(stage, outside)
+    state["during"] = swap
+    with pytest.raises(WorkspaceError, match="was replaced while Aseprite ran") as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=overwrite)
+    # Review round 32, LOW 2: the message does not claim nothing was written anywhere.
+    said = str(caught.value)
+    assert "the path now leads to" in said and "outside" in said
+    assert "may have written the rendered files wherever the replacement led" in said
+    assert sorted(os.listdir(outside)) == ["00000.png", "00001.png"]
+    assert all((outside / n).read_bytes() == b"VICTIM" for n in os.listdir(outside))
+    assert _files(ws / "o") == ({"f0.png"} if overwrite else set())
+    if overwrite:
+        assert (ws / "o" / "f0.png").read_bytes() == b"OLD"
+    # The junction is removed as a link; the folder moved aside is the attacker's now.
+    assert [n for n in os.listdir(ws.parent / "temp") if not n.endswith("_aside")] == []
+
+
+@pytest.mark.pure
+def test_a_staged_file_replaced_by_a_hard_link_to_a_secret_is_not_placed(piped, tmp_path):
+    """Review round 31, LOW 1: a staged file swapped for a hard link to a file elsewhere.
+    The file has two names, so it is not a rendered file; nothing is placed, and the
+    secret is neither copied into the workspace nor touched."""
+    ws, export, state = piped
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"SECRET")
+
+    def plant():
+        staged = Path(state["paths"][0])
+        staged.unlink()
+        os.link(secret, staged)
+    state["during"] = plant
+    with pytest.raises(ExportError, match=r"nothing was put in place.*Missing \(1\): .*f0\.png"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert secret.read_bytes() == b"SECRET" and os.stat(secret).st_nlink == 1
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_staged_file_replaced_by_a_symlink_is_not_placed(piped, tmp_path):
+    ws, export, state = piped
+    secret = tmp_path / "secret.txt"
+    secret.write_bytes(b"SECRET")
+
+    def plant():
+        staged = Path(state["paths"][1])
+        staged.unlink()
+        try:
+            staged.symlink_to(secret)
+        except OSError:
+            pytest.skip("cannot make a file symlink here")
+    state["during"] = plant
+    with pytest.raises(ExportError, match=r"Missing \(1\): .*f1\.png"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert secret.read_bytes() == b"SECRET" and _files(ws) == {"s.aseprite"}
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_file_planted_in_the_staging_folder_places_nothing(piped):
+    ws, export, state = piped
+    state["during"] = lambda: (Path(state["paths"][0]).parent / "zz_planted.txt").write_bytes(b"x")
+    with pytest.raises(ExportError, match=r"Not on the list: zz_planted\.txt"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_staging_folder_replaced_by_a_fresh_folder_with_the_same_files_places_nothing(piped):
+    """Same name, same contents, plain folder, but not the folder this call made."""
+    import shutil
+
+    ws, export, state = piped
+
+    def replace():
+        stage = Path(state["paths"][0]).parent
+        aside = stage.with_name(stage.name + "_aside")
+        stage.rename(aside)
+        shutil.copytree(aside, stage)
+    state["during"] = replace
+    with pytest.raises(WorkspaceError, match="was replaced while Aseprite ran"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"}
+
+
+@pytest.mark.pure
+def test_a_staging_folder_reached_through_a_link_now_places_nothing(piped, tmp_path):
+    """The folder is the one made, but its parent was moved and linked back: the path no
+    longer leads where it did, which the check by path sees."""
+    ws, export, state = piped
+    temp = tmp_path / "temp"
+
+    def relink():
+        temp.rename(tmp_path / "temp_moved")
+        _junction_or_link(temp, tmp_path / "temp_moved")
+    state["during"] = relink
+    with pytest.raises(WorkspaceError, match="was replaced while Aseprite ran"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"}
+    _swap = temp
+    os.rmdir(_swap) if os.name == "nt" else os.unlink(_swap)
+    (tmp_path / "temp_moved").rename(temp)
+
+
+@pytest.mark.pure
+def test_a_staged_file_swapped_after_the_check_is_not_placed(piped, monkeypatch):
+    from aseprite_mcp.core import placement
+
+    ws, export, _state = piped
+    real = placement.place
+
+    def swap_then_place(moves, **kwargs):
+        moves[1].staged.unlink()
+        moves[1].staged.write_bytes(b"swapped")
+        return real(moves, **kwargs)
+    monkeypatch.setattr(placement, "place", swap_then_place)
+    with pytest.raises(ExportError, match=r"changed after it was checked.*Nothing was exported"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _files(ws) == {"s.aseprite"} and _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_rollback_that_could_not_remove_a_file_says_so(piped, monkeypatch):
+    """Never "Nothing was exported." unless that was verified."""
+    from aseprite_mcp.core import placement
+
+    ws, export, state = piped
+    state["sprite"] = _sprite(frames=3)
+    (ws / "o").mkdir()
+    state["during"] = lambda: (ws / "o" / "f2.png").write_bytes(b"intruder")
+    monkeypatch.setattr(placement._Handle, "delete", lambda self: False)
+    real_unlink = placement._Folder.unlink
+
+    def refuse_f0(self, name):
+        if name == "f0.png":
+            raise PermissionError(13, "Access is denied")
+        return real_unlink(self, name)
+    monkeypatch.setattr(placement._Folder, "unlink", refuse_f0)
+    with pytest.raises(ExportError) as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    said = str(caught.value)
+    assert "Nothing was exported" not in said
+    assert re.search(r"removed again, except 1 that could not be: .*f0\.png\.", said), said
+    assert _files(ws) == {"s.aseprite", "o/f0.png", "o/f2.png"}
+
+
+@pytest.mark.pure
+def test_removing_the_staging_folder_never_follows_a_link(tmp_path):
+    from aseprite_mcp.core import paths
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.png").write_bytes(b"keep")
+    real = tmp_path / "stage"
+    real.mkdir()
+    status = os.lstat(real)
+    ident = (status.st_dev, status.st_ino)
+    real.rename(tmp_path / "aside")
+    _junction_or_link(real, outside)
+    paths.remove_staging(real, ident)
+    assert not os.path.lexists(real), "the link is gone"
+    assert (outside / "keep.png").read_bytes() == b"keep", "what it led to is not"
+    # A link inside the folder is removed as a link too.
+    inner = tmp_path / "stage2"
+    inner.mkdir()
+    _junction_or_link(inner / "in", outside)
+    status = os.lstat(inner)
+    paths.remove_staging(inner, (status.st_dev, status.st_ino))
+    assert not os.path.lexists(inner) and (outside / "keep.png").exists()
+
+
+@pytest.mark.pure
+def test_a_folder_that_is_not_the_one_made_is_not_emptied(tmp_path):
+    from aseprite_mcp.core import paths
+
+    other = tmp_path / "stage"
+    other.mkdir()
+    (other / "theirs.png").write_bytes(b"x")
+    paths.remove_staging(other, (1, 2))
+    assert (other / "theirs.png").exists()
+
+
+@pytest.mark.pure
+def test_an_exception_during_placement_still_removes_the_staging_folder(piped, monkeypatch):
+    from aseprite_mcp.core import placement
+
+    ws, export, _state = piped
+
+    def boom(*_a, **_k):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(placement, "place", boom)
+    with pytest.raises(RuntimeError, match="unexpected"):
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert _staging_gone(ws) and not (ws / "o").exists()
+
+
+@pytest.mark.pure
+def test_the_folders_still_in_use_at_exit_are_removed(ws):
+    from aseprite_mcp.core import paths
+
+    with paths.staging() as stage:
+        (stage.path / "00000.png").write_bytes(b"png")
+        paths.remove_live_staging()
+        assert not stage.path.exists()
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_two_exports_at_once_each_have_their_own_folder(piped):
+    ws, export, state = piped
+    seen = []
+
+    def nested():
+        if not seen:
+            seen.append(Path(state["paths"][0]).parent)
+            state["during"] = None
+            export.export_frames("s.aseprite", "inner/f{frame}.png")
+            seen.append(Path(state["paths"][0]).parent)
+    state["during"] = nested
+    export.export_frames("s.aseprite", "outer/f{frame}.png")
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert _files(ws) == {"s.aseprite", "outer/f0.png", "outer/f1.png", "inner/f0.png",
+                          "inner/f1.png"}
+    assert _staging_gone(ws)
+
+
+# ---------------------------------------------------------------- device prefixes (review 31, LOW 2)
+@pytest.mark.pure
+@pytest.mark.skipif(os.name != "nt", reason="Windows device prefixes")
+def test_a_device_prefixed_path_into_a_reserved_folder_is_refused(ws, monkeypatch):
+    monkeypatch.setenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", "1")
+    real = str(config.resolved_workspace())
+    (ws / ".studio").mkdir()
+    for spelling in ("\\\\?\\" + real + "\\.studio\\x.png",
+                     "//?/" + real.replace("\\", "/") + "/.studio/x.png",
+                     "\\\\.\\" + real + "\\.STUDIO\\x.png"):
+        with pytest.raises(WorkspaceError, match="keeps for itself"):
+            config.resolve(spelling)
+    # Nothing else is narrowed: the same spellings elsewhere are still allowed.
+    assert config.resolve("\\\\?\\" + real + "\\art\\x.png").name == "x.png"
+    assert config.resolve(real + "\\art\\x.png").name == "x.png"
+
+
+@pytest.mark.pure
+@pytest.mark.skipif(os.name != "nt", reason="Windows device prefixes")
+def test_a_device_prefix_is_taken_off_only_for_the_comparison():
+    from aseprite_mcp.core.config import _without_device_prefix
+
+    assert str(_without_device_prefix(Path("\\\\?\\C:\\a\\b"))) == "C:\\a\\b"
+    assert str(_without_device_prefix(Path("\\\\.\\C:\\a"))) == "C:\\a"
+    assert str(_without_device_prefix(Path("\\\\?\\UNC\\srv\\sh\\a"))) == "\\\\srv\\sh\\a"
+    assert str(_without_device_prefix(Path("C:\\a"))) == "C:\\a"
 
 
 # ---------------------------------------------------------------- no brace reaches Aseprite
@@ -1052,3 +1613,510 @@ def test_an_error_raised_as_a_table_reads_as_text(ws):
         run_lua("error({ code = 3 })", {})
     with pytest.raises(LuaToolError, match="carried no message"):
         run_lua("error({})", {})
+
+
+# ---------------------------------------------------------------- staged exports, real Aseprite (issue 317)
+# The fixture sprite of the pinned hashes: the fidelity sprite with a third frame and two
+# tags, so all three tools have something to split.
+_PINNED_SPRITE = _FIDELITY.replace(
+    "spr:newEmptyFrame()\n", "spr:newEmptyFrame()\nspr:newEmptyFrame()\n", 1
+).replace("for f = 1, 2 do", "for f = 1, 3 do").replace(
+    "spr:saveAs(ARG.out)",
+    'local t1 = spr:newTag(1, 2); t1.name = "walk"\n'
+    'local t2 = spr:newTag(2, 3); t2.name = "run"\nspr:saveAs(ARG.out)')
+_PINS = Path(__file__).parent / "data" / "pattern_export_sha256.json"
+
+
+def test_staged_exports_write_the_bytes_the_unstaged_path_wrote(ws):
+    """Every file of a fixture set, byte for byte, against what the exports wrote before
+    they rendered into a staging folder (measured at 99502eb, the same Lua drawing to the
+    final paths). Bytes are Aseprite's, so the pins hold for the version they name."""
+    import hashlib
+    import json
+
+    from aseprite_mcp.core.runner import run_lua
+    from aseprite_mcp.tools import export, sprite
+    from aseprite_mcp.tools.common import lua_path
+
+    pins = json.loads(_PINS.read_text(encoding="utf-8"))
+    version = run_lua("RESULT = { version = tostring(app.version) }", {})["version"]
+    if version != pins["aseprite"]:
+        pytest.skip(f"pinned with Aseprite {pins['aseprite']}, this is {version}")
+    for name, mode in (("rgb.aseprite", None), ("idx.aseprite", "indexed")):
+        run_lua(_PINNED_SPRITE, {"out": lua_path(ws / name)})
+        if mode:
+            sprite.set_color_mode(name, mode)
+        stem = name.split(".")[0]
+        export.export_layers(name, f"{stem}/layers/{{layer}}_{{frame}}.png")
+        export.export_layers(name, f"{stem}/layers_all/{{group}}_{{layer}}_{{frame}}.png",
+                             include_hidden=True)
+        export.export_layers(name, f"{stem}/layers_x2/{{layer}}_{{frame}}.png", scale=2)
+        export.export_frames(name, f"{stem}/frames/f{{frame001}}.png")
+        export.export_frames(name, f"{stem}/frames_x3/f{{frame}}.png", scale=3)
+        export.export_frames(name, f"{stem}/frames_gif/f{{frame}}.gif")
+        export.export_tags(name, f"{stem}/tags/{{tag}}_{{tagframe}}.png")
+        export.export_tags(name, f"{stem}/tags_x2/{{tag}}/{{frame}}.png", scale=2)
+        export.export_frames(name, f"{stem}/frames_ow/f{{frame}}.png")
+        export.export_frames(name, f"{stem}/frames_ow/f{{frame}}.png", overwrite=True)
+    got = {p.relative_to(ws).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+           for p in ws.rglob("*") if p.is_file() and p.suffix != ".aseprite"}
+    assert got == pins["files"]
+    assert _staging_gone(ws)
+
+
+_TOOLS = {
+    "export_frames": ("frames/f{frame}.png", {}),
+    "export_layers": ("frames/{layer}.png", {}),
+    "export_tags": ("frames/{tag}_{tagframe}.png", {}),
+}
+
+
+@pytest.fixture
+def live(ws, monkeypatch):
+    """The real exports, with a hostile act done after Aseprite has rendered and before
+    the server places anything: the render really ran, into the staging folder."""
+    from aseprite_mcp.core.runner import run_lua as real
+    from aseprite_mcp.tools import export
+
+    _build(ws, "s.aseprite", [("a", 0, False, True), ("b", 0, False, True)],
+           tags=[("t", 1, 2)], frames=2)
+    acts = []
+
+    def render_then_act(body, args, **kwargs):
+        result = real(body, args, **kwargs)
+        if "items" in args:
+            for act in acts:
+                act()
+        return result
+    monkeypatch.setattr(export, "run_lua", render_then_act)
+    return ws, export, acts
+
+
+def _first_target(export, tool, ws):
+    """Where the tool's first file goes, learned from a dry export elsewhere."""
+    pattern, _ = _TOOLS[tool]
+    result = getattr(export, tool)("s.aseprite", "dry/" + pattern)
+    return ws / Path(result["files"][0]).relative_to((ws / "dry").resolve())
+
+
+@pytest.mark.parametrize("tool", sorted(_TOOLS))
+def test_live_a_target_that_appears_during_the_render_is_refused(live, tool):
+    ws, export, acts = live
+    target = _first_target(export, tool, ws)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    acts.append(lambda: target.write_bytes(b"intruder"))
+    with pytest.raises(ExportError, match=r"a file appeared there.*Nothing was exported"):
+        getattr(export, tool)("s.aseprite", _TOOLS[tool][0])
+    assert target.read_bytes() == b"intruder"
+    assert [p for p in (ws / "frames").rglob("*") if p.is_file()] == [target]
+    assert _staging_gone(ws)
+
+
+@pytest.mark.parametrize("tool", sorted(_TOOLS))
+def test_live_with_overwrite_a_target_that_appears_is_replaced(live, tool):
+    from PIL import Image
+
+    ws, export, acts = live
+    target = _first_target(export, tool, ws)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    acts.append(lambda: target.write_bytes(b"intruder"))
+    result = getattr(export, tool)("s.aseprite", _TOOLS[tool][0], overwrite=True)
+    assert Image.open(target).size == (4, 4)
+    dry = sorted(p.name for p in (ws / "dry").rglob("*") if p.is_file())
+    assert sorted(Path(f).name for f in result["files"]) == dry
+    assert _staging_gone(ws)
+
+
+@pytest.mark.parametrize("tool", sorted(_TOOLS))
+def test_live_a_folder_swapped_for_a_junction_out_gets_nothing(live, tool, tmp_path):
+    ws, export, acts = live
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (ws / "frames").mkdir()
+
+    def swap():
+        (ws / "frames").rename(ws / "moved")
+        _folder_link(ws / "frames", outside)
+    acts.append(swap)
+    with pytest.raises(ExportError, match="now leads to"):
+        getattr(export, tool)("s.aseprite", _TOOLS[tool][0])
+    assert not any(outside.iterdir()) and not any((ws / "moved").iterdir())
+    assert _staging_gone(ws)
+
+
+def test_a_destination_longer_than_260_characters_exports(ws):
+    """Aseprite is handed only the short staging names, so a destination past Windows'
+    old 260 character limit is written by Python, which can reach it where the system
+    allows long paths. Before staging, Aseprite wrote nothing there and the export failed
+    with every file missing (measured, Aseprite 1.3.18.7)."""
+    from PIL import Image
+
+    from aseprite_mcp.tools import export, sprite
+
+    deep = "/".join(["d" * 60] * 4)
+    try:
+        (ws / deep).mkdir(parents=True)
+        (ws / deep).rmdir()
+    except OSError:
+        pytest.skip("this system does not allow paths that long")
+    sprite.create_sprite("s.aseprite", 8, 8)
+    result = export.export_frames("s.aseprite", deep + "/f{frame}.png")
+    path = Path(result["files"][0])
+    assert len(str(path)) > 260
+    assert Image.open(path).size == (8, 8)
+    assert _staging_gone(ws)
+
+
+# ---------------------------------------------------------------- review round 32
+def _temp_through(monkeypatch, root: Path) -> None:
+    """Point the real temporary folder lookup (TMP, TEMP, TMPDIR, `tempfile`) at `root`,
+    undoing the `ws` fixture's stand-in, so staging goes through the real route."""
+    from aseprite_mcp.core import paths
+
+    monkeypatch.setattr(paths, "scratch_folder", _real_scratch_folder)
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        monkeypatch.setenv(var, str(root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+
+def _linked_temp(tmp_path: Path, kind: str) -> tuple[Path, Path]:
+    """A real temporary folder and a link to it of the given kind; skips where that kind
+    of link cannot be made."""
+    real = tmp_path / "real_temp"
+    real.mkdir()
+    link = tmp_path / "temp_link"
+    if kind == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions are Windows'")
+        import _winapi
+        _winapi.CreateJunction(str(real), str(link))
+    elif kind == "symlink":
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:
+            pytest.skip("cannot make a directory symlink here (Windows without the privilege)")
+    else:                                   # an 8.3 short name for a long one
+        if os.name != "nt":
+            pytest.skip("8.3 short names are Windows'")
+        import ctypes
+        long = tmp_path / "a temporary folder with a long name"
+        long.mkdir()
+        buf = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(long), buf, 1024)
+        if not buf.value or os.path.basename(buf.value) == long.name:
+            pytest.skip("8.3 short names are off on this volume")
+        return long, Path(buf.value)
+    return real, link
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("kind", ["symlink", "junction", "short"])
+def test_a_temporary_folder_reached_through_a_link_still_exports(piped, monkeypatch, tmp_path,
+                                                                 kind, overwrite):
+    """HIGH 1: a temporary folder reached through a link (macOS's /var -> /private/var,
+    a TMP that is a junction or a symlink, an 8.3 short name) refused every pattern export
+    as "replaced". The staging folder's path is resolved once when it is made."""
+    ws, export, state = piped
+    real, link = _linked_temp(tmp_path, kind)
+    _temp_through(monkeypatch, link)
+    if overwrite:
+        (ws / "o").mkdir()
+        (ws / "o" / "f0.png").write_bytes(b"OLD")
+    result = export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=overwrite)
+    assert result["count"] == 2
+    assert [(ws / "o" / f"f{n}.png").read_bytes() for n in range(2)] == [b"png0", b"png1"]
+    stage = Path(state["paths"][0]).parent
+    assert os.path.samefile(stage.parent, real)
+    assert os.path.normcase(str(stage)) == os.path.normcase(os.path.realpath(stage))
+    assert os.listdir(real) == []
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_live_a_temporary_folder_reached_through_a_link_still_exports(ws, monkeypatch, tmp_path,
+                                                                      kind, overwrite):
+    from PIL import Image
+
+    from aseprite_mcp.tools import export, sprite
+
+    real, link = _linked_temp(tmp_path, kind)
+    _temp_through(monkeypatch, link)
+    sprite.create_sprite("s.aseprite", 8, 8)
+    result = export.export_frames("s.aseprite", "o/f{frame}.png", overwrite=overwrite)
+    assert Image.open(result["files"][0]).size == (8, 8)
+    assert os.listdir(real) == []
+
+
+@pytest.mark.pure
+@pytest.mark.parametrize("through_a_link", [False, True])
+def test_a_temporary_folder_inside_the_workspace_is_refused(piped, monkeypatch, tmp_path,
+                                                            through_a_link):
+    """LOW 3: staging inside the workspace would let anything writing there swap it, the
+    hole staging outside closes. Refused before anything is rendered, naming the folder.
+    Seen through a link too: the check is by identity."""
+    ws, export, state = piped
+    inside = ws / "tmp"
+    inside.mkdir()
+    root = inside
+    if through_a_link:
+        root = tmp_path / "temp_link"
+        _folder_link(root, inside)
+    _temp_through(monkeypatch, root)
+    with pytest.raises(WorkspaceError, match=r"inside the workspace.*Set TMP and TEMP") as caught:
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+    assert os.path.realpath(inside) in str(caught.value)
+    assert state["writes"] == 0 and os.listdir(inside) == []
+    assert _files(ws) == {"s.aseprite"}
+
+
+@pytest.mark.pure
+def test_a_workspace_inside_the_temporary_folder_is_fine(piped, monkeypatch, tmp_path):
+    """Only the other way round is refused: the staging folder is then beside the
+    workspace, not in it."""
+    _ws, export, _state = piped
+    _temp_through(monkeypatch, tmp_path)
+    assert export.export_frames("s.aseprite", "o/f{frame}.png")["count"] == 2
+    assert not [n for n in os.listdir(tmp_path) if n.startswith("asemcp_exp_")]
+
+
+@pytest.mark.pure
+def test_the_identity_check_comes_before_the_listing(piped, monkeypatch):
+    """LOW 9: a staging folder swapped between the identity check and the listing was read
+    as missing and unlisted files. The folder is now held from before the check until the
+    listing is done: on Windows the swap is refused; on POSIX the listing, and then the
+    reading of each staged file (review round 33), is made through the descriptor of the
+    folder checked, so the export places exactly the files that were checked. Either way
+    it is never reported as files missing from a good folder."""
+    import shutil
+
+    ws, export, state = piped
+    real_listdir = os.listdir
+    tried = []
+
+    def swap_then_list(path=None):
+        if not tried and (isinstance(path, int) or "asemcp_exp_" in str(path)):
+            stage = Path(state["paths"][0]).parent
+            try:
+                stage.rename(stage.with_name(stage.name + "_aside"))
+                os.mkdir(stage)
+                tried.append("swapped")
+            except OSError:
+                tried.append("refused")
+        return real_listdir(path)
+    monkeypatch.setattr(os, "listdir", swap_then_list)
+    try:
+        export.export_frames("s.aseprite", "o/f{frame}.png")
+        outcome = "exported"
+    except (ExportError, WorkspaceError) as exc:
+        outcome = str(exc)
+    finally:
+        monkeypatch.setattr(os, "listdir", real_listdir)
+    assert tried == (["refused"] if os.name == "nt" else ["swapped"])
+    assert outcome == "exported", outcome
+    assert [(ws / "o" / f"f{n}.png").read_bytes() for n in range(2)] == [b"png0", b"png1"]
+    for aside in (ws.parent / "temp").glob("*_aside"):
+        shutil.rmtree(aside)
+    assert _staging_gone(ws)
+
+
+# ---------------------------------------------------------------- reserved folders by identity
+@pytest.mark.pure
+@pytest.mark.skipif(os.name != "nt", reason="Windows administrative shares")
+def test_a_loopback_share_path_into_a_reserved_folder_is_refused(ws, monkeypatch):
+    monkeypatch.setenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", "1")
+    real = str(config.resolved_workspace())
+    (ws / ".studio").mkdir()
+    (ws / "art").mkdir()
+    share = "\\\\localhost\\" + real[0] + "$" + real[2:]
+    try:
+        os.stat(share)
+    except OSError:
+        pytest.skip("the administrative share is not reachable here")
+    for spelling in (share + "\\.studio\\x.png",
+                     "\\\\?\\UNC\\localhost\\" + real[0] + "$" + real[2:] + "\\.studio\\x.png",
+                     "\\\\127.0.0.1\\" + real[0] + "$" + real[2:] + "\\.STUDIO\\x.png",
+                     share + "\\.studio"):
+        with pytest.raises(WorkspaceError, match="keeps for itself"):
+            config.resolve(spelling)
+    # Nothing else is narrowed: the same share elsewhere in the workspace is allowed.
+    assert config.resolve(share + "\\art\\x.png").name == "x.png"
+
+
+@pytest.mark.pure
+def test_a_reserved_folder_is_found_by_identity_not_spelling(ws, monkeypatch, tmp_path):
+    """Any other name for the folder (here a link from outside the workspace, allowed
+    only under ASEPRITE_MCP_ALLOW_ABSOLUTE) is refused as the folder is."""
+    monkeypatch.setenv("ASEPRITE_MCP_ALLOW_ABSOLUTE", "1")
+    (ws / ".studio").mkdir()
+    alias = tmp_path / "alias"
+    _folder_link(alias, ws / ".studio")
+    with pytest.raises(WorkspaceError, match="keeps for itself"):
+        config.resolve(str(alias / "x.png"))
+    assert config.resolve(str(tmp_path / "elsewhere.png")).name == "elsewhere.png"
+
+
+@pytest.mark.pure
+def test_a_volume_without_identities_falls_back_to_paths(monkeypatch, tmp_path):
+    from aseprite_mcp.core import paths
+
+    class _NoInode:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return 0 if name == "st_ino" else getattr(self._real, name)
+    real_stat = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: _NoInode(real_stat(*a, **k)))
+    (tmp_path / "ws" / "tmp").mkdir(parents=True)
+    assert paths._inside(str(tmp_path / "ws" / "tmp"), str(tmp_path / "ws"))
+    assert paths._inside(str(tmp_path / "ws"), str(tmp_path / "ws"))
+    assert not paths._inside(str(tmp_path / "wsx"), str(tmp_path / "ws"))
+    assert not paths._inside(str(tmp_path), str(tmp_path / "ws"))
+
+
+
+@pytest.mark.pure
+def test_a_volume_without_identities_does_not_make_every_path_reserved(ws, monkeypatch):
+    """Inode 0 on both sides would compare equal; such a folder has no identity to use."""
+    from aseprite_mcp.core import paths  # noqa: F401  (the same os module is patched)
+
+    (ws / ".studio").mkdir()
+    (ws / "art").mkdir()
+
+    class _NoInode:
+        def __init__(self, real):
+            self._real = real
+
+        def __getattr__(self, name):
+            return 0 if name == "st_ino" else getattr(self._real, name)
+    real_stat = os.stat
+    monkeypatch.setattr(os, "stat", lambda *a, **k: _NoInode(real_stat(*a, **k)))
+    assert config.resolve("art/x.png").name == "x.png"
+    with pytest.raises(WorkspaceError, match="keeps for itself"):
+        config.resolve(".studio/x.png")
+
+
+@pytest.mark.pure
+def test_a_staging_folder_that_resolves_somewhere_else_as_it_is_made_is_refused(ws, monkeypatch,
+                                                                                tmp_path):
+    from aseprite_mcp.core import paths
+
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "keep.png").write_bytes(b"keep")
+    real_realpath = os.path.realpath
+
+    def elsewhere(path, *a, **k):
+        if "asemcp_exp_" in str(path):
+            return str(decoy)
+        return real_realpath(path, *a, **k)
+    monkeypatch.setattr(os.path, "realpath", elsewhere)
+    with pytest.raises(WorkspaceError, match="changed as it was made"), paths.staging():
+        pass
+    monkeypatch.setattr(os.path, "realpath", real_realpath)
+    assert (decoy / "keep.png").read_bytes() == b"keep"
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_a_reserved_folder_that_links_above_the_workspace_refuses_everything_saying_why(
+        ws, tmp_path):
+    """Review round 33, LOW 1: `.studio` made a link to a folder above the workspace.
+    Every path then lies inside what it leads to, so every path is refused (failing
+    safe), and the message names the link as the cause rather than the path."""
+    _folder_link(ws / ".studio", tmp_path)
+    with pytest.raises(WorkspaceError, match=r"is a link to the workspace or to a folder "
+                                             r"above it.*Remove that link") as caught:
+        config.resolve("art/x.png")
+    assert "is inside a folder the studio keeps" not in str(caught.value)
+    with pytest.raises(WorkspaceError):     # leads out of the workspace: refused as such
+        config.resolve(".studio/x.png")
+
+
+@pytest.mark.pure
+def test_the_reserved_check_does_not_list_the_workspace(ws, monkeypatch):
+    """Review round 33, MEDIUM 2: the reserved folders are stat'ed by their own paths; a
+    listing of the workspace on every resolve made big workspaces slow."""
+    (ws / ".studio").mkdir()
+
+    def no_listing(*_a, **_k):
+        raise AssertionError("the workspace was listed")
+    monkeypatch.setattr(os, "listdir", no_listing)
+    monkeypatch.setattr(os, "scandir", no_listing)
+    assert config.resolve("art/x.png").name == "x.png"
+    with pytest.raises(WorkspaceError, match="keeps for itself"):
+        config.resolve(".studio/x.png")
+
+
+@pytest.mark.pure
+def test_a_workspace_that_holds_the_usual_temporary_folder_is_told_what_to_do(
+        tmp_path, monkeypatch):
+    """Review round 33, LOW 2: a workspace at a home folder (or a drive root) holds the
+    default temporary folder; the refusal says so and says what to set. Review round 34,
+    LOW 4: as one possible cause, beside TMP set inside an ordinary workspace."""
+    home = tmp_path / "home"
+    temp = home / "AppData" / "Local" / "Temp"
+    temp.mkdir(parents=True)
+    monkeypatch.setenv("ASEPRITE_MCP_WORKSPACE", str(home))
+    _temp_through(monkeypatch, temp)
+    from aseprite_mcp.core import paths
+
+    with pytest.raises(WorkspaceError) as caught, paths.staging():
+        pass
+    said = str(caught.value)
+    assert os.path.realpath(temp) in said and str(config.resolved_workspace()) in said
+    assert "may be set to a folder in the workspace, or the workspace may hold the usual " \
+        "temporary folder, as a drive root or a home folder does" in said
+    assert "This happens when" not in said
+    assert "Set TMP and TEMP (TMPDIR on macOS and Linux) to a folder outside" in said
+    assert os.listdir(temp) == []
+
+
+@pytest.mark.pure
+def test_the_staging_folder_is_held_after_the_check_and_let_go_at_the_end(ws):
+    """Review round 33, MEDIUM 1b: on POSIX the descriptor the check held is kept for
+    reading the staged files and closed when the export ends; Windows holds nothing."""
+    from aseprite_mcp.core import paths
+
+    with paths.staging() as stage:
+        (stage.path / "00000.png").write_bytes(b"png")
+        missing, extra, seen = paths.verify_staging(stage, ["00000.png"])
+        assert (missing, extra) == ([], []) and seen["00000.png"] is not None
+        fd = stage.fd
+        if os.name == "nt":
+            assert fd is None
+        else:
+            assert os.path.samestat(os.fstat(fd), os.stat(stage.path))
+    assert stage.fd is None
+    if fd is not None:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    assert _staging_gone(ws)
+
+
+@pytest.mark.pure
+def test_files_another_program_changed_are_named_as_left_not_written_or_missing():
+    """Review round 34, LOW 2: a placed file another program changed (POSIX: same inode,
+    newer change time) is left where it is, and the message says so in both modes rather
+    than "Nothing was exported" or listing it as missing."""
+    from aseprite_mcp.core.placement import Move, PlacementFailed
+    from aseprite_mcp.tools import export
+
+    t = [Path("w", f"f{n}.png") for n in range(3)]
+    move = Move(Path("s.png"), t[0], "frame 1")
+    rolled = PlacementFailed(move, "why", [], rolled_back=True, changed=[t[0]])
+    said = export._placement_message(rolled, t)
+    assert "Nothing was exported" not in said
+    assert said.endswith("The files it had already written were removed again; 1 that "
+                         f"another program changed after they were placed was left as it "
+                         f"is: {t[0]}.")
+    both = PlacementFailed(move, "why", [], rolled_back=True, left=[t[1]], changed=[t[0], t[2]])
+    assert export._placement_message(both, t).endswith(
+        f"removed again, except 1 that could not be: {t[1]}; 2 that another program changed "
+        f"after they were placed were left as they are: {t[0]}, {t[2]}.")
+    kept = PlacementFailed(move, "why", [t[1]], changed=[t[0]])
+    said = export._placement_message(kept, t)
+    assert f"Written (1 of 3): {t[1]}. " in said
+    assert f"Changed by another program and left as they are (1): {t[0]}. " in said
+    assert said.endswith(f"Missing (1): {t[2]}. ")

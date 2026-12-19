@@ -821,8 +821,8 @@ entry.
 `export_frames`, `export_layers` and `export_tags` take a pattern such as
 `anim/{tag}_{frame}.png`. The server expands it itself into the full list of file names
 before anything is written, checks every one against the workspace and the no-clobber rule
-(`overwrite=True` replaces existing files), writes exactly those files, and returns them as
-`files` with a `count`. At most 10,000 files are written per call, and two items that would
+(`overwrite=True` replaces existing files), has Aseprite render exactly those files into a
+private folder, puts each one in place itself, and returns them as `files` with a `count`. At most 10,000 files are written per call, and two items that would
 share a file are refused, naming both. Only these placeholders are accepted; anything else,
 including `{slice}`, offsets such as `{frame+1}`, `{path}` and `{fullname}`, is refused.
 
@@ -839,8 +839,24 @@ before the extension: `{layer}.png` on four frames is `body1.png` to `body4.png`
 tag or group name that contains a path separator, a brace or a NUL, or is `.` or `..`, is
 refused when it would be part of a name; on Windows so is a pattern or name holding one of
 `"<>|?*` or a control character. Nothing is created on disk until every check has passed.
-If writing stops part-way, the error lists the files written and the files missing, and
-folders the call created that are still empty are removed.
+If the render fails or times out, nothing is put in place and the destination is as it was.
+A target that appears while the export runs is refused, not replaced. If putting the files
+in place fails, `overwrite=False` removes what it had placed (and names any file it could
+not remove) and `overwrite=True` stops and lists the files written and the files missing.
+Folders the call created that are still empty are removed. Two names that are one file on
+disk (a case or short-name difference) are refused, naming both. The files are rendered in
+a private folder in the system's temporary folder, outside the workspace; an export is
+refused if that temporary folder (`TMP` and `TEMP`, or `TMPDIR` on macOS and Linux) is
+inside the workspace, however it is reached (for example `TMP`, `TEMP` or `TMPDIR` set to a
+folder in it), so set it outside; a workspace that is a drive root or a home folder
+contains the usual temporary folder and is refused until it is set. A workspace inside the
+temporary folder is fine. Without `overwrite` an export is all or nothing: if another
+program deletes or replaces any file it has placed before it finishes, every file placed is
+removed again and the error names the cause. If the studio's reserved folder is a link to
+the workspace or a folder above it, every path is refused until the link is removed. While an export runs other programs can still read the files
+already placed; on Windows the destination folder and the folders above it cannot be
+renamed or deleted until it finishes, and a placed file that another program deletes,
+moves or replaces before then fails the export, naming it.
 
 ### Minecraft resource packs
 | Tool | Description |
@@ -984,8 +1000,9 @@ This server hands an AI agent a **file capability**, so access is scoped by defa
   `import_image`, `import_spritesheet`, all `export_*`, `export_game_asset_bundle`) refuses to overwrite an
   existing file; pass `overwrite=True` to replace it on purpose. Multi-file exports
   validate every target up front, so they fail before writing anything if any target
-  already exists. Pattern exports (`frames/walk_{frame}.png`) are expanded by Aseprite
-  itself, so they are checked against everything the pattern could match.
+  already exists. Pattern exports (`frames/walk_{frame}.png`) are expanded by the server,
+  rendered into a private folder and put in place file by file, so a target that appears
+  while they run is refused too.
 - **Bounded work per call.** A single call cannot exhaust the host: batch op-lists and
   pixel/tile/colour lists are capped, canvases are capped at 16384px per axis **and**
   16,777,216 pixels of area (so two individually-legal axes can't add up to gigabytes),

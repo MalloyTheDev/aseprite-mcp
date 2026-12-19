@@ -704,8 +704,9 @@ All notable changes to this project are documented here. The format is based on
   `export_tag_gif` and `save_sprite_as`, all present in v0.11.0, so the released versions
   that have them are affected. Fixed by never giving Aseprite a name with a brace. The
   server expands a pattern itself into the full list of literal paths, each goes through
-  the sandbox and the no-clobber check, one script writes exactly those files, and the
-  files that appear are compared with the list afterwards. `lua_path` and every single-file
+  the sandbox and the no-clobber check, one script writes exactly those files (into a
+  private folder, see the next entry), and the files that appear are compared with the
+  list. `lua_path` and every single-file
   output refuse any `{` or `}`, and `run_cli` refuses one in every argument except a layer
   or tag name given directly to a name flag (`--layer`, `--tag`, `--ignore-layer`,
   `--frame-tag`, `--import-layer`), which Aseprite matches as written. So layer and tag
@@ -720,6 +721,61 @@ All notable changes to this project are documented here. The format is based on
   brace or a NUL, or is `.` or `..`, is refused when it would be part of a name.
   `list_sprites` and the no-clobber check also skip a reserved folder, so neither names a
   file inside `.studio`.
+
+- **Pattern exports no longer leave a gap between the path check and the write (issues 317
+  and 316).** `export_frames`, `export_layers` and `export_tags` checked every planned path
+  and then had one Aseprite script write them, which for a long export left another process
+  time to create a target the check had found free, or to swap a destination folder for a
+  link out of the workspace. Aseprite now renders into a private folder made for the call
+  in the system's temporary folder, outside the workspace, and the server copies each file
+  into place itself. After the render the folder must still be the one that was made and
+  hold exactly the expected ordinary files (no link, junction or second name), or nothing
+  is placed. With `overwrite=False` each name is created exclusively and never through a
+  link, so a file or link that appeared while the export ran is refused and not replaced;
+  with `overwrite=True` the copy is written to a temporary name in the destination folder
+  and moved onto the target (the temporary name is removed on every error, but a killed
+  process can leave one named `.asemcp-<hex>.tmp`, which is safe to delete), so a link at
+  the name is replaced and never written through, and a destination that is a hard link is
+  replaced while its other names keep their old contents.
+  Each destination folder is checked against where it was planned to be before and after
+  every file, and held open without following a link where the platform allows it (Linux
+  and macOS, the latter untested); a file found outside its folder is deleted again and the failure says where
+  it was. Two output names that are one file on disk (a case or 8.3 short-name difference
+  the name check did not know about) are refused, naming both items (issue 316). Behaviour
+  changes: a pattern export whose render fails or times out now leaves the destination
+  untouched, where the files written before the failure used to stay; on a placement
+  failure `overwrite=False` removes what it placed and says "Nothing was exported" only
+  when that is verified, naming any file it could not remove, and `overwrite=True` stops
+  and lists the files written, any that another program changed after they were placed (left
+  as they are), and the files missing. A destination path over 260
+  characters now works where Windows long paths are enabled (measured with
+  `LongPathsEnabled=1` only). Pattern exports cost about 0.6 to 3 ms more per file (1 to 6 s
+  more for 2000 frames, measured on one Windows machine); the larger figure applies when
+  the workspace and the temporary folder are on the same fast drive. A pattern export is
+  refused when the temporary folder is inside the workspace, however it is reached: for
+  example when `TMP`, `TEMP` or `TMPDIR` is set to a folder in it, or when the workspace is
+  a drive root or a home folder, which holds the usual temporary folder. Set them outside
+  the workspace.
+  Without `overwrite` an export is all or nothing: if another program deletes or replaces
+  any file the export has placed before it finishes, every file it placed is removed again
+  and the error names the cause. With `overwrite=True` on Linux and macOS, a destination
+  that is a symbolic link (to a file or a folder) is replaced itself and the link's target
+  is never written to; Windows refuses to replace a junction and the export reports it. While an export runs other programs can read the files already
+  placed, but on Windows the destination folder and those above it cannot be renamed or
+  deleted, and a placed file another program deletes, moves or replaces before the export
+  finishes fails the export, naming it. The copies are not flushed to disk before the
+  export returns, as Aseprite's own saves were not. Single-file exports and saves still write straight to the final path
+  (issue 348). See [`SECURITY.md`](SECURITY.md) and
+  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+
+- **A `\\?\` or `\\.\` path could reach a reserved folder under
+  `ASEPRITE_MCP_ALLOW_ABSOLUTE=1`.** The prefixes (and `\\?\UNC\`) are now taken off for the
+  comparison with the reserved folder, so a path in that spelling into the studio's folder
+  is refused as the plain spelling is. The path returned is unchanged. The reserved folder is also
+  recognised by file identity (the folder itself and each folder above the path are
+  compared with it), so other names for it (`\\localhost\C$\...`,
+  `\\?\UNC\...`) are refused under that setting. The bug predates the pattern export
+  change.
 
 ### Fixed
 

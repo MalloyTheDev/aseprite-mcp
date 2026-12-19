@@ -369,6 +369,76 @@ def reserved_roots() -> list[str]:
             for e in entries if is_reserved(e)]
 
 
+def _without_device_prefix(path: Path) -> Path:
+    r"""`path` with a Windows device prefix taken off, for comparing it with the workspace.
+
+    `\\?\C:\ws\.studio\x` (also spelled `//?/C:/ws/.studio/x`, or with `\\.\`) names
+    the same file as `C:\ws\.studio\x`, and resolving keeps the prefix, so `relative_to`
+    the plain workspace failed and, under ASEPRITE_MCP_ALLOW_ABSOLUTE, a reserved folder
+    was let through. Only the comparison uses this; the path returned is not changed.
+    `\\?\UNC\server\share` becomes `\\server\share`.
+    """
+    text = str(path)
+    if os.name != "nt" or not text.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    rest = text[4:]
+    if rest[:4].upper() == "UNC\\":
+        return Path("\\\\" + rest[4:])
+    return Path(rest)
+
+
+def _reserved_marks(ws: Path) -> list[os.stat_result]:
+    """The identity of each reserved folder that exists, by statting its own path.
+
+    No listing of the workspace: with 10,000 entries at its top, a listing on every
+    `resolve` made a 2000-file export five times slower (review round 33). Each folder is
+    stat'ed under its reserved name, which finds it in any case on a volume that ignores
+    case (Windows, macOS); on a case-sensitive volume a folder spelled otherwise is a
+    different folder, and a path that resolves into it is still refused by spelling. A
+    folder whose volume reports no identity (inode 0) has none to compare.
+    """
+    marks = []
+    for key in _RESERVED:
+        try:
+            mark = os.stat(os.path.join(ws, key))
+        except OSError:
+            continue
+        if mark.st_ino:
+            marks.append(mark)
+    return marks
+
+
+def _under_reserved(full: Path, ws: Path) -> str | None:
+    r"""Whether `full`, or a folder above it, is a reserved folder of the workspace, by
+    file identity rather than by spelling: None if not; "inside" if it is; "holds" when
+    that reserved folder is the workspace itself or a folder above it (the reserved name
+    is a link to there), so no path in the workspace can be told apart from it.
+
+    A spelling check cannot know every name a folder has: `\\localhost\C$\...` and
+    `\\?\UNC\localhost\C$\...` reach the same folder as `C:\...` (measured: the same
+    volume serial and file index through the loopback share), and so would any other
+    share, mount or alias. A folder that does not exist yet has no identity and is left
+    to the spelling check.
+    """
+    marks = _reserved_marks(ws)
+    if not marks:
+        return None
+    for step in (full, *full.parents):
+        try:
+            here = os.stat(step)
+        except OSError:
+            continue
+        if any(os.path.samestat(here, mark) for mark in marks):
+            for above in (ws, *ws.parents):
+                try:
+                    if os.path.samestat(os.stat(above), here):
+                        return "holds"
+                except OSError:
+                    continue
+            return "inside"
+    return None
+
+
 def resolve(filename: str, *, create_parent: bool = False) -> Path:
     """Resolve a user-supplied filename to an absolute path, sandboxed to the workspace.
 
@@ -442,10 +512,21 @@ def resolve(filename: str, *, create_parent: bool = False) -> Path:
         # workspace that points into the folder is refused as the folder itself is.
         given = p.parts[0] if p.parts and not p.anchor else ""
         try:
-            first = full.relative_to(ws).parts[:1]
+            first = _without_device_prefix(full).relative_to(
+                _without_device_prefix(ws)).parts[:1]
         except ValueError:
             first = ()
-        if _folder_key(given) in _RESERVED or (first and _folder_key(first[0]) in _RESERVED):
+        by_name = _folder_key(given) in _RESERVED or bool(
+            first and _folder_key(first[0]) in _RESERVED)
+        found = None if by_name else _under_reserved(full, ws)
+        if found == "holds":
+            raise WorkspaceError(
+                f"Path '{filename}' cannot be used: a folder the studio keeps for itself in "
+                f"the workspace ({ws}) is a link to the workspace or to a folder above it, "
+                "so every path there counts as inside the studio's folder. Remove that "
+                "link, then try again."
+            )
+        if by_name or found:
             raise WorkspaceError(
                 f"Path '{filename}' is inside a folder the studio keeps for itself. "
                 "Use a path elsewhere in the workspace."
