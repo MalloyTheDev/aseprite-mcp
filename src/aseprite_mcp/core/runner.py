@@ -487,9 +487,9 @@ def _parse_result(proc: subprocess.CompletedProcess, *, nonce: str) -> dict:
         # temp directory and the account name for a failure that is entirely ours. The
         # helper existed and was simply not applied on the one path that carries raw
         # interpreter output.
-        detail = strip_script_location(
-            (proc.stderr or "").strip() or out.strip()
-        ) or f"Aseprite exited with code {proc.returncode} and produced no result."
+        # stderr is preferred, as before; stdout is used only when stderr yields no reason.
+        detail = _reason_text(proc.stderr) or _reason_text(out) or (
+            f"Aseprite exited with code {proc.returncode} and produced no result.")
         raise LuaToolError(detail)
 
     try:
@@ -508,6 +508,21 @@ def _parse_result(proc: subprocess.CompletedProcess, *, nonce: str) -> dict:
             "expected."
         )
     return parsed
+
+
+def _reason_text(stream: str | None) -> str:
+    """The lines of one stream of Aseprite's output that state a reason.
+
+    A damaged sprite makes Aseprite print its internal object (`doc::Sprite: 0000...`)
+    before the line that says why it refused. The dump is not a reason, so it is dropped
+    here, and the remaining lines are kept, in order. Returns "" if nothing is left.
+    """
+    kept = []
+    for line in (stream or "").splitlines():
+        text = line.strip()
+        if text and not text.startswith("doc::"):
+            kept.append(text)
+    return strip_script_location("\n".join(kept))
 
 
 def _decode_error(payload: str) -> str:

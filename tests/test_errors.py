@@ -280,6 +280,44 @@ def test_missing_result_raises_lua_tool_error():
         runner._parse_result(_proc(stdout="", stderr="boom", returncode=1), nonce=_NONCE)
 
 
+def test_object_dump_is_not_reported_as_the_refusal_reason():
+    """A damaged sprite prints an object dump before Aseprite's reason; only the reason is shown."""
+    proc = _proc(stderr="doc::Sprite: 0000000000ff\nUnknown chunk type in file\n")
+    with pytest.raises(LuaToolError) as info:
+        runner._parse_result(proc, nonce=_NONCE)
+    assert "doc::" not in str(info.value)
+    assert "Unknown chunk type in file" in str(info.value)
+
+
+def test_object_dump_on_stdout_is_not_reported_as_the_refusal_reason():
+    proc = _proc(stdout="doc::Sprite: 0000000000ff\nUnsupported tile format\n", returncode=1)
+    with pytest.raises(LuaToolError) as info:
+        runner._parse_result(proc, nonce=_NONCE)
+    assert "doc::" not in str(info.value)
+    assert "Unsupported tile format" in str(info.value)
+
+
+def test_stdout_is_not_added_when_stderr_gives_the_reason():
+    proc = _proc(stdout="unrelated interpreter noise\n", stderr="Unknown chunk type in file\n")
+    with pytest.raises(LuaToolError) as info:
+        runner._parse_result(proc, nonce=_NONCE)
+    assert str(info.value) == "Unknown chunk type in file"
+
+
+def test_stdout_reason_used_when_stderr_is_only_a_dump():
+    proc = _proc(stdout="Unsupported tile format\n", stderr="doc::Sprite: 0000000000ff\n")
+    with pytest.raises(LuaToolError) as info:
+        runner._parse_result(proc, nonce=_NONCE)
+    assert str(info.value) == "Unsupported tile format"
+
+
+def test_generic_message_when_every_line_is_a_dump():
+    proc = _proc(stdout="doc::Sprite: 0000000000ff\n", stderr="doc::Sprite: 0000000000aa\n", returncode=3)
+    with pytest.raises(LuaToolError) as info:
+        runner._parse_result(proc, nonce=_NONCE)
+    assert str(info.value) == "Aseprite exited with code 3 and produced no result."
+
+
 def test_sentinel_for_another_nonce_is_not_our_result():
     """A line framed with a different run's nonce must not be read as this run's."""
     other = error_prefix("ffffffffffffffff")
