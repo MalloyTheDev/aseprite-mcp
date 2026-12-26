@@ -37,6 +37,7 @@ from pathlib import Path
 from ..app import mcp
 from ..core.errors import ValidationFailed
 from ..core.limits import MAX_PIXEL_LIST_LENGTH, check_list_length, check_region_size
+from ..core.models import FRAME_GUARD_LUA
 from ..core.paths import selection_sidecar
 from ..core.runner import run_lua
 from .common import lua_path, parse_color, resolve_path
@@ -266,9 +267,9 @@ def select_by_color(
         "layer": layer,
         "use_selection": False,
     }
-    body = """
+    body = FRAME_GUARD_LUA + """
     local spr = open_sprite(ARG.src)
-    app.frame = spr.frames[math.max(1, math.min(#spr.frames, ARG.frame))]
+    app.frame = spr.frames[require_frame(spr, ARG.frame, "frame")]
     -- Named rather than left to whatever Aseprite made active. MaskByColor follows
     -- `app.layer`, and on a freshly opened file that is spr.layers[1], the bottom of the
     -- stack; `find_layer(spr, nil)` is spr.layers[#spr.layers], the top, which is what

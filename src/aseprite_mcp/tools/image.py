@@ -33,9 +33,7 @@ local img = get_draw_image(spr, layer, framenum)
 
 local source = app.open(ARG.source)
 if source == nil then error("Could not open source image: " .. ARG.source) end
-local sframe = ARG.source_frame
-if sframe < 1 then sframe = 1 end
-if sframe > #source.frames then sframe = #source.frames end
+local sframe = require_frame(source, ARG.source_frame, "frame")
 
 local srcimg = Image(ImageSpec{ width = source.width, height = source.height, colorMode = spr.colorMode })
 srcimg:clear()
