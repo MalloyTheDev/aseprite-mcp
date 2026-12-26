@@ -435,6 +435,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **`select_by_color` and `stamp_file` refuse a frame the sprite does not have** (#360). A
+  `frame` below 1 or above the frame count, and a `source_frame` outside the source's frames,
+  used to be clamped into range and reported ok, so a selection could be taken from the wrong
+  frame and then scope later edits. Both now return the same `frame N does not exist; the
+  sprite has M frame(s), numbered 1-M.` error as `export_png`, and leave the sprite and the
+  stored selection unchanged.
 - **The three things called an outline are named apart** (#258). The filled silhouette
   has to exist before `shade_region_by_light`. The keyline (`outline_smart`, or
   `add_outline`) comes after shading, and a later shade still has to be scoped or it
